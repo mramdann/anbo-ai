@@ -5,7 +5,10 @@ import { toast } from "sonner";
 /** The HTTP MCP endpoint as the backend reports it (`http::McpStatus`). */
 export type McpStatus = {
   state: "off" | "starting" | "listening" | "failed";
+  /** Where agents reach Anbo: the port it listens on, else the usual one. */
   url: string;
+  usualUrl: string;
+  /** Why the usual port could not be taken, also when another one could. */
   error: string | null;
   inUse: boolean;
   holder: { pid: number; name: string | null } | null;
@@ -22,33 +25,58 @@ function portOf(url: string): string {
   }
 }
 
+function holderOf(status: McpStatus): string {
+  return status.holder
+    ? `${status.holder.name ?? "another app"} (PID ${status.holder.pid})`
+    : "another app";
+}
+
 export function describeMcpFailure(status: McpStatus): string {
-  const port = portOf(status.url);
+  const port = portOf(status.usualUrl);
   if (!status.inUse) {
     const reason = status.error ? ` (${status.error})` : "";
     return `Anbo could not open port ${port} for its browser tools${reason}.`;
   }
-  const holder = status.holder
-    ? `${status.holder.name ?? "another app"} (PID ${status.holder.pid})`
-    : "another app";
-  return `Port ${port} is in use by ${holder}, so agents cannot reach Anbo's browser. Close it, then retry.`;
+  return `Port ${port} is in use by ${holderOf(status)}, so agents cannot reach Anbo's browser. Close it, then retry.`;
+}
+
+/** What to say while the endpoint listens on another port than its usual one. */
+export function describeMcpMove(status: McpStatus): string {
+  const port = portOf(status.usualUrl);
+  let why = "";
+  if (status.inUse) {
+    why = `Port ${port} is in use by ${holderOf(status)}. `;
+  } else if (status.error) {
+    why = `Anbo could not open port ${port} (${status.error}). `;
+  }
+  return `${why}Agents started from Anbo use the new port automatically; one you set up by hand needs ${status.url}.`;
+}
+
+function movedTo(status: McpStatus): string | null {
+  return status.state === "listening" && status.url !== status.usualUrl
+    ? status.url
+    : null;
 }
 
 /**
- * Every agent Anbo sets up is configured with the endpoint's fixed URL, so
- * while another app holds the port the agents talk to that app instead. Say
- * so until the port is free again, with a retry for after the user closed it.
+ * The agents Anbo starts are set up with the endpoint's URL at their launch,
+ * so one that moved to another port (some other app holds the usual one) only
+ * needs saying: an agent the user set up by hand still looks at the usual
+ * port. An endpoint that found no port at all is warned about until one is
+ * free again, with a retry for after the user closed what held them.
  * A healthy endpoint costs one status read at start and nothing after.
  */
 export function watchMcpPort(): () => void {
   let disposed = false;
   let failing = false;
+  let saidMovedTo: string | null = null;
   let unlisten: (() => void) | undefined;
 
   const show = (status: McpStatus) => {
     if (disposed) return;
     if (status.state === "failed") {
       failing = true;
+      saidMovedTo = null;
       toast.warning("Browser tools are offline", {
         id: TOAST_ID,
         description: describeMcpFailure(status),
@@ -65,11 +93,27 @@ export function watchMcpPort(): () => void {
       });
       return;
     }
-    if (!failing || status.state === "starting") return;
+    if (status.state === "starting") return;
+    const moved = movedTo(status);
+    if (moved) {
+      // The read at start and the event of the same bind both arrive.
+      if (moved === saidMovedTo && !failing) return;
+      failing = false;
+      saidMovedTo = moved;
+      // Same id as the warning, so sonner merges into it: drop its Retry and
+      // its endless duration explicitly.
+      toast.info(`Browser tools are on port ${portOf(moved)}`, {
+        id: TOAST_ID,
+        description: describeMcpMove(status),
+        duration: 12_000,
+        action: undefined,
+      });
+      return;
+    }
+    saidMovedTo = null;
+    if (!failing) return;
     failing = false;
     if (status.state === "listening") {
-      // Same id, so sonner merges into the warning: drop its Retry and its
-      // endless duration explicitly.
       toast.success("Browser tools are back", {
         id: TOAST_ID,
         description: `Agents can reach ${status.url} again.`,

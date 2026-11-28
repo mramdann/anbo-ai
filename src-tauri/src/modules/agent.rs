@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use toml_edit::{value as toml_value, DocumentMut, Item, Table};
 
+use crate::modules::browser_automation::http as mcp_endpoint;
 use crate::modules::workspace::{resolve_path, wsl_home, WorkspaceEnv, WorkspaceRegistry};
 
 // Where older Anbo versions wrote each agent's hook commands. Anbo writes no
@@ -44,7 +45,6 @@ const OPENCODE_PLUGIN_MARKER: &str = "anbo-opencode-notifications-v2";
 const OPENCODE_PLUGIN_LEGACY_MARKER: &str = "anbo-opencode-notifications-v1";
 
 const ANBO_MCP_NAME: &str = "anbomcp";
-const ANBO_MCP_URL: &str = "http://127.0.0.1:7331/mcp";
 const CLAUDE_MCP_FILE: &str = ".claude/anbo-mcp.json";
 const LEGACY_CLAUDE_MCP_FILE: &str = ".mcp.json";
 const LEGACY_CLAUDE_MCP_NAME: &str = "anbo-browser";
@@ -406,44 +406,55 @@ fn mcp_project_file(agent: &str) -> Result<&'static str, String> {
     }
 }
 
-fn expected_json_mcp(agent: &str) -> Result<(&'static str, Value), String> {
+fn json_mcp_container(agent: &str) -> Result<&'static str, String> {
     match agent {
-        "claude" => Ok(("mcpServers", json!({ "type": "http", "url": ANBO_MCP_URL }))),
-        "antigravity" => Ok(("mcpServers", json!({ "serverUrl": ANBO_MCP_URL }))),
-        "opencode" => Ok((
-            "mcp",
-            json!({
-                "type": "remote",
-                "url": ANBO_MCP_URL,
-                "enabled": true,
-                "oauth": false
-            }),
-        )),
-        // Kimi infers the transport from `command` vs `url`, and rejects the
-        // entry if both are present -- so the url stands alone here.
-        "kimi" => Ok(("mcpServers", json!({ "url": ANBO_MCP_URL }))),
+        "claude" | "antigravity" | "kimi" => Ok("mcpServers"),
+        "opencode" => Ok("mcp"),
         _ => Err(format!("agent {agent} does not use JSON MCP configuration")),
     }
 }
 
-fn json_mcp_matches(agent: &str, value: &Value) -> bool {
+fn expected_json_mcp(agent: &str, url: &str) -> Value {
     match agent {
-        "claude" => {
-            value.get("type").and_then(Value::as_str) == Some("http")
-                && value.get("url").and_then(Value::as_str) == Some(ANBO_MCP_URL)
-        }
-        "antigravity" => value.get("serverUrl").and_then(Value::as_str) == Some(ANBO_MCP_URL),
-        "opencode" => {
-            value.get("type").and_then(Value::as_str) == Some("remote")
-                && value.get("url").and_then(Value::as_str) == Some(ANBO_MCP_URL)
-        }
-        "kimi" => value.get("url").and_then(Value::as_str) == Some(ANBO_MCP_URL),
-        _ => false,
+        "claude" => json!({ "type": "http", "url": url }),
+        "antigravity" => json!({ "serverUrl": url }),
+        "opencode" => json!({
+            "type": "remote",
+            "url": url,
+            "enabled": true,
+            "oauth": false
+        }),
+        // Kimi infers the transport from `command` vs `url`, and rejects the
+        // entry if both are present -- so the url stands alone here.
+        _ => json!({ "url": url }),
     }
 }
 
-fn enable_json_mcp_at(agent: &str, path: &Path) -> Result<(), String> {
-    let (container_key, expected) = expected_json_mcp(agent)?;
+fn json_mcp_url_key(agent: &str) -> &'static str {
+    if agent == "antigravity" {
+        "serverUrl"
+    } else {
+        "url"
+    }
+}
+
+/// The URL of an entry Anbo wrote for this agent, whichever of its ports it
+/// names: the endpoint moves to another port while some app holds the usual
+/// one, and the entry of an earlier start is still Anbo's to change or remove.
+fn owned_json_mcp_url<'a>(agent: &str, value: &'a Value) -> Option<&'a str> {
+    let kind = value.get("type").and_then(Value::as_str);
+    let shaped = match agent {
+        "claude" => kind == Some("http"),
+        "opencode" => kind == Some("remote"),
+        "antigravity" | "kimi" => true,
+        _ => false,
+    };
+    let url = value.get(json_mcp_url_key(agent)).and_then(Value::as_str)?;
+    (shaped && mcp_endpoint::is_own_url(url)).then_some(url)
+}
+
+fn enable_json_mcp_at(agent: &str, path: &Path, url: &str) -> Result<(), String> {
+    let container_key = json_mcp_container(agent)?;
     let mut root = match std::fs::read_to_string(path) {
         Ok(contents) => existing_config(Some(&contents), path)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
@@ -463,18 +474,25 @@ fn enable_json_mcp_at(agent: &str, path: &Path) -> Result<(), String> {
                 container_key
             )
         })?;
-    if let Some(existing) = container.get(ANBO_MCP_NAME) {
-        if !json_mcp_matches(agent, existing) {
-            return Err(format!(
-                "{}.{}.{} already exists with a different configuration",
-                path.display(),
-                container_key,
-                ANBO_MCP_NAME
-            ));
+    match container.get_mut(ANBO_MCP_NAME) {
+        Some(existing) => match owned_json_mcp_url(agent, existing) {
+            Some(current) if current == url => return Ok(()),
+            // Anbo's own entry from a start on another port: only its URL
+            // moves, whatever else the user set on it stays.
+            Some(_) => existing[json_mcp_url_key(agent)] = json!(url),
+            None => {
+                return Err(format!(
+                    "{}.{}.{} already exists with a different configuration",
+                    path.display(),
+                    container_key,
+                    ANBO_MCP_NAME
+                ))
+            }
+        },
+        None => {
+            container.insert(ANBO_MCP_NAME.to_string(), expected_json_mcp(agent, url));
         }
-        return Ok(());
     }
-    container.insert(ANBO_MCP_NAME.to_string(), expected);
     let mut output = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     output.push('\n');
     write_atomic(path, &output)
@@ -486,7 +504,7 @@ fn disable_json_mcp_at(agent: &str, path: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(format!("read {}: {error}", path.display())),
     };
-    let (container_key, _) = expected_json_mcp(agent)?;
+    let container_key = json_mcp_container(agent)?;
     let mut root = existing_config(Some(&contents), path)?;
     let Some(object) = root.as_object_mut() else {
         return Ok(false);
@@ -496,7 +514,7 @@ fn disable_json_mcp_at(agent: &str, path: &Path) -> Result<bool, String> {
     };
     if !container
         .get(ANBO_MCP_NAME)
-        .is_some_and(|entry| json_mcp_matches(agent, entry))
+        .is_some_and(|entry| owned_json_mcp_url(agent, entry).is_some())
     {
         return Ok(false);
     }
@@ -529,9 +547,11 @@ fn remove_legacy_claude_mcp_at(path: &Path) -> Result<bool, String> {
     let Some(servers) = object.get_mut("mcpServers").and_then(Value::as_object_mut) else {
         return Ok(false);
     };
+    // The versions that wrote this entry knew the usual port only.
+    let usual = mcp_endpoint::usual_url();
     let owned = servers.get(LEGACY_CLAUDE_MCP_NAME).is_some_and(|entry| {
         entry.get("type").and_then(Value::as_str) == Some("http")
-            && entry.get("url").and_then(Value::as_str) == Some(ANBO_MCP_URL)
+            && entry.get("url").and_then(Value::as_str) == Some(usual.as_str())
     });
     if !owned {
         return Ok(false);
@@ -571,15 +591,16 @@ fn codex_mcp_table(document: &DocumentMut) -> Option<&Table> {
         .as_table()
 }
 
-fn codex_mcp_matches(document: &DocumentMut) -> bool {
+/// The URL of Anbo's own Codex entry, whichever of its ports it names.
+fn owned_codex_mcp_url(document: &DocumentMut) -> Option<&str> {
     codex_mcp_table(document)
         .and_then(|table| table.get("url"))
         .and_then(Item::as_value)
         .and_then(toml_edit::Value::as_str)
-        == Some(ANBO_MCP_URL)
+        .filter(|url| mcp_endpoint::is_own_url(url))
 }
 
-fn enable_codex_mcp_at(path: &Path) -> Result<(), String> {
+fn enable_codex_mcp_at(path: &Path, url: &str) -> Result<(), String> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -587,14 +608,27 @@ fn enable_codex_mcp_at(path: &Path) -> Result<(), String> {
     };
     let mut document = parse_codex_config(&contents, path)?;
     if codex_mcp_table(&document).is_some() {
-        if codex_mcp_matches(&document) {
-            return Ok(());
+        match owned_codex_mcp_url(&document) {
+            Some(current) if current == url => return Ok(()),
+            // Anbo's own entry from a start on another port: only its URL
+            // moves, and a comment the user put beside it stays.
+            Some(_) => {
+                if let Some(current) = document["mcp_servers"][ANBO_MCP_NAME]["url"].as_value_mut()
+                {
+                    let decor = current.decor().clone();
+                    *current = toml_edit::Value::from(url);
+                    *current.decor_mut() = decor;
+                }
+                return write_atomic(path, &document.to_string());
+            }
+            None => {
+                return Err(format!(
+                    "{}.mcp_servers.{} already exists with a different configuration",
+                    path.display(),
+                    ANBO_MCP_NAME
+                ))
+            }
         }
-        return Err(format!(
-            "{}.mcp_servers.{} already exists with a different configuration",
-            path.display(),
-            ANBO_MCP_NAME
-        ));
     }
     if document.get("mcp_servers").is_none() {
         document["mcp_servers"] = Item::Table(Table::new());
@@ -606,7 +640,7 @@ fn enable_codex_mcp_at(path: &Path) -> Result<(), String> {
         )
     })?;
     let mut server = Table::new();
-    server["url"] = toml_value(ANBO_MCP_URL);
+    server["url"] = toml_value(url);
     servers[ANBO_MCP_NAME] = Item::Table(server);
     write_atomic(path, &document.to_string())
 }
@@ -618,7 +652,7 @@ fn disable_codex_mcp_at(path: &Path) -> Result<bool, String> {
         Err(error) => return Err(format!("read {}: {error}", path.display())),
     };
     let mut document = parse_codex_config(&contents, path)?;
-    if !codex_mcp_matches(&document) {
+    if owned_codex_mcp_url(&document).is_none() {
         return Ok(false);
     }
     let servers = document["mcp_servers"]
@@ -636,32 +670,37 @@ fn disable_codex_mcp_at(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn configure_mcp_at(agent: &str, path: &Path, enabled: bool) -> Result<bool, String> {
-    if agent == "codex" {
-        if enabled {
-            enable_codex_mcp_at(path)?;
-            Ok(true)
-        } else {
+/// Sets the agent's entry to `url`, or removes it when there is none.
+fn configure_mcp_at(agent: &str, path: &Path, url: Option<&str>) -> Result<bool, String> {
+    match (agent == "codex", url) {
+        (true, Some(url)) => enable_codex_mcp_at(path, url)?,
+        (false, Some(url)) => enable_json_mcp_at(agent, path, url)?,
+        (true, None) => {
             disable_codex_mcp_at(path)?;
-            Ok(false)
         }
-    } else if enabled {
-        enable_json_mcp_at(agent, path)?;
-        Ok(true)
-    } else {
-        disable_json_mcp_at(agent, path)?;
-        Ok(false)
+        (false, None) => {
+            disable_json_mcp_at(agent, path)?;
+        }
     }
+    Ok(url.is_some())
 }
 
+/// Writes or removes Anbo's MCP entry for an agent about to start in a
+/// workspace. The entry names the port the endpoint listens on at this moment,
+/// which is why the agent is set up at every launch and resume and not once.
 #[tauri::command]
-pub fn agent_configure_mcp(
+pub async fn agent_configure_mcp(
     agent: String,
     workspace_root: String,
     enabled: bool,
     workspace: Option<WorkspaceEnv>,
     registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<AgentMcpResult, String> {
+    let url = if enabled {
+        Some(mcp_endpoint::agent_url().await)
+    } else {
+        None
+    };
     let workspace = WorkspaceEnv::from_option(workspace);
     let root = authorize_project_root(&registry, &workspace_root, &workspace)?;
     let relative = mcp_project_file(&agent)?;
@@ -670,7 +709,7 @@ pub fn agent_configure_mcp(
         remove_legacy_claude_mcp_at(&legacy)?;
     }
     let path = project_file_path(&root, relative, enabled)?;
-    let configured = configure_mcp_at(&agent, &path, enabled)?;
+    let configured = configure_mcp_at(&agent, &path, url.as_deref())?;
     Ok(AgentMcpResult {
         configured,
         config_path: relative.to_string(),
@@ -956,17 +995,37 @@ mod tests {
         );
     }
 
+    const JSON_MCP_AGENTS: [(&str, &str); 4] = [
+        ("claude", CLAUDE_MCP_FILE),
+        ("antigravity", ANTIGRAVITY_MCP_FILE),
+        ("opencode", OPENCODE_MCP_FILE),
+        ("kimi", KIMI_MCP_FILE),
+    ];
+
+    fn usual_mcp_url() -> String {
+        mcp_endpoint::usual_url()
+    }
+
+    // The URL of the endpoint after it moved off its usual port: the usual
+    // port plus the first fallback step.
+    fn moved_mcp_url() -> String {
+        let usual = usual_mcp_url();
+        let port = url::Url::parse(&usual).unwrap().port().unwrap();
+        let moved = usual.replace(&format!(":{port}/"), &format!(":{}/", port + 10_000));
+        assert!(mcp_endpoint::is_own_url(&moved), "{moved} is a fallback");
+        moved
+    }
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
     #[test]
     fn json_mcp_install_is_idempotent_and_preserves_foreign_servers() {
-        for (agent, relative) in [
-            ("claude", CLAUDE_MCP_FILE),
-            ("antigravity", ANTIGRAVITY_MCP_FILE),
-            ("opencode", OPENCODE_MCP_FILE),
-            ("kimi", KIMI_MCP_FILE),
-        ] {
+        for (agent, relative) in JSON_MCP_AGENTS {
             let dir = tempfile::tempdir().unwrap();
             let path = project_file_path(dir.path(), relative, true).unwrap();
-            let (container, _) = expected_json_mcp(agent).unwrap();
+            let container = json_mcp_container(agent).unwrap();
             std::fs::write(
                 &path,
                 serde_json::to_string_pretty(&json!({
@@ -978,19 +1037,68 @@ mod tests {
             )
             .unwrap();
 
-            enable_json_mcp_at(agent, &path).unwrap();
+            let url = usual_mcp_url();
+            enable_json_mcp_at(agent, &path, &url).unwrap();
             let once = std::fs::read_to_string(&path).unwrap();
-            enable_json_mcp_at(agent, &path).unwrap();
+            enable_json_mcp_at(agent, &path, &url).unwrap();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), once);
             let root: Value = serde_json::from_str(&once).unwrap();
             assert!(root[container]["foreign"].is_object());
-            assert!(json_mcp_matches(agent, &root[container][ANBO_MCP_NAME]));
+            assert_eq!(
+                owned_json_mcp_url(agent, &root[container][ANBO_MCP_NAME]),
+                Some(url.as_str())
+            );
 
             assert!(disable_json_mcp_at(agent, &path).unwrap());
-            let root: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let root = read_json(&path);
             assert!(root[container]["foreign"].is_object());
             assert!(root[container].get(ANBO_MCP_NAME).is_none());
+        }
+    }
+
+    #[test]
+    fn json_mcp_entry_follows_the_endpoint_to_another_port_and_back() {
+        for (agent, relative) in JSON_MCP_AGENTS {
+            let dir = tempfile::tempdir().unwrap();
+            let path = project_file_path(dir.path(), relative, true).unwrap();
+            let container = json_mcp_container(agent).unwrap();
+            let (usual, moved) = (usual_mcp_url(), moved_mcp_url());
+            let key = json_mcp_url_key(agent);
+
+            // A start with the usual port held: the agent is set up for the
+            // port the endpoint took instead.
+            enable_json_mcp_at(agent, &path, &moved).unwrap();
+            assert_eq!(
+                read_json(&path)[container][ANBO_MCP_NAME][key],
+                json!(moved)
+            );
+
+            // The user's own setting on Anbo's entry and a server of theirs.
+            let mut root = read_json(&path);
+            root[container][ANBO_MCP_NAME]["timeout"] = json!(45);
+            root[container]["foreign"] = json!({ "url": "https://example.com/mcp" });
+            std::fs::write(&path, serde_json::to_string_pretty(&root).unwrap()).unwrap();
+
+            // The next start has the usual port again: the same entry moves
+            // back, and nothing else in the file changes.
+            enable_json_mcp_at(agent, &path, &usual).unwrap();
+            let after = read_json(&path);
+            assert_eq!(after[container][ANBO_MCP_NAME][key], json!(usual));
+            assert_eq!(after[container][ANBO_MCP_NAME]["timeout"], json!(45));
+            assert_eq!(
+                after[container]["foreign"],
+                json!({ "url": "https://example.com/mcp" })
+            );
+            let mut expected = expected_json_mcp(agent, &usual);
+            expected["timeout"] = json!(45);
+            assert_eq!(after[container][ANBO_MCP_NAME], expected);
+
+            // Turning the agent's MCP off removes the entry whichever port it names.
+            enable_json_mcp_at(agent, &path, &moved).unwrap();
+            assert!(disable_json_mcp_at(agent, &path).unwrap());
+            let left = read_json(&path);
+            assert!(left[container].get(ANBO_MCP_NAME).is_none());
+            assert!(left[container]["foreign"].is_object());
         }
     }
 
@@ -1001,28 +1109,37 @@ mod tests {
         // so the entry is deliberately bare -- and it goes in the project-local
         // file, never the repo-shared .mcp.json.
         assert_eq!(mcp_project_file("kimi").unwrap(), ".kimi-code/mcp.json");
-        let (container, entry) = expected_json_mcp("kimi").unwrap();
-        assert_eq!(container, "mcpServers");
-        assert_eq!(entry["url"], json!(ANBO_MCP_URL));
+        assert_eq!(json_mcp_container("kimi").unwrap(), "mcpServers");
+        let url = usual_mcp_url();
+        let entry = expected_json_mcp("kimi", &url);
+        assert_eq!(entry["url"], json!(url));
         assert!(entry.get("type").is_none());
         assert!(entry.get("transport").is_none());
         assert!(entry.get("command").is_none());
-        assert!(json_mcp_matches("kimi", &entry));
+        assert_eq!(owned_json_mcp_url("kimi", &entry), Some(url.as_str()));
     }
 
     #[test]
     fn json_mcp_refuses_to_replace_a_foreign_anbomcp_entry() {
         let dir = tempfile::tempdir().unwrap();
         let path = project_file_path(dir.path(), CLAUDE_MCP_FILE, true).unwrap();
-        std::fs::write(
-            &path,
-            r#"{"mcpServers":{"anbomcp":{"type":"http","url":"https://other.test/mcp"}}}"#,
-        )
-        .unwrap();
-        assert!(enable_json_mcp_at("claude", &path).is_err());
-        assert!(std::fs::read_to_string(path)
-            .unwrap()
-            .contains("https://other.test/mcp"));
+        let foreign =
+            r#"{"mcpServers":{"anbomcp":{"type":"http","url":"https://other.test/mcp"}}}"#;
+        std::fs::write(&path, foreign).unwrap();
+        for url in [usual_mcp_url(), moved_mcp_url()] {
+            assert!(enable_json_mcp_at("claude", &path, &url).is_err());
+        }
+        assert!(!disable_json_mcp_at("claude", &path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), foreign);
+
+        // One of Anbo's URLs under another transport is not Anbo's entry either.
+        let other_shape = json!({
+            "mcpServers": { (ANBO_MCP_NAME): { "type": "sse", "url": usual_mcp_url() } }
+        })
+        .to_string();
+        std::fs::write(&path, &other_shape).unwrap();
+        assert!(enable_json_mcp_at("claude", &path, &moved_mcp_url()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), other_shape);
     }
 
     #[test]
@@ -1065,7 +1182,16 @@ mod tests {
         std::fs::write(&path, original).unwrap();
 
         assert!(!remove_legacy_claude_mcp_at(&path).unwrap());
-        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        // The legacy entry was only ever written with the usual port.
+        let on_a_fallback = json!({
+            "mcpServers": { (LEGACY_CLAUDE_MCP_NAME): { "type": "http", "url": moved_mcp_url() } }
+        })
+        .to_string();
+        std::fs::write(&path, &on_a_fallback).unwrap();
+        assert!(!remove_legacy_claude_mcp_at(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), on_a_fallback);
     }
 
     #[test]
@@ -1089,18 +1215,80 @@ mod tests {
         )
         .unwrap();
 
-        enable_codex_mcp_at(&path).unwrap();
+        let url = usual_mcp_url();
+        enable_codex_mcp_at(&path, &url).unwrap();
         let installed = std::fs::read_to_string(&path).unwrap();
         assert!(installed.contains("# keep this comment"));
         assert!(installed.contains("[mcp_servers.foreign]"));
         assert!(installed.contains("[mcp_servers.anbomcp]"));
         let parsed = installed.parse::<DocumentMut>().unwrap();
-        assert!(codex_mcp_matches(&parsed));
+        assert_eq!(owned_codex_mcp_url(&parsed), Some(url.as_str()));
+        enable_codex_mcp_at(&path, &url).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), installed);
 
         assert!(disable_codex_mcp_at(&path).unwrap());
         let removed = std::fs::read_to_string(path).unwrap();
         assert!(removed.contains("# keep this comment"));
         assert!(removed.contains("[mcp_servers.foreign]"));
         assert!(!removed.contains("mcp_servers.anbomcp"));
+    }
+
+    #[test]
+    fn codex_mcp_entry_follows_the_endpoint_to_another_port_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = project_file_path(dir.path(), CODEX_MCP_FILE, true).unwrap();
+        let (usual, moved) = (usual_mcp_url(), moved_mcp_url());
+        let table = format!("[mcp_servers.{ANBO_MCP_NAME}]");
+        let written = |url: &str| {
+            format!(
+                "model = \"gpt-test\"\n\n{table}\nurl = \"{url}\" # set by Anbo\nstartup_timeout_sec = 20\n\n[mcp_servers.foreign]\nurl = \"https://example.com/mcp\"\n"
+            )
+        };
+        std::fs::write(&path, written(&usual)).unwrap();
+
+        // A start with the usual port held, then one that has it again: only
+        // the URL moves, the user's key and the comment beside it stay.
+        enable_codex_mcp_at(&path, &moved).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written(&moved));
+        enable_codex_mcp_at(&path, &usual).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written(&usual));
+
+        enable_codex_mcp_at(&path, &moved).unwrap();
+        assert!(disable_codex_mcp_at(&path).unwrap());
+        let removed = std::fs::read_to_string(&path).unwrap();
+        assert!(!removed.contains(&table));
+        assert!(removed.contains("[mcp_servers.foreign]"));
+    }
+
+    #[test]
+    fn codex_mcp_refuses_to_replace_a_foreign_anbomcp_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = project_file_path(dir.path(), CODEX_MCP_FILE, true).unwrap();
+        let foreign = format!("[mcp_servers.{ANBO_MCP_NAME}]\nurl = \"https://other.test/mcp\"\n");
+        std::fs::write(&path, &foreign).unwrap();
+        for url in [usual_mcp_url(), moved_mcp_url()] {
+            assert!(enable_codex_mcp_at(&path, &url).is_err());
+        }
+        assert!(!disable_codex_mcp_at(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), foreign);
+    }
+
+    #[test]
+    fn an_agent_is_set_up_for_the_given_url_or_cleared() {
+        for (agent, relative) in JSON_MCP_AGENTS
+            .into_iter()
+            .chain([("codex", CODEX_MCP_FILE)])
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let path = project_file_path(dir.path(), relative, true).unwrap();
+            let moved = moved_mcp_url();
+            assert!(configure_mcp_at(agent, &path, Some(&moved)).unwrap());
+            assert!(std::fs::read_to_string(&path).unwrap().contains(&moved));
+            assert!(!configure_mcp_at(agent, &path, None).unwrap());
+            assert!(
+                !path.exists(),
+                "{agent}: a file that held only Anbo's entry goes"
+            );
+        }
     }
 }

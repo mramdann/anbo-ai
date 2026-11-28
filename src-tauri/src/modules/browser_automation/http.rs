@@ -8,7 +8,8 @@
 //! legacy sessionless calls remain supported. Bound to loopback with Origin validation.
 
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -25,13 +26,22 @@ use crate::modules::browser_automation::mcp::{self, PROTOCOL_VERSION, SERVER_NAM
 use crate::modules::browser_automation::protocol::MAX_REQUEST_SIZE;
 
 const BIND_ADDR: &str = "127.0.0.1:7331";
-pub const MCP_URL: &str = "http://127.0.0.1:7331/mcp";
-/// Raised each time the endpoint takes its port or fails to.
+/// Added to the usual port, in this order, while that port cannot be taken.
+/// Far from it on purpose: a range Windows has set aside around the usual
+/// port would hold a neighbour too.
+const FALLBACK_STEPS: [u16; 2] = [10_000, 20_000];
+/// Raised each time the endpoint takes a port or fails to.
 pub const STATUS_EVENT: &str = "anbo://mcp-status";
 
 static HTTP_RUNNING: AtomicBool = AtomicBool::new(false);
 static HTTP_CANCEL_TX: Mutex<Option<tokio::sync::oneshot::Sender<()>>> = Mutex::new(None);
-static HTTP_STATE: Mutex<(McpState, Option<BindFailure>)> = Mutex::new((McpState::Off, None));
+static HTTP_STATE: Mutex<Endpoint> = Mutex::new(Endpoint {
+    state: McpState::Off,
+    port: None,
+    failure: None,
+});
+/// The port the endpoint last listened on in this run, 0 before the first.
+static LAST_PORT: AtomicU16 = AtomicU16::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,24 +59,110 @@ pub struct PortHolder {
     pub name: Option<String>,
 }
 
+/// Why the usual port is not the one in use.
 #[derive(Clone, Debug)]
 struct BindFailure {
-    error: String,
+    error: Option<String>,
     in_use: bool,
     holder: Option<PortHolder>,
 }
 
-/// What the UI is told. Every agent Anbo sets up is configured with this exact
-/// URL, so while another app holds the port the agents talk to that app, and
-/// the log used to be the only place that said so.
+#[derive(Clone, Debug)]
+struct Endpoint {
+    state: McpState,
+    /// Where it listens, while it does.
+    port: Option<u16>,
+    failure: Option<BindFailure>,
+}
+
+/// What the UI is told. `url` is where agents reach Anbo: the port it listens
+/// on, which is another one than usual while some other app holds that (the
+/// agents Anbo sets up are configured with it at their start), and the usual
+/// URL while it listens nowhere. The failure fields say why the usual port
+/// could not be taken, also when another one could.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub state: McpState,
-    pub url: &'static str,
+    pub url: String,
+    pub usual_url: String,
     pub error: Option<String>,
     pub in_use: bool,
     pub holder: Option<PortHolder>,
+}
+
+struct Bound {
+    listener: TcpListener,
+    port: u16,
+}
+
+fn usual_addr() -> SocketAddrV4 {
+    BIND_ADDR
+        .parse()
+        .expect("BIND_ADDR is an IPv4 address with a port")
+}
+
+fn url_for(port: u16) -> String {
+    format!("http://{}:{port}/mcp", usual_addr().ip())
+}
+
+fn fallback_ports(usual: u16) -> impl Iterator<Item = u16> {
+    FALLBACK_STEPS
+        .iter()
+        .filter_map(move |step| usual.checked_add(*step))
+}
+
+/// The ports to try, in order. One the endpoint had earlier in this run comes
+/// first: the agents started since are configured with it, and going back to
+/// the usual port under them would cut them off.
+fn candidate_ports(usual: u16, last: Option<u16>) -> Vec<u16> {
+    let mut ports: Vec<u16> = last.into_iter().collect();
+    for port in std::iter::once(usual).chain(fallback_ports(usual)) {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+fn last_port() -> Option<u16> {
+    match LAST_PORT.load(Ordering::SeqCst) {
+        0 => None,
+        port => Some(port),
+    }
+}
+
+pub fn usual_url() -> String {
+    url_for(usual_addr().port())
+}
+
+/// Whether a URL is one this Anbo may listen on, the usual one or a fallback:
+/// what tells an agent's entry that Anbo wrote from one somebody else did.
+pub fn is_own_url(url: &str) -> bool {
+    let usual = usual_addr().port();
+    std::iter::once(usual)
+        .chain(fallback_ports(usual))
+        .any(|port| url == url_for(port))
+}
+
+/// The URL to set an agent up with: where the endpoint listens, else where it
+/// would be tried first. A bind under way is waited for, since it may end on
+/// another port than the usual one.
+pub async fn agent_url() -> String {
+    settle().await;
+    let current = status();
+    if current.state == McpState::Listening {
+        return current.url;
+    }
+    last_port().map_or(current.usual_url, url_for)
+}
+
+async fn settle() {
+    // A bind resolves in milliseconds; the deadline only bounds a stuck runtime.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while status().state == McpState::Starting && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 pub fn is_running() -> bool {
@@ -74,22 +170,28 @@ pub fn is_running() -> bool {
 }
 
 pub fn status() -> McpStatus {
-    let guard = HTTP_STATE.lock().unwrap_or_else(|error| error.into_inner());
-    status_of(guard.0, guard.1.as_ref())
+    status_of(&HTTP_STATE.lock().unwrap_or_else(|error| error.into_inner()))
 }
 
-fn status_of(state: McpState, failure: Option<&BindFailure>) -> McpStatus {
+fn status_of(endpoint: &Endpoint) -> McpStatus {
+    let usual = usual_addr().port();
+    let failure = endpoint.failure.as_ref();
     McpStatus {
-        state,
-        url: MCP_URL,
-        error: failure.map(|failure| failure.error.clone()),
+        state: endpoint.state,
+        url: url_for(endpoint.port.unwrap_or(usual)),
+        usual_url: url_for(usual),
+        error: failure.and_then(|failure| failure.error.clone()),
         in_use: failure.is_some_and(|failure| failure.in_use),
         holder: failure.and_then(|failure| failure.holder.clone()),
     }
 }
 
-fn set_state(state: McpState, failure: Option<BindFailure>) {
-    *HTTP_STATE.lock().unwrap_or_else(|error| error.into_inner()) = (state, failure);
+fn set_state(state: McpState, port: Option<u16>, failure: Option<BindFailure>) {
+    *HTTP_STATE.lock().unwrap_or_else(|error| error.into_inner()) = Endpoint {
+        state,
+        port,
+        failure,
+    };
 }
 
 pub fn announce(app: &AppHandle) {
@@ -98,11 +200,56 @@ pub fn announce(app: &AppHandle) {
     }
 }
 
-/// Who holds the port: pid and executable name, where the platform says.
-async fn port_holder() -> Option<PortHolder> {
+/// The first of `ports` that can be taken, and what the ones before it gave.
+async fn bind_first(ip: Ipv4Addr, ports: &[u16]) -> (Option<Bound>, Vec<(u16, std::io::Error)>) {
+    let mut refused = Vec::new();
+    for &port in ports {
+        match TcpListener::bind(SocketAddrV4::new(ip, port)).await {
+            Ok(listener) => {
+                let port = listener.local_addr().map_or(port, |addr| addr.port());
+                return (Some(Bound { listener, port }), refused);
+            }
+            Err(error) => refused.push((port, error)),
+        }
+    }
+    (None, refused)
+}
+
+/// Why the usual port is not the one in use. `refusal` is what binding it
+/// gave; without one it was not tried (the endpoint went back to the port it
+/// had earlier in this run), and only a holder seen now counts.
+async fn usual_port_failure(
+    usual: SocketAddrV4,
+    refusal: Option<&std::io::Error>,
+    listening_on: Option<u16>,
+) -> Option<BindFailure> {
+    if let Some(error) = refusal {
+        let in_use = error.kind() == std::io::ErrorKind::AddrInUse;
+        return Some(BindFailure {
+            error: Some(error.to_string()),
+            in_use,
+            holder: if in_use {
+                port_holder(usual).await
+            } else {
+                None
+            },
+        });
+    }
+    if listening_on.is_none_or(|port| port == usual.port()) {
+        return None;
+    }
+    let holder = port_holder(usual).await?;
+    Some(BindFailure {
+        error: None,
+        in_use: true,
+        holder: Some(holder),
+    })
+}
+
+/// Who holds a port: pid and executable name, where the platform says.
+async fn port_holder(addr: SocketAddrV4) -> Option<PortHolder> {
     #[cfg(windows)]
     {
-        let addr = BIND_ADDR.parse::<std::net::SocketAddrV4>().ok()?;
         tauri::async_runtime::spawn_blocking(move || {
             let pid = super::peer::listener_pid(addr)?;
             let name = crate::modules::browser_external::browser_process::image_path(pid)
@@ -115,27 +262,26 @@ async fn port_holder() -> Option<PortHolder> {
     }
     #[cfg(not(windows))]
     {
+        let _ = addr;
         None
     }
 }
 
-/// Try the port again, for after the user closed whatever held it. Only a
+/// Try the ports again, for after the user closed whatever held them. Only a
 /// failed endpoint restarts: one that is off was turned off on purpose.
 pub async fn retry(app: AppHandle) -> McpStatus {
     if status().state == McpState::Failed {
         let _ = start(app);
     }
-    // A bind resolves in milliseconds; the deadline only bounds a stuck runtime.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while status().state == McpState::Starting && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    settle().await;
     status()
 }
 
-/// Start the HTTP MCP server alongside the named-pipe server. Failure to bind
-/// does not disable the named-pipe path; it is logged and announced, naming
-/// the process that holds the port.
+/// Start the HTTP MCP server alongside the named-pipe server. While another
+/// app holds the usual port it takes the first fallback that is free, so the
+/// agents started from here on reach Anbo all the same. A start that finds no
+/// port does not disable the named-pipe path; it is logged and announced,
+/// naming the process that holds the usual port.
 pub fn start(app: AppHandle) -> Result<(), String> {
     if is_running() {
         return Ok(());
@@ -145,40 +291,62 @@ pub fn start(app: AppHandle) -> Result<(), String> {
         *guard = Some(cancel_tx);
     }
     HTTP_RUNNING.store(true, Ordering::SeqCst);
-    set_state(McpState::Starting, None);
+    set_state(McpState::Starting, None, None);
 
     tauri::async_runtime::spawn(async move {
-        let listener = match TcpListener::bind(BIND_ADDR).await {
-            Ok(l) => l,
-            Err(e) => {
-                log::error!("[browser_automation] http: failed to bind {BIND_ADDR}: {e}");
-                HTTP_RUNNING.store(false, Ordering::SeqCst);
-                if let Ok(mut guard) = HTTP_CANCEL_TX.lock() {
-                    *guard = None;
-                }
-                let in_use = e.kind() == std::io::ErrorKind::AddrInUse;
-                let holder = if in_use { port_holder().await } else { None };
-                if let Some(holder) = &holder {
-                    log::error!(
-                        "[browser_automation] http: {BIND_ADDR} is held by pid {} ({})",
-                        holder.pid,
-                        holder.name.as_deref().unwrap_or("image unknown")
-                    );
-                }
-                set_state(
-                    McpState::Failed,
-                    Some(BindFailure {
-                        error: e.to_string(),
-                        in_use,
-                        holder,
-                    }),
-                );
-                announce(&app);
-                return;
-            }
+        let usual = usual_addr();
+        let ports = candidate_ports(usual.port(), last_port());
+        let (bound, refused) = bind_first(*usual.ip(), &ports).await;
+        let refusal = refused
+            .iter()
+            .find(|(port, _)| *port == usual.port())
+            .map(|(_, error)| error);
+        let failure =
+            usual_port_failure(usual, refusal, bound.as_ref().map(|bound| bound.port)).await;
+        // A lost port is an error only when no other could be taken.
+        let level = if bound.is_some() {
+            log::Level::Warn
+        } else {
+            log::Level::Error
         };
-        log::info!("[browser_automation] http: MCP endpoint listening at {MCP_URL}");
-        set_state(McpState::Listening, None);
+        for (port, error) in &refused {
+            log::log!(
+                level,
+                "[browser_automation] http: failed to bind {}:{port}: {error}",
+                usual.ip()
+            );
+        }
+        if let Some(holder) = failure.as_ref().and_then(|failure| failure.holder.as_ref()) {
+            log::log!(
+                level,
+                "[browser_automation] http: {usual} is held by pid {} ({})",
+                holder.pid,
+                holder.name.as_deref().unwrap_or("image unknown")
+            );
+        }
+        let Some(Bound { listener, port }) = bound else {
+            HTTP_RUNNING.store(false, Ordering::SeqCst);
+            if let Ok(mut guard) = HTTP_CANCEL_TX.lock() {
+                *guard = None;
+            }
+            set_state(McpState::Failed, None, failure);
+            announce(&app);
+            return;
+        };
+        // A stop that came while the ports were tried stands: it has set the
+        // state already, and listening now would undo it.
+        if !matches!(
+            cancel_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) {
+            return;
+        }
+        LAST_PORT.store(port, Ordering::SeqCst);
+        log::info!(
+            "[browser_automation] http: MCP endpoint listening at {}",
+            url_for(port)
+        );
+        set_state(McpState::Listening, Some(port), failure);
         announce(&app);
 
         // Every open connection watches this, so a stop reaches the agents
@@ -259,7 +427,7 @@ pub fn stop() {
         }
     }
     HTTP_RUNNING.store(false, Ordering::SeqCst);
-    set_state(McpState::Off, None);
+    set_state(McpState::Off, None, None);
 }
 
 /// Reject foreign `Origin` (DNS-rebinding guard). Absent Origin (CLI clients
@@ -539,36 +707,184 @@ mod tests {
         assert_eq!(client.read(&mut reply).await.unwrap_or(0), 0);
     }
 
-    #[test]
-    fn a_failed_bind_tells_the_ui_who_holds_the_port() {
-        let failure = BindFailure {
-            error: "Only one usage of each socket address is normally permitted.".into(),
+    fn held_by_zeron() -> BindFailure {
+        BindFailure {
+            error: Some("Only one usage of each socket address is normally permitted.".into()),
             in_use: true,
             holder: Some(PortHolder {
                 pid: 5688,
                 name: Some("zeron.exe".into()),
             }),
-        };
+        }
+    }
+
+    #[test]
+    fn a_failed_bind_tells_the_ui_who_holds_the_port() {
+        let usual = usual_url();
         assert_eq!(
-            serde_json::to_value(status_of(McpState::Failed, Some(&failure))).unwrap(),
+            serde_json::to_value(status_of(&Endpoint {
+                state: McpState::Failed,
+                port: None,
+                failure: Some(held_by_zeron()),
+            }))
+            .unwrap(),
             json!({
                 "state": "failed",
-                "url": MCP_URL,
+                "url": usual,
+                "usualUrl": usual,
                 "error": "Only one usage of each socket address is normally permitted.",
                 "inUse": true,
                 "holder": { "pid": 5688, "name": "zeron.exe" },
             })
         );
         assert_eq!(
-            serde_json::to_value(status_of(McpState::Listening, None)).unwrap(),
+            serde_json::to_value(status_of(&Endpoint {
+                state: McpState::Listening,
+                port: Some(usual_addr().port()),
+                failure: None,
+            }))
+            .unwrap(),
             json!({
                 "state": "listening",
-                "url": MCP_URL,
+                "url": usual,
+                "usualUrl": usual,
                 "error": null,
                 "inUse": false,
                 "holder": null,
             })
         );
+    }
+
+    #[test]
+    fn an_endpoint_on_a_fallback_says_where_it_is_and_who_holds_the_usual_port() {
+        let fallback = fallback_ports(usual_addr().port()).next().unwrap();
+        let status = status_of(&Endpoint {
+            state: McpState::Listening,
+            port: Some(fallback),
+            failure: Some(held_by_zeron()),
+        });
+        assert_eq!(status.url, url_for(fallback));
+        assert_ne!(status.url, status.usual_url);
+        assert_eq!(status.usual_url, usual_url());
+        assert!(status.in_use);
+        assert_eq!(status.holder.unwrap().name.as_deref(), Some("zeron.exe"));
+    }
+
+    #[test]
+    fn the_usual_port_is_tried_first_and_the_fallbacks_lie_far_from_it() {
+        let usual = usual_addr();
+        assert!(usual.ip().is_loopback());
+        assert_eq!(BIND_ADDR, format!("127.0.0.1:{}", usual.port()));
+        assert_eq!(
+            candidate_ports(usual.port(), None),
+            [usual.port(), usual.port() + 10_000, usual.port() + 20_000]
+        );
+        // A port near the top of the range has fewer fallbacks, never a wrapped one.
+        assert_eq!(candidate_ports(50_000, None), [50_000, 60_000]);
+        assert_eq!(candidate_ports(65_000, None), [65_000]);
+    }
+
+    #[test]
+    fn an_endpoint_that_comes_back_in_the_same_run_tries_the_port_it_had() {
+        assert_eq!(candidate_ports(7000, Some(17_000)), [17_000, 7000, 27_000]);
+        assert_eq!(candidate_ports(7000, Some(7000)), [7000, 17_000, 27_000]);
+        assert_eq!(candidate_ports(7000, Some(27_000)), [27_000, 7000, 17_000]);
+    }
+
+    #[test]
+    fn only_urls_this_anbo_may_listen_on_are_its_own() {
+        let usual = usual_addr().port();
+        assert!(is_own_url(&usual_url()));
+        for port in fallback_ports(usual) {
+            assert!(is_own_url(&url_for(port)));
+        }
+        for foreign in [
+            url_for(usual + 1),
+            url_for(usual + 10),
+            usual_url().replace("127.0.0.1", "localhost"),
+            usual_url().replace("http://", "https://"),
+            usual_url().replace("/mcp", "/"),
+            format!("{}/", usual_url()),
+            "https://example.com/mcp".to_string(),
+            String::new(),
+        ] {
+            assert!(!is_own_url(&foreign), "not Anbo's: {foreign}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_port_is_passed_over_for_the_next_one() {
+        let holder = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let held = holder.local_addr().unwrap().port();
+
+        // Port 0 stands for "any free port": the answer names the real one.
+        let (bound, refused) = bind_first(Ipv4Addr::LOCALHOST, &[held, 0]).await;
+        let bound = bound.expect("the second port is free");
+        assert_ne!(bound.port, held);
+        assert_ne!(bound.port, 0);
+        assert_eq!(bound.listener.local_addr().unwrap().port(), bound.port);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].0, held);
+        assert_eq!(refused[0].1.kind(), std::io::ErrorKind::AddrInUse);
+
+        // With every port held nothing is taken, and each refusal is kept.
+        let (none, refused) = bind_first(Ipv4Addr::LOCALHOST, &[held, bound.port]).await;
+        assert!(none.is_none());
+        assert_eq!(
+            refused.iter().map(|(port, _)| *port).collect::<Vec<_>>(),
+            [held, bound.port]
+        );
+
+        // A free first port is taken at once and nothing is refused.
+        let (first, refused) = bind_first(Ipv4Addr::LOCALHOST, &[0, held]).await;
+        assert!(first.is_some());
+        assert!(refused.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_usual_ports_failure_is_told_apart_from_a_port_kept_on_purpose() {
+        let holder = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let held = SocketAddrV4::new(Ipv4Addr::LOCALHOST, holder.local_addr().unwrap().port());
+        // No listener can have port 0, so nothing holds this one.
+        let free = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let elsewhere = Some(held.port().wrapping_add(1).max(1));
+
+        let in_use = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let failure = usual_port_failure(held, Some(&in_use), elsewhere)
+            .await
+            .unwrap();
+        assert!(failure.in_use);
+        assert!(failure.error.is_some());
+        if cfg!(windows) {
+            assert_eq!(failure.holder.unwrap().pid, std::process::id());
+        }
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let failure = usual_port_failure(held, Some(&denied), elsewhere)
+            .await
+            .unwrap();
+        assert!(!failure.in_use);
+        assert!(failure.holder.is_none());
+
+        // Listening on the usual port, or nowhere without a refusal: nothing to say.
+        assert!(usual_port_failure(held, None, Some(held.port()))
+            .await
+            .is_none());
+        assert!(usual_port_failure(held, None, None).await.is_none());
+
+        // Back on the fallback of earlier in the run without a try at the usual
+        // port: its holder is named when there is one, and nothing is said
+        // when the port is free again.
+        let kept = usual_port_failure(held, None, elsewhere).await;
+        if cfg!(windows) {
+            let kept = kept.unwrap();
+            assert!(kept.in_use);
+            assert!(kept.error.is_none());
+            assert_eq!(kept.holder.unwrap().pid, std::process::id());
+        } else {
+            assert!(kept.is_none());
+        }
+        assert!(usual_port_failure(free, None, elsewhere).await.is_none());
     }
 
     #[test]
