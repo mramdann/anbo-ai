@@ -812,6 +812,29 @@ mod tests {
         }
     }
 
+    // The only test that touches the endpoint's shared state.
+    #[tokio::test]
+    async fn an_agent_set_up_during_a_bind_gets_the_port_the_bind_ends_on() {
+        let fallback = fallback_ports(usual_addr().port()).next().unwrap();
+        assert_eq!(agent_url().await, usual_url());
+
+        set_state(McpState::Starting, None, None);
+        let bind = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            LAST_PORT.store(fallback, Ordering::SeqCst);
+            set_state(McpState::Listening, Some(fallback), None);
+        });
+        assert_eq!(agent_url().await, url_for(fallback));
+        bind.await.unwrap();
+
+        // Turned off: the next start tries this run's port first, so an agent
+        // started meanwhile is set up for that one.
+        set_state(McpState::Off, None, None);
+        assert_eq!(agent_url().await, url_for(fallback));
+        LAST_PORT.store(0, Ordering::SeqCst);
+        assert_eq!(agent_url().await, usual_url());
+    }
+
     #[tokio::test]
     async fn a_held_port_is_passed_over_for_the_next_one() {
         let holder = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
