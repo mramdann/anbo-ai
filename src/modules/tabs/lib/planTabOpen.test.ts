@@ -3,6 +3,7 @@ import {
   applyTabOpen,
   type EditorTab,
   onceId,
+  planAiDiffClose,
   planAiDiffOpen,
   planFileOpen,
   planMarkdownOpen,
@@ -194,5 +195,45 @@ describe("planAiDiffOpen", () => {
     });
     const again = planAiDiffOpen(first.tabs, input, "default", () => 12);
     expect(again).toEqual({ tabs: first.tabs, targetId: 11 });
+  });
+});
+
+describe("planAiDiffClose", () => {
+  const diff = (id: number, approvalId: string, spaceId = "default") =>
+    planAiDiffOpen(
+      [],
+      {
+        path: `D:/p/${approvalId}.ts`,
+        originalContent: "",
+        proposedContent: "x",
+        approvalId,
+        isNewFile: true,
+      },
+      spaceId,
+      () => id,
+    ).tabs[0];
+
+  it("closes the tab and names its neighbour in the same workspace", () => {
+    const tabs = [terminal(1), diff(2, "ap-1"), terminal(3, "other")];
+    expect(planAiDiffClose(tabs, "ap-1")).toEqual({
+      tabs: [tabs[0], tabs[2]],
+      closedId: 2,
+      fallback: 1,
+    });
+  });
+
+  // An agent asked from a workspace with no tab: its diff tab stayed after the
+  // answer and read "Applied", after a denial too.
+  it("closes the last tab of a workspace as well", () => {
+    const tabs = [diff(2, "ap-1"), terminal(3, "other")];
+    expect(planAiDiffClose(tabs, "ap-1")).toEqual({
+      tabs: [tabs[1]],
+      closedId: 2,
+      fallback: -1,
+    });
+  });
+
+  it("does nothing for an approval that has no tab", () => {
+    expect(planAiDiffClose([terminal(1), diff(2, "ap-1")], "ap-9")).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import { buildSubagentTools } from "./subagent";
 import { buildTerminalTools } from "./terminal";
 import { buildTodoTools } from "./todo";
 
-export { resolvePath, type ToolContext } from "./context";
+export type { ToolContext } from "./context";
 
 /**
  * AI tool definitions.

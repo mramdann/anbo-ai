@@ -1,9 +1,12 @@
 import { useChat, type UIMessage } from "@ai-sdk/react";
 import type { ToolUIPart, UIMessagePart } from "ai";
 import { useEffect, useMemo, useRef } from "react";
+import type { WorkspaceEnv } from "@/modules/workspace";
+import { planDiffTabs } from "../lib/diffTabPlan";
 import { native } from "../lib/native";
+import { runPath } from "../lib/runContext";
+import { runSnapshot } from "../lib/runs";
 import { checkReadable } from "../lib/security";
-import { resolvePath } from "../tools/tools";
 import { activeRunMessages } from "../lib/messageWindow";
 import {
   flushPersist,
@@ -179,31 +182,18 @@ function Bridge({
     }
     fileMutationFingerprintRef.current = fileMutationFingerprint;
 
-    const pending: Pending[] = [];
-    const toClose = new Set<string>();
-
+    const asks: (Pending & { state: string })[] = [];
     for (const m of runMessages) {
       if (m.role !== "assistant") continue;
       for (const part of m.parts as AnyPart[]) {
         const info = extractFileMutation(part);
-        if (!info) continue;
-        const { state, approvalId, path, derive } = info;
-        if (!approvalId) continue;
-        if (state === "approval-requested") {
-          if (!openedRef.current.has(approvalId)) {
-            pending.push({ approvalId, path, derive });
-          }
-        } else if (
-          state === "approval-responded" ||
-          state === "output-available" ||
-          state === "output-error"
-        ) {
-          if (openedRef.current.has(approvalId)) toClose.add(approvalId);
-        }
+        if (!info?.approvalId) continue;
+        asks.push({ ...info, approvalId: info.approvalId });
       }
     }
+    const { open: pending, close } = planDiffTabs(asks, openedRef.current);
 
-    for (const id of toClose) {
+    for (const id of close) {
       openedRef.current.delete(id);
       closeAiDiffTab(id);
     }
@@ -212,18 +202,15 @@ function Bridge({
 
     let cancelled = false;
     void (async () => {
-      const cwd = useChatStore.getState().live.getCwd();
+      // The file the tool will write, not one of the workspace in view now.
+      const run = runSnapshot(sessionId);
+      const liveCwd = () => useChatStore.getState().live.getCwd();
       for (const p of pending) {
         if (cancelled) return;
         // Mark as opened up-front so a re-render mid-await doesn't double-open.
         openedRef.current.add(p.approvalId);
-        let abs: string;
-        try {
-          abs = resolvePath(p.path, cwd);
-        } catch {
-          abs = p.path;
-        }
-        const original = await readOriginal(abs);
+        const abs = runPath(sessionId, p.path, liveCwd);
+        const original = await readOriginal(abs, run?.workspaceEnv);
         if (cancelled) return;
         let proposed = "";
         if (p.derive.kind === "literal") {
@@ -250,7 +237,13 @@ function Bridge({
     return () => {
       cancelled = true;
     };
-  }, [runMessages, fileMutationFingerprint, openAiDiffTab, closeAiDiffTab]);
+  }, [
+    sessionId,
+    runMessages,
+    fileMutationFingerprint,
+    openAiDiffTab,
+    closeAiDiffTab,
+  ]);
 
   return null;
 }
@@ -355,13 +348,14 @@ function applyEditsLocally(
 
 async function readOriginal(
   abs: string,
+  workspace: WorkspaceEnv | undefined,
 ): Promise<{ content: string; isNewFile: boolean }> {
   // The fs guard rejects sensitive paths even on read; mirror that here so
   // the user sees an empty "before" rather than an error tab.
   const safety = checkReadable(abs);
   if (!safety.ok) return { content: "", isNewFile: false };
   try {
-    const r = await native.readFile(abs);
+    const r = await native.readFile(abs, workspace);
     if (r.kind === "text") return { content: r.content, isNewFile: false };
     // Binary or oversized — we can't render the original sensibly. Show the
     // proposed content as a "new" view; the user can still cancel.

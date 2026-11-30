@@ -163,33 +163,46 @@ export function buildBrowserLive(d: BrowserLiveDeps) {
   };
 }
 
+/**
+ * The folder the built-in agent works in: the active terminal tab's, else the
+ * newest terminal tab's of the workspace in view, else that workspace's root.
+ * `tabs` holds every workspace's tabs: a workspace with no terminal took the
+ * folder of another workspace's terminal (round 143).
+ */
+export function liveCwd(
+  at: Pick<
+    Params,
+    | "activeId"
+    | "tabs"
+    | "activeSpaceId"
+    | "explorerRoot"
+    | "launchCwd"
+    | "home"
+  >,
+): string | null {
+  const active = at.tabs.find((x) => x.id === at.activeId);
+  if (active?.kind === "terminal") {
+    return (
+      findLeafCwd(active.paneTree, active.activeLeafId) ?? active.cwd ?? null
+    );
+  }
+  for (let i = at.tabs.length - 1; i >= 0; i--) {
+    const t = at.tabs[i];
+    if (t.kind !== "terminal" || t.spaceId !== at.activeSpaceId) continue;
+    const cwd = findLeafCwd(t.paneTree, t.activeLeafId) ?? t.cwd;
+    if (cwd) return cwd;
+  }
+  return at.explorerRoot ?? at.launchCwd ?? at.home ?? null;
+}
+
 export function useAiLiveBridge(params: Params) {
   const { browserRefs, setLive, terminalRefs } = params;
   const ref = useRef(params);
   ref.current = params;
 
   useEffect(() => {
-    const findCwd = () => {
-      const { activeId, tabs, explorerRoot, launchCwd, home } = ref.current;
-      const active = tabs.find((x) => x.id === activeId);
-      if (active?.kind === "terminal") {
-        return (
-          findLeafCwd(active.paneTree, active.activeLeafId) ??
-          active.cwd ??
-          null
-        );
-      }
-      for (let i = tabs.length - 1; i >= 0; i--) {
-        const t = tabs[i];
-        if (t.kind !== "terminal") continue;
-        const cwd = findLeafCwd(t.paneTree, t.activeLeafId) ?? t.cwd;
-        if (cwd) return cwd;
-      }
-      return explorerRoot ?? launchCwd ?? home ?? null;
-    };
-
     setLive({
-      getCwd: findCwd,
+      getCwd: () => liveCwd(ref.current),
       getTerminalContext: () => {
         const { activeId, tabs } = ref.current;
         const t = tabs.find((x) => x.id === activeId);
@@ -241,7 +254,7 @@ export function useAiLiveBridge(params: Params) {
         const trimmed = prompt.trim();
         if (!trimmed) return null;
         const oneLine = trimmed.replace(/\s*\r?\n\s*/g, " ");
-        const cwd = findCwd();
+        const cwd = liveCwd(ref.current);
         const { tabId, leafId } = ref.current.newAgentTab(
           cwd ?? undefined,
           canonicalAgentTabIdentity("claude"),

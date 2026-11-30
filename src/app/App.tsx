@@ -336,6 +336,9 @@ type AgentLaunchTarget = {
 // Toasts stand at the workspace's corner, clear of the AI panel's input.
 const TOAST_OFFSET = { right: `calc(${PANEL_SCREEN_WIDTH} + 24px)` };
 
+const spaceNameOf = (spaceId: string) =>
+  useSpaces.getState().spaces.find((space) => space.id === spaceId)?.name;
+
 export default function App() {
   useEffect(() => {
     void beginBrowserSession().catch(() => {});
@@ -3612,6 +3615,7 @@ export default function App() {
                   />
                   <LocalAgentNotificationsBridge
                     workspaceName={activeSpaceName ?? undefined}
+                    workspaceNameOf={spaceNameOf}
                   />
                 </>
               ) : null}

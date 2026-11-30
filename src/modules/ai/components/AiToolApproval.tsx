@@ -14,6 +14,8 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ToolUIPart } from "ai";
 import { memo } from "react";
+import { runPath } from "../lib/runContext";
+import { useChatStore } from "../store/chatStore";
 
 type Props = {
   part: Extract<ToolUIPart, { state: "approval-requested" }>;
@@ -106,6 +108,16 @@ export const AiToolApproval = memo(AiToolApprovalImpl, (a, b) => {
   );
 });
 
+/**
+ * A file tool's path as the tool will resolve it, so the card names the file
+ * the answer is about: the model's own path may be relative, and the
+ * workspace in view may not be the one the run works in.
+ */
+function landed(path: unknown): string {
+  const state = useChatStore.getState();
+  return runPath(state.activeSessionId, String(path ?? ""), state.live.getCwd);
+}
+
 function PreviewBlock({
   toolName,
   input,
@@ -170,7 +182,9 @@ function PreviewBlock({
     const lines = content ? content.split("\n").length : 0;
     return (
       <div className="space-y-0.5 font-mono text-[11px]">
-        <div className="text-muted-foreground">{String(input.path ?? "")}</div>
+        <div className="break-all text-muted-foreground">
+          {landed(input.path)}
+        </div>
         <div className="text-[10.5px] text-muted-foreground/80">
           {lines} line{lines === 1 ? "" : "s"} · review in the diff tab
         </div>
@@ -184,8 +198,8 @@ function PreviewBlock({
     const added = newStr ? newStr.split("\n").length : 0;
     return (
       <div className="space-y-0.5 font-mono text-[11px]">
-        <div className="text-muted-foreground">
-          {String(input.path ?? "")}
+        <div className="break-all text-muted-foreground">
+          {landed(input.path)}
           {input.replace_all ? " · replace all" : ""}
         </div>
         <div className="text-[10.5px] text-muted-foreground/80">
@@ -201,7 +215,9 @@ function PreviewBlock({
       : [];
     return (
       <div className="space-y-0.5 font-mono text-[11px]">
-        <div className="text-muted-foreground">{String(input.path ?? "")}</div>
+        <div className="break-all text-muted-foreground">
+          {landed(input.path)}
+        </div>
         <div className="text-[10.5px] text-muted-foreground/80">
           {edits.length} edit{edits.length === 1 ? "" : "s"} · review in the
           diff tab
@@ -211,8 +227,8 @@ function PreviewBlock({
   }
   if (toolName === "create_directory") {
     return (
-      <div className="font-mono text-[11px] text-muted-foreground">
-        {String(input.path ?? "")}
+      <div className="break-all font-mono text-[11px] text-muted-foreground">
+        {landed(input.path)}
       </div>
     );
   }

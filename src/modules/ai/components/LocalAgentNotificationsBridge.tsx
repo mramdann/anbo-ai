@@ -3,6 +3,7 @@ import type { AgentStatus } from "@/modules/agents/lib/types";
 import { useWindowFocus } from "@/modules/agents/lib/useWindowFocus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { useEffect, useRef } from "react";
+import { runSnapshot } from "../lib/runs";
 import { useChatStore } from "../store/chatStore";
 
 const AGENT = "Anbo";
@@ -24,16 +25,30 @@ function liveStatus(s: RunStatus): AgentStatus | null {
   return null;
 }
 
+/** The name of the workspace the active session's run works in, if known. */
+function runWorkspaceName(
+  nameOf: ((spaceId: string) => string | undefined) | undefined,
+): string | undefined {
+  const run = runSnapshot(useChatStore.getState().activeSessionId);
+  return run ? nameOf?.(run.spaceId) : undefined;
+}
+
 export function LocalAgentNotificationsBridge({
   workspaceName,
+  workspaceNameOf,
 }: {
+  /** The workspace in view. */
   workspaceName?: string;
+  /** A workspace's name by its id: a notice names the one the run works in. */
+  workspaceNameOf?: (spaceId: string) => string | undefined;
 }) {
   const status = useChatStore((s) => s.agentMeta.status) as RunStatus;
   const error = useChatStore((s) => s.agentMeta.error);
   const visible = useChatStore((s) => s.panelOpen);
   const focused = useWindowFocus();
 
+  const nameOfRef = useRef(workspaceNameOf);
+  nameOfRef.current = workspaceNameOf;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const focusedRef = useRef(focused);
@@ -63,7 +78,7 @@ export function LocalAgentNotificationsBridge({
         kind,
         title,
         body,
-        workspace: workspaceName,
+        workspace: runWorkspaceName(nameOfRef.current) ?? workspaceName,
         focused: focusedRef.current,
         visible: visibleRef.current,
         allowToast: true,

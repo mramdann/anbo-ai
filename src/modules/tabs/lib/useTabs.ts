@@ -547,6 +547,26 @@ export function planAiDiffOpen(
   return { tabs: [...tabs, tab], targetId: id };
 }
 
+/**
+ * A diff tab goes once its ask is answered, the last tab of its workspace
+ * too: kept there it read "Applied", after a denial as well (round 143).
+ * `fallback` is the tab to show when the closed one was in view, -1 for none.
+ */
+export function planAiDiffClose(
+  tabs: Tab[],
+  approvalId: string,
+): { tabs: Tab[]; closedId: number; fallback: number } | null {
+  const target = tabs.find(
+    (t) => t.kind === "ai-diff" && t.approvalId === approvalId,
+  );
+  if (!target) return null;
+  return {
+    tabs: tabs.filter((t) => t.id !== target.id),
+    closedId: target.id,
+    fallback: nextActiveInSpace(tabs, target.id) ?? -1,
+  };
+}
+
 /** One new tab id per open, however often React runs its plan. */
 export function onceId(allocator: RuntimeIdAllocator): () => number {
   let id: number | null = null;
@@ -1219,21 +1239,12 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   const closeAiDiffTab = useCallback((approvalId: string) => {
     setTabs((curr) => {
-      const target = curr.find(
-        (t) => t.kind === "ai-diff" && t.approvalId === approvalId,
+      const plan = planAiDiffClose(curr, approvalId);
+      if (!plan) return curr;
+      setActiveId((active) =>
+        plan.closedId === active ? plan.fallback : active,
       );
-      if (!target) return curr;
-      const fallback = nextActiveInSpace(curr, target.id);
-      if (fallback === null) {
-        return curr.map((t) =>
-          t.kind === "ai-diff" && t.approvalId === approvalId
-            ? { ...t, status: "approved" as AiDiffStatus }
-            : t,
-        );
-      }
-      const next = curr.filter((t) => t.id !== target.id);
-      setActiveId((active) => (target.id === active ? fallback : active));
-      return next;
+      return plan.tabs;
     });
   }, []);
 

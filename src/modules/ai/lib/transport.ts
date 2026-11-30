@@ -44,6 +44,8 @@ type Deps = Pick<
   getCustomInstructions: () => string;
   getAgentPersona: () => { name: string; instructions: string } | null;
   getLive: () => LiveSnapshot;
+  /** Hears the snapshot each send works with. */
+  onRun?: (live: LiveSnapshot) => void;
   getLmstudioBaseURL?: () => string | undefined;
   getLmstudioModelId?: () => string | undefined;
   getMlxBaseURL?: () => string | undefined;
@@ -74,6 +76,7 @@ export function createContextAwareTransport(deps: Deps) {
       deps.getLive,
     );
     currentRun = live;
+    deps.onRun?.(live);
     const projectMemory = await readAnboMd(
       live.workspaceRoot,
       live.workspaceEnv,

@@ -8,6 +8,7 @@ import {
   type BrowserLiveDeps,
   buildBrowserLive,
   isClaudeTuiReady,
+  liveCwd,
   resolveAutomationTarget,
   waitForClaudeTuiReady,
 } from "./useAiLiveBridge";
@@ -172,5 +173,64 @@ describe("resolveAutomationTarget", () => {
     const deps = makeDeps({ tabs, targets: { A: 11 }, activeId: 11 });
 
     expect(resolveAutomationTarget(deps, "A")).toBeNull();
+  });
+});
+
+describe("the folder the agent works in", () => {
+  const shell = (id: number, spaceId: string, cwd?: string): Tab =>
+    ({
+      id,
+      kind: "terminal",
+      spaceId,
+      title: "t",
+      cwd,
+      activeLeafId: id * 10,
+      paneTree: { kind: "leaf", id: id * 10, cwd },
+    }) as unknown as Tab;
+  const at = (
+    tabs: Tab[],
+    activeId: number,
+    activeSpaceId: string,
+    explorerRoot: string | null = `D:/${activeSpaceId}`,
+  ) => ({
+    tabs,
+    activeId,
+    activeSpaceId,
+    explorerRoot,
+    launchCwd: "D:/launch",
+    home: "C:/Users/me",
+  });
+
+  it("is the active terminal tab's", () => {
+    const tabs = [shell(1, "A", "D:/A/src"), shell(2, "A", "D:/A/docs")];
+    expect(liveCwd(at(tabs, 1, "A"))).toBe("D:/A/src");
+  });
+
+  it("is the newest terminal tab's of the same workspace when another kind of tab is in view", () => {
+    const tabs = [
+      shell(1, "A", "D:/A/src"),
+      shell(2, "A", "D:/A/docs"),
+      browserTab(3, "A"),
+    ];
+    expect(liveCwd(at(tabs, 3, "A"))).toBe("D:/A/docs");
+  });
+
+  // Every workspace's tabs are in the list. A workspace with no terminal took
+  // the folder of the last terminal anywhere, and its agent read and wrote
+  // there.
+  it("is never the folder of another workspace's terminal", () => {
+    const tabs = [browserTab(3, "A"), shell(4, "B", "D:/B/secret")];
+    expect(liveCwd(at(tabs, 3, "A"))).toBe("D:/A");
+    expect(liveCwd(at([shell(4, "B", "D:/B/secret")], 0, "A"))).toBe("D:/A");
+  });
+
+  it("falls back to the folder Anbo was started in, then to home", () => {
+    expect(liveCwd(at([], 0, "A", null))).toBe("D:/launch");
+    expect(
+      liveCwd({ ...at([], 0, "A", null), launchCwd: null }),
+    ).toBe("C:/Users/me");
+    expect(
+      liveCwd({ ...at([], 0, "A", null), launchCwd: null, home: null }),
+    ).toBeNull();
   });
 });

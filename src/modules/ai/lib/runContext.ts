@@ -1,6 +1,8 @@
 import type { Live } from "../store/chatStore";
+import { resolvePath } from "../tools/context";
 import type { ToolContext } from "../tools/tools";
 import type { WorkspaceEnv } from "@/modules/workspace";
+import { runSnapshot } from "./runs";
 
 export type LiveSnapshot = {
   cwd: string | null;
@@ -67,4 +69,23 @@ export function selectRunSnapshot(
 ): LiveSnapshot {
   if (current && lastMessageRole !== "user") return current;
   return capture();
+}
+
+/**
+ * A file tool's path as the run's own tools resolve it: against the folder the
+ * run was sent from. What an approval shows is this path: resolved against the
+ * workspace in view, the diff tab showed a file of that workspace while the
+ * write went to the run's (round 143).
+ */
+export function runPath(
+  sessionId: string | null,
+  path: string,
+  liveCwd: () => string | null,
+): string {
+  const run = runSnapshot(sessionId);
+  try {
+    return resolvePath(path, run ? run.cwd : liveCwd());
+  } catch {
+    return path;
+  }
 }

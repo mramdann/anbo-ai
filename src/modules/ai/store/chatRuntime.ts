@@ -9,6 +9,7 @@ import { useAgentsStore } from "./agentsStore";
 import { usePlanStore } from "./planStore";
 import { createContextAwareTransport } from "../lib/transport";
 import { createRunToolContext } from "../lib/runContext";
+import { noteRun } from "../lib/runs";
 import { currentWorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
 import {
   chats,
@@ -62,6 +63,7 @@ function makeChat(sessionId: string): Chat<UIMessage> {
         spaceId: live.getActiveSpaceId(),
       };
     },
+    onRun: (live) => noteRun(sessionId, live),
     getPlanMode: () => usePlanStore.getState().active,
     getLmstudioBaseURL: () => usePreferencesStore.getState().lmstudioBaseURL,
     getLmstudioModelId: () => usePreferencesStore.getState().lmstudioModelId,
