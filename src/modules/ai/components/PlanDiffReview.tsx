@@ -10,8 +10,11 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useChatStore } from "../store/chatStore";
 import { usePlanStore, type QueuedEdit } from "../store/planStore";
+
+const REST_MS = 400;
 
 function diffStats(
   original: string,
@@ -35,7 +38,24 @@ export function PlanDiffReview() {
   const applyAll = usePlanStore((s) => s.applyAll);
   const [busy, setBusy] = useState(false);
 
-  if (queue.length === 0) return null;
+  // The review lay over the panel from the first queued change on: over the
+  // run, its Stop and the next approval card, which then could not be
+  // answered. It comes up once the conversation shown rests, and a moment
+  // after, so that the instant between an answer and the run going on does
+  // not flash it.
+  const status = useChatStore((s) => s.agentMeta.status);
+  const rests = status === "idle" || status === "error";
+  const [rested, setRested] = useState(false);
+  useEffect(() => {
+    if (!rests) return;
+    const timer = setTimeout(() => setRested(true), REST_MS);
+    return () => {
+      clearTimeout(timer);
+      setRested(false);
+    };
+  }, [rests]);
+
+  if (queue.length === 0 || !rests || !rested) return null;
 
   const onApply = async () => {
     setBusy(true);
@@ -164,6 +184,11 @@ function PlanRow({
               {item.description ?? "create directory"}
             </div>
           )}
+          {item.error ? (
+            <div className="mt-0.5 break-words text-[10px] text-destructive">
+              Not applied: {item.error}
+            </div>
+          ) : null}
         </div>
         <Button
           type="button"

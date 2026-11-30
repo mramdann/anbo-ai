@@ -1,7 +1,11 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { native } from "../lib/native";
-import { newQueuedEditId, usePlanStore } from "../store/planStore";
+import {
+  newQueuedEditId,
+  queuedFile,
+  usePlanStore,
+} from "../store/planStore";
 import { djb2, type ToolContext } from "./context";
 import { writeTargets } from "./writeTargets";
 
@@ -9,7 +13,13 @@ type Edit = { old_string: string; new_string: string; replace_all?: boolean };
 type EditKind = "edit" | "multi_edit";
 
 type EditResult =
-  | { ok: true; replacements: number; bytesWritten: number; path: string }
+  | {
+      ok: true;
+      replacements: number;
+      bytesWritten: number;
+      path: string;
+      queued_for_plan_review?: true;
+    }
   | { error: string; path: string };
 
 async function applyEdits(
@@ -18,12 +28,22 @@ async function applyEdits(
   kind: EditKind,
   ctx: ToolContext,
 ): Promise<EditResult> {
-  const r = await native.readFile(abs, ctx.getWorkspaceEnv());
-  if (r.kind === "binary") return { error: "binary file refused", path: abs };
-  if (r.kind === "toolarge")
-    return { error: `file too large (${r.size} bytes)`, path: abs };
-
-  const original = r.content;
+  const workspace = ctx.getWorkspaceEnv();
+  // A file the plan has queued is edited as queued, not as it is on disk: of
+  // two edits the second was computed from the disk and lost at apply.
+  const queued = queuedFile(abs, workspace);
+  let original: string;
+  let version: string | undefined;
+  if (queued) {
+    original = queued.proposedContent;
+  } else {
+    const r = await native.readFile(abs, workspace);
+    if (r.kind === "binary") return { error: "binary file refused", path: abs };
+    if (r.kind === "toolarge")
+      return { error: `file too large (${r.size} bytes)`, path: abs };
+    original = r.content;
+    version = r.version;
+  }
   let content = original;
   let replacements = 0;
 
@@ -70,7 +90,7 @@ async function applyEdits(
     bytesWritten: content.length,
     path: abs,
   };
-  if (usePlanStore.getState().active) {
+  if (queued || usePlanStore.getState().active) {
     usePlanStore.getState().enqueue({
       id: newQueuedEditId(),
       kind,
@@ -78,13 +98,15 @@ async function applyEdits(
       originalContent: original,
       proposedContent: content,
       isNewFile: false,
-      expectedVersion: r.version,
+      expectedVersion: version,
+      workspace,
     });
-    return done;
+    ctx.readCache.set(abs, { size: content.length, hash: djb2(content) });
+    return { ...done, queued_for_plan_review: true };
   }
 
   try {
-    await native.writeFile(abs, content, ctx.getWorkspaceEnv(), r.version);
+    await native.writeFile(abs, content, workspace, version);
     ctx.readCache.set(abs, { size: content.length, hash: djb2(content) });
     return done;
   } catch (err) {

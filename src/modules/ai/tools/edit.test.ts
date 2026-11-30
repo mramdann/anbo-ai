@@ -18,6 +18,7 @@ vi.mock("../lib/security", () => ({
 
 vi.mock("../store/planStore", () => ({
   newQueuedEditId: () => "queued-edit",
+  queuedFile: () => undefined,
   usePlanStore: { getState: () => ({ active: false, enqueue: vi.fn() }) },
 }));
 

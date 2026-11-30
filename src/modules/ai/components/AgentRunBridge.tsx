@@ -16,6 +16,7 @@ import {
   type AgentRunStatus,
 } from "../store/chatStore";
 import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
+import { queuedFile } from "../store/planStore";
 
 /**
  * Headless bridges that mirror chat lifecycle into the store, so the status
@@ -357,6 +358,9 @@ async function readOriginal(
   abs: string,
   workspace: WorkspaceEnv | undefined,
 ): Promise<{ content: string; isNewFile: boolean }> {
+  // A file the plan has queued: the change asked about applies to that.
+  const queued = queuedFile(abs, workspace);
+  if (queued) return { content: queued.proposedContent, isNewFile: false };
   // The fs guard rejects sensitive paths even on read; mirror that here so
   // the user sees an empty "before" rather than an error tab.
   const safety = checkReadable(abs);

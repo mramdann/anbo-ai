@@ -2,7 +2,11 @@ import { tool } from "ai";
 import { z } from "zod";
 import { EXPECTED_MISSING_VERSION, native } from "../lib/native";
 import { checkReadableCanonical } from "../lib/security";
-import { newQueuedEditId, usePlanStore } from "../store/planStore";
+import {
+  newQueuedEditId,
+  queuedFile,
+  usePlanStore,
+} from "../store/planStore";
 import { djb2, resolvePath, type ToolContext } from "./context";
 import { writeTargets } from "./writeTargets";
 
@@ -41,7 +45,17 @@ export function buildFsTools(ctx: ToolContext) {
         if (!safety.ok) return { error: safety.reason, path: reqPath };
         const abs = safety.canonical;
         try {
-          const r = await native.readFile(abs, workspace);
+          // A file the plan has queued reads as queued: nothing of it is on
+          // disk yet, and what the model does next has to build on it.
+          const queued = queuedFile(abs, workspace);
+          const plan = queued ? { queued_for_plan_review: true } : {};
+          const r = queued
+            ? {
+                kind: "text" as const,
+                content: queued.proposedContent,
+                size: queued.proposedContent.length,
+              }
+            : await native.readFile(abs, workspace);
           if (r.kind === "binary")
             return { error: "binary file refused", path: abs, size: r.size };
           if (r.kind === "toolarge")
@@ -59,7 +73,7 @@ export function buildFsTools(ctx: ToolContext) {
             prior.size === r.size &&
             prior.hash === hash
           ) {
-            return { path: abs, unchanged: true, size: r.size };
+            return { path: abs, unchanged: true, size: r.size, ...plan };
           }
           ctx.readCache.set(abs, { size: r.size, hash });
 
@@ -77,6 +91,7 @@ export function buildFsTools(ctx: ToolContext) {
             content,
             size: r.size,
             total_lines: lines.length,
+            ...plan,
           };
           if (isFullRead) {
             return {
@@ -157,7 +172,9 @@ export function buildFsTools(ctx: ToolContext) {
           isNewFile = true;
         }
 
-        if (usePlanStore.getState().active) {
+        // A file with a queued change stays the queue's after plan mode is
+        // left: written to disk, its queued change would no longer apply.
+        if (queuedFile(abs, workspace) || usePlanStore.getState().active) {
           usePlanStore.getState().enqueue({
             id: newQueuedEditId(),
             kind: "write_file",
@@ -166,7 +183,10 @@ export function buildFsTools(ctx: ToolContext) {
             proposedContent: content,
             isNewFile,
             expectedVersion,
+            workspace,
           });
+          // As after a write to disk: the model knows what the file holds.
+          ctx.readCache.set(abs, { size: content.length, hash: djb2(content) });
           return {
             path: abs,
             queued_for_plan_review: true,
@@ -204,6 +224,7 @@ export function buildFsTools(ctx: ToolContext) {
             proposedContent: "",
             isNewFile: true,
             description: "Create directory",
+            workspace,
           });
           return { path: abs, queued_for_plan_review: true, ok: true };
         }
