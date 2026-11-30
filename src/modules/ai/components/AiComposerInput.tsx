@@ -8,7 +8,6 @@ import { useComposer } from "../lib/composer";
 import { SLASH_COMMANDS } from "../lib/slashCommands";
 import { useChatStore } from "../store/chatStore";
 import { useSnippetsStore } from "../store/snippetsStore";
-import { AgentSwitcher } from "./AgentSwitcher";
 import { FilePickerContent } from "./FilePicker";
 import { SnippetPickerContent, type PickerItem } from "./SnippetPicker";
 
@@ -62,6 +61,11 @@ export function AiComposerInput() {
   const c = useComposer();
   const snippets = useSnippetsStore((s) => s.snippets);
   const workspaceRoot = useChatStore((s) => s.live.getWorkspaceRoot());
+  const takeFocus = useChatStore((s) => s.takeFocus);
+
+  useEffect(() => {
+    if (takeFocus()) c.textareaRef.current?.focus();
+  }, [takeFocus, c.textareaRef]);
 
   const [trigger, setTrigger] = useState<SnippetTrigger | null>(null);
   const [fileTrigger, setFileTrigger] = useState<FileTrigger | null>(null);
@@ -259,14 +263,13 @@ export function AiComposerInput() {
                   c.submit();
                 }
               }}
-              placeholder="Ask Anbo anything   -   # for snippets and commands, @ for files"
+              placeholder="Ask Anbo anything   -   # snippets, @ files"
               rows={1}
               className={cn(
                 "max-h-40 flex-1 resize-none bg-transparent text-[13px] leading-relaxed outline-none",
                 "placeholder:text-muted-foreground/60",
               )}
             />
-            <AgentSwitcher />
           </div>
         </PopoverAnchor>
         {fileTrigger ? (

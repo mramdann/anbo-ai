@@ -57,8 +57,9 @@ import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import {
   AgentRunBridge,
-  AiMiniWindow,
+  AiPanelDock,
   LocalAgentNotificationsBridge,
+  PANEL_SCREEN_WIDTH,
   SelectionAskAi,
   useAiBootstrap,
   useAiLiveBridge,
@@ -203,6 +204,7 @@ import {
   disposeSession,
   disposeSessionsOutside,
   findLeafCwd,
+  focusLeafInput,
   getTerminalSessionState,
   hasLeaf,
   leafForegroundProcesses,
@@ -267,10 +269,7 @@ import {
   type PendingSpacePause,
   PauseSpaceDialog,
 } from "./components/PauseSpaceDialog";
-import {
-  TOGGLE_BLOCK_INPUT_EVENT,
-  WorkspaceInputBar,
-} from "./components/WorkspaceInputBar";
+import { WorkspaceInputBar } from "./components/WorkspaceInputBar";
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
 import {
   createSearchSource,
@@ -333,6 +332,9 @@ type AgentLaunchTarget = {
   workspace: WorkspaceEnv;
   activate: boolean | "if-empty";
 };
+
+// Toasts stand at the workspace's corner, clear of the AI panel's input.
+const TOAST_OFFSET = { right: `calc(${PANEL_SCREEN_WIDTH} + 24px)` };
 
 export default function App() {
   useEffect(() => {
@@ -861,17 +863,13 @@ export default function App() {
     },
     [],
   );
-  const miniOpen = useChatStore((s) => s.mini.open);
-  const miniPresence = usePresence(miniOpen, 200);
-  const openMini = useChatStore((s) => s.openMini);
-  const toggleMini = useChatStore((s) => s.toggleMini);
   const focusInput = useChatStore((s) => s.focusInput);
   const openPanel = useChatStore((s) => s.openPanel);
   const panelOpen = useChatStore((s) => s.panelOpen);
   const setLive = useChatStore((s) => s.setLive);
   const respondToApproval = useChatStore((s) => s.respondToApproval);
 
-  const { hasComposer, keysLoaded } = useAiBootstrap();
+  const { hasComposer } = useAiBootstrap();
   const voiceVisibility = useVoiceVisibility();
   // Before voice is set up there is no orb to show, so the toggle says why
   // and points at the one place that fixes it instead of flipping a switch
@@ -1100,6 +1098,20 @@ export default function App() {
       openPanel();
       focusInput(null);
     }
+  });
+
+  // In a Blocks terminal: from its command input to the AI panel's, and back.
+  const toggleShellAiFocus = useStableCallback(() => {
+    const focused = document.activeElement;
+    if (focused instanceof Element && focused.closest("[data-ai-panel]")) {
+      if (activeLeafId !== null) focusLeafInput(activeLeafId);
+      return;
+    }
+    if (!hasComposer) {
+      void openSettingsWindow("models");
+      return;
+    }
+    focusInput(null);
   });
 
   const attachSelection = useChatStore((s) => s.attachSelection);
@@ -2548,8 +2560,7 @@ export default function App() {
       "terminal.clear": () => {
         clearFocusedTerminal();
       },
-      "terminal.toggleInput": () =>
-        window.dispatchEvent(new CustomEvent(TOGGLE_BLOCK_INPUT_EVENT)),
+      "terminal.toggleInput": toggleShellAiFocus,
       "blocks.prev": () => navigateFocusedBlocks(-1),
       "blocks.next": () => navigateFocusedBlocks(1),
       "search.focus": () => {
@@ -2558,13 +2569,6 @@ export default function App() {
         else searchInlineRef.current?.focus();
       },
       "ai.toggle": togglePanelAndFocus,
-      "ai.toggleMini": () => {
-        if (!hasComposer) {
-          void openSettingsWindow("models");
-          return;
-        }
-        toggleMini();
-      },
       "ai.askSelection": askFromSelection,
       "agent.focusAttention": () => {
         const t = nextAttentionTarget();
@@ -2600,9 +2604,8 @@ export default function App() {
       focusNextPaneInTab,
       swapActivePane,
       toggleSourceControl,
-      hasComposer,
       togglePanelAndFocus,
-      toggleMini,
+      toggleShellAiFocus,
       askFromSelection,
       toggleSidebar,
       toggleExplorerFocus,
@@ -3311,10 +3314,10 @@ export default function App() {
                 />
               )}
 
-              <main className="zoom-content flex min-h-0 flex-1 flex-col">
+              <main className="zoom-content flex min-h-0 flex-1">
                 <ResizablePanelGroup
                   orientation="horizontal"
-                  className="min-h-0 flex-1"
+                  className="min-h-0 min-w-0 flex-1"
                   onLayoutChanged={(_, { isUserInteraction }) => {
                     const width = sidebarRef.current?.getSize().inPixels ?? 0;
                     persistSidebarWidth(width, isUserInteraction);
@@ -3546,19 +3549,25 @@ export default function App() {
                       {showWorkspaceWelcome || resumeGateOpen ? null : (
                         <WorkspaceInputBar
                           isBlockTab={isBlockTab}
-                          isTerminalTab={isTerminalTab}
                           activeLeafId={activeLeafId}
                           cwd={activeCwd}
                           home={home}
-                          hasComposer={hasComposer}
-                          panelOpen={panelOpen}
-                          keysLoaded={keysLoaded}
-                          onConnect={() => void openSettingsWindow("models")}
                         />
                       )}
                     </div>
                   </ResizablePanel>
                 </ResizablePanelGroup>
+                {/* Beside the group, not a panel of it: the group then sees
+                    only its own width change, as at a window resize, and the
+                    sidebar keeps its pixels. */}
+                {panelOpen ? (
+                  <AiPanelDock
+                    cwd={isTerminalTab ? activeCwd : null}
+                    home={home}
+                    hasComposer={hasComposer}
+                    onConnect={() => void openSettingsWindow("models")}
+                  />
+                ) : null}
               </main>
 
               {!zenMode && (
@@ -3568,9 +3577,7 @@ export default function App() {
                   home={home}
                   onCd={sendCd}
                   onWorkspaceChange={handleWorkspaceChange}
-                  onOpenMini={openMini}
-                  onOpenAi={togglePanelAndFocus}
-                  hasComposer={hasComposer}
+                  onToggleAi={togglePanelAndFocus}
                   privateActive={
                     activeTab?.kind === "terminal" && activeTab.private === true
                   }
@@ -3589,7 +3596,7 @@ export default function App() {
               />
               <WhisperRuntimeBridge />
               <GlobalVoiceBridge configured={voiceConfigured} />
-              <Toaster position="bottom-right" />
+              <Toaster position="bottom-right" offset={TOAST_OFFSET} />
               <AnboVoice
                 visible={voiceVisibility.visible && voiceConfigured}
                 superseded={globalVoiceEnabled}
@@ -3609,9 +3616,6 @@ export default function App() {
                 </>
               ) : null}
 
-              {hasComposer && miniPresence.mounted ? (
-                <AiMiniWindow state={miniPresence.state} />
-              ) : null}
               {askPresence.mounted ? (
                 <SelectionAskAi
                   state={askPresence.state}

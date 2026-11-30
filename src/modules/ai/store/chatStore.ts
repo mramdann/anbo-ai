@@ -92,10 +92,6 @@ const IDLE_META: AgentMeta = {
   compactionNotice: null,
 };
 
-type MiniState = {
-  open: boolean;
-};
-
 type PendingSelection = {
   id: string;
   text: string;
@@ -127,17 +123,14 @@ type StoreState = {
   selectedModelId: string;
   setSelectedModelId: (id: string) => void;
 
-  mini: MiniState;
-  openMini: () => void;
-  closeMini: () => void;
-  toggleMini: () => void;
-
   panelOpen: boolean;
   openPanel: () => void;
   closePanel: () => void;
-  togglePanel: () => void;
 
   focusSignal: number;
+  /** A focus asked for before the composer was on screen to take it. */
+  focusPending: boolean;
+  takeFocus: () => boolean;
   pendingPrefill: string | null;
   focusInput: (prefill?: string | null) => void;
   consumePrefill: () => string | null;
@@ -259,22 +252,23 @@ export const useChatStore = create<StoreState>((set, get) => ({
     void pushRecentModel(id);
   },
 
-  mini: { open: false },
-  openMini: () => set({ mini: { open: true } }),
-  closeMini: () => set({ mini: { open: false } }),
-  toggleMini: () => set((s) => ({ mini: { open: !s.mini.open } })),
-
   panelOpen: false,
   openPanel: () => set({ panelOpen: true }),
-  closePanel: () => set({ panelOpen: false }),
-  togglePanel: () => set((s) => ({ panelOpen: !s.panelOpen })),
+  closePanel: () => set({ panelOpen: false, focusPending: false }),
 
   focusSignal: 0,
+  focusPending: false,
+  takeFocus: () => {
+    const pending = get().focusPending;
+    if (pending) set({ focusPending: false });
+    return pending;
+  },
   pendingPrefill: null,
   focusInput: (prefill = null) =>
     set((s) => ({
       panelOpen: true,
       focusSignal: s.focusSignal + 1,
+      focusPending: true,
       pendingPrefill: prefill ?? null,
     })),
   consumePrefill: () => {
@@ -291,6 +285,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
     set((s) => ({
       panelOpen: true,
       focusSignal: s.focusSignal + 1,
+      focusPending: true,
       pendingSelections: [
         ...s.pendingSelections,
         { id, text: trimmed, source },

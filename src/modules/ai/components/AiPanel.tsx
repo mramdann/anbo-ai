@@ -15,7 +15,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { homeRelative } from "@/lib/path";
 import { cn } from "@/lib/utils";
+import { useShortcutLabel } from "@/modules/shortcuts";
 import { useChat, type UIMessage } from "@ai-sdk/react";
 import {
   Add01Icon,
@@ -24,22 +26,27 @@ import {
   Cancel01Icon,
   Delete02Icon,
   FilterIcon,
+  Folder01Icon,
+  GitBranchIcon,
+  Key01Icon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { PresenceState } from "@/lib/usePresence";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { estimateCost, getModel, getModelContextLimit, type ModelId } from "../config";
-import type { ResizeDir } from "../lib/miniWindowGeometry";
+import { useGitBranch } from "../hooks/useGitBranch";
+import { useComposer } from "../lib/composer";
 import type { SessionMeta } from "../lib/sessions";
-import { useMiniWindowGeometry } from "../lib/useMiniWindowGeometry";
-import { useAgentsStore } from "../store/agentsStore";
 import { useChatStore } from "../store/chatStore";
 import { getOrCreateChat } from "../store/chatRuntime";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { usePlanStore } from "../store/planStore";
 import { AgentSwitcher } from "./AgentSwitcher";
 import { AiChatView } from "./AiChat";
+import { AiComposerControls } from "./AiComposerControls";
+import { AiComposerInput } from "./AiComposerInput";
+import { Chip } from "./Chip";
+import { ChipsRow } from "./ChipsRow";
 import { PlanDiffReview } from "./PlanDiffReview";
 import { TodoStrip } from "./TodoStrip";
 
@@ -64,110 +71,45 @@ const SUGGESTIONS = [
   },
 ];
 
-export function AiMiniWindow({ state }: { state: PresenceState }) {
-  const closeMini = useChatStore((s) => s.closeMini);
-  const sessionId = useChatStore((s) => s.activeSessionId);
-  const openPanel = useChatStore((s) => s.openPanel);
-  const expandToPanel = () => {
-    closeMini();
-    openPanel();
-  };
-
-  const { ref, onHeaderPointerDown, startResize } = useMiniWindowGeometry();
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        const target = e.target as HTMLElement | null;
-        const tag = target?.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA") return;
-        closeMini();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closeMini]);
-
-  return (
-    <div
-      ref={ref}
-      data-state={state}
-      data-ai-mini-window
-      className={cn(
-        "no-scrollbar-deep fixed z-40 flex flex-col overflow-hidden",
-        "rounded-2xl border border-border/60 bg-card text-[12px]",
-        "shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset,0_24px_48px_-12px_rgba(0,0,0,0.45),0_8px_16px_-8px_rgba(0,0,0,0.3)]",
-        "ring-1 ring-black/5 dark:ring-white/5",
-        "duration-200 ease-out",
-        "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-bottom-2",
-        "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:slide-out-to-bottom-2",
-      )}
-    >
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-foreground/[0.03] to-transparent"
-      />
-      {RESIZE_DIRS.map((dir) => (
-        <ResizeHandle key={dir} dir={dir} onPointerDown={startResize(dir)} />
-      ))}
-      {sessionId ? (
-        <Body
-          sessionId={sessionId}
-          onClose={closeMini}
-          onExpand={expandToPanel}
-          onHeaderPointerDown={onHeaderPointerDown}
-        />
-      ) : (
-        <EmptyShell
-          onClose={closeMini}
-          onExpand={expandToPanel}
-          onHeaderPointerDown={onHeaderPointerDown}
-        />
-      )}
-      <PlanDiffReview />
-    </div>
-  );
-}
-
-const RESIZE_HANDLE_CLASS: Record<ResizeDir, string> = {
-  n: "top-0 left-3 right-3 h-1.5 cursor-ns-resize",
-  s: "bottom-0 left-3 right-3 h-1.5 cursor-ns-resize",
-  w: "top-3 bottom-3 left-0 w-1.5 cursor-ew-resize",
-  e: "top-3 bottom-3 right-0 w-1.5 cursor-ew-resize",
-  nw: "top-0 left-0 size-3 cursor-nwse-resize",
-  ne: "top-0 right-0 size-3 cursor-nesw-resize",
-  sw: "bottom-0 left-0 size-3 cursor-nesw-resize",
-  se: "bottom-0 right-0 size-3 cursor-nwse-resize",
+export type AiPanelProps = {
+  /** The active terminal's folder, which the agent reads; null on other tabs. */
+  cwd: string | null;
+  home: string | null;
+  /** False until a provider is connected: the panel then only says how. */
+  hasComposer: boolean;
+  onConnect: () => void;
 };
 
-const RESIZE_DIRS: ResizeDir[] = ["n", "s", "w", "e", "nw", "ne", "sw", "se"];
+export function AiPanel({ cwd, home, hasComposer, onConnect }: AiPanelProps) {
+  const closePanel = useChatStore((s) => s.closePanel);
+  const sessionId = useChatStore((s) => s.activeSessionId);
 
-function ResizeHandle({
-  dir,
-  onPointerDown,
-}: {
-  dir: ResizeDir;
-  onPointerDown: (e: React.PointerEvent) => void;
-}) {
+  if (!hasComposer) return <Connect onAdd={onConnect} onClose={closePanel} />;
+
   return (
-    <div
-      data-no-drag
-      onPointerDown={onPointerDown}
-      className={cn("absolute z-50 touch-none select-none", RESIZE_HANDLE_CLASS[dir])}
-    />
+    <>
+      {sessionId ? (
+        <Body sessionId={sessionId} onClose={closePanel} />
+      ) : (
+        <>
+          <Header step={null} isBusy={false} onClose={closePanel} />
+          <div className="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
+            Loading sessions…
+          </div>
+        </>
+      )}
+      <Composer cwd={cwd} home={home} />
+      <PlanDiffReview />
+    </>
   );
 }
 
 function Body({
   sessionId,
   onClose,
-  onExpand,
-  onHeaderPointerDown,
 }: {
   sessionId: string;
   onClose: () => void;
-  onExpand: () => void;
-  onHeaderPointerDown: (e: React.PointerEvent) => void;
 }) {
   const focusInput = useChatStore((s) => s.focusInput);
   const step = useChatStore((s) => s.agentMeta.step);
@@ -183,9 +125,7 @@ function Body({
         step={step}
         isBusy={isBusy}
         onClose={onClose}
-        onExpand={onExpand}
         messages={helpers.messages}
-        onHeaderPointerDown={onHeaderPointerDown}
       />
 
       <PlanModeStrip />
@@ -209,6 +149,46 @@ function Body({
 
       <TodoStrip sessionId={sessionId} />
     </>
+  );
+}
+
+function Composer({ cwd, home }: { cwd: string | null; home: string | null }) {
+  const c = useComposer();
+  const branch = useGitBranch(cwd);
+
+  const context = cwd ? (
+    <>
+      <Chip tone="blue" icon={Folder01Icon} title={cwd}>
+        {homeRelative(cwd, home)}
+      </Chip>
+      {branch && (
+        <Chip tone="violet" icon={GitBranchIcon} title={`Branch: ${branch}`}>
+          {branch}
+        </Chip>
+      )}
+    </>
+  ) : null;
+
+  return (
+    <div className="flex shrink-0 flex-col gap-2 border-t border-border/60 px-3 py-2.5">
+      <ChipsRow
+        leading={context}
+        files={c.files}
+        onRemoveFile={c.removeFile}
+        snippets={c.pickedSnippets}
+        onRemoveSnippet={(id) => {
+          const snip = c.pickedSnippets.find((s) => s.id === id);
+          c.removeSnippet(id);
+          if (!snip) return;
+          const re = new RegExp(`(^|\\s)#${snip.handle}\\b ?`);
+          c.setValue((v) => v.replace(re, (_m, lead: string) => lead));
+        }}
+        commands={c.pickedCommands}
+        onRemoveCommand={(name) => c.removeCommand(name)}
+      />
+      <AiComposerInput />
+      <AiComposerControls />
+    </div>
   );
 }
 
@@ -236,26 +216,39 @@ function PlanModeStrip() {
   );
 }
 
-function EmptyShell({
-  onClose,
-  onExpand,
-  onHeaderPointerDown,
-}: {
-  onClose: () => void;
-  onExpand: () => void;
-  onHeaderPointerDown: (e: React.PointerEvent) => void;
-}) {
+function CloseButton({ onClose }: { onClose: () => void }) {
+  const shortcut = useShortcutLabel("ai.toggle");
+  return (
+    <Button
+      type="button"
+      size="icon"
+      variant="ghost"
+      onClick={onClose}
+      className="size-5"
+      aria-label="Close AI panel"
+      title={shortcut ? `Close · ${shortcut}` : "Close"}
+    >
+      <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={1.75} />
+    </Button>
+  );
+}
+
+function Connect({ onAdd, onClose }: { onAdd: () => void; onClose: () => void }) {
   return (
     <>
-      <Header
-        step={null}
-        isBusy={false}
-        onClose={onClose}
-        onExpand={onExpand}
-        onHeaderPointerDown={onHeaderPointerDown}
-      />
-      <div className="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
-        Loading sessions…
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/60 px-3">
+        <span className="text-[12px] font-medium">Anbo AI</span>
+        <CloseButton onClose={onClose} />
+      </div>
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+        <p className="max-w-[18rem] text-[11.5px] leading-relaxed text-muted-foreground">
+          Connect any AI provider (or use local models) - your key stays in
+          your OS keychain.
+        </p>
+        <Button size="xs" onClick={onAdd}>
+          <HugeiconsIcon icon={Key01Icon} />
+          Connect provider
+        </Button>
       </div>
     </>
   );
@@ -266,30 +259,21 @@ function Header({
   isBusy,
   onClose,
   messages,
-  onHeaderPointerDown,
 }: {
   step: string | null;
   isBusy: boolean;
   onClose: () => void;
-  onExpand: () => void;
   messages?: UIMessage[];
-  onHeaderPointerDown: (e: React.PointerEvent) => void;
 }) {
-  const customAgents = useAgentsStore((s) => s.customAgents);
-  void customAgents;
-
   return (
-    <div
-      onPointerDown={onHeaderPointerDown}
-      className="relative flex h-11 shrink-0 cursor-grab items-center justify-between gap-2 border-b border-border/60 px-3 active:cursor-grabbing"
-    >
+    <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
       <div className="flex min-w-0 items-center gap-1.5">
-        <AgentSwitcher isMiniWindow />
+        <AgentSwitcher />
         {messages !== undefined ? (
           <ContextIndicator messages={messages} />
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex min-w-0 shrink items-center gap-1">
         {isBusy ? (
           <span className="flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground">
             <Spinner className="size-2.5" />
@@ -297,17 +281,7 @@ function Header({
           </span>
         ) : null}
         <SessionPicker />
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          onClick={onClose}
-          className="size-5"
-          aria-label="Close"
-          title="Close (Esc)"
-        >
-          <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={1.75} />
-        </Button>
+        <CloseButton onClose={onClose} />
       </div>
     </div>
   );
@@ -464,11 +438,11 @@ function SessionPicker() {
             icon={ArrowDown01Icon}
             size={10}
             strokeWidth={2}
-            className="opacity-70"
+            className="shrink-0 opacity-70"
           />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-56">
+      <DropdownMenuContent align="end" className="min-w-56">
         <DropdownMenuItem
           onSelect={() => newSession()}
           className="gap-2 text-xs"

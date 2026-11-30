@@ -208,8 +208,11 @@ describe("floating surfaces over a native page", () => {
     expect(FLOATING_SURFACE_SELECTOR).toContain(
       ':not([data-removed="true"]) [data-close-button]',
     );
-    expect(FLOATING_SURFACE_SELECTOR).toContain("[data-ai-mini-window]");
     expect(FLOATING_SURFACE_SELECTOR).toContain("[data-anbo-voice-overlay]");
+  });
+
+  it("cuts nothing for the AI panel, which is docked beside the page", () => {
+    expect(FLOATING_SURFACE_SELECTOR).not.toContain("data-ai-");
   });
 
   it("never sends more holes than the backend accepts", () => {

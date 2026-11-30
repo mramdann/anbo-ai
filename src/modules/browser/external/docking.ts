@@ -90,7 +90,6 @@ export function dockMutationAffectsLayout(
     return (
       element.contains(surface) ||
       element.matches(overlays) ||
-      element.hasAttribute("data-ai-mini-window") ||
       element.closest(overlays) !== null ||
       element.querySelector(overlays) !== null
     );
@@ -102,11 +101,9 @@ export function dockMutationAffectsLayout(
       if (relevant(record.target)) return true;
     }
     if (record.type === "attributes")
-      return [
-        "role",
-        "data-ai-mini-window",
-        "data-anbo-voice-overlay",
-      ].includes(record.attributeName ?? "");
+      return ["role", "data-anbo-voice-overlay"].includes(
+        record.attributeName ?? "",
+      );
     return [...record.addedNodes, ...record.removedNodes].some(relevant);
   });
 }
@@ -835,7 +832,6 @@ export function useBrowserDock(tab: BrowserTab, visible: boolean) {
         "class",
         "data-state",
         "role",
-        "data-ai-mini-window",
         "data-anbo-voice-overlay",
       ],
     });

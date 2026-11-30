@@ -21,6 +21,7 @@ export {
   clearFocusedTerminal,
   disposeSession,
   disposeSessionsOutside,
+  focusLeafInput,
   leafForegroundProcesses,
   leafHasForegroundProcess,
   leafIdForPty,

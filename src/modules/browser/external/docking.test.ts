@@ -407,7 +407,7 @@ describe("native dock panel layout", () => {
         height: 5,
       })),
     );
-    // Four toasts with their close buttons, the mini window and the voice orb.
+    // Four toasts with their close buttons and the voice orb's parts.
     expect(many.cutouts).toHaveLength(16);
   });
   it("rejects invalid or escaping geometry", () => {
@@ -602,14 +602,12 @@ function element(
     overlay?: boolean;
     insideOverlay?: boolean;
     nestedOverlay?: boolean;
-    miniWindow?: boolean;
   } = {},
 ) {
   return {
     nodeType: 1,
     contains: vi.fn(() => options.containsSurface ?? false),
     matches: vi.fn(() => options.overlay ?? false),
-    hasAttribute: vi.fn(() => options.miniWindow ?? false),
     closest: vi.fn(() => (options.insideOverlay ? {} : null)),
     querySelector: vi.fn(() => (options.nestedOverlay ? {} : null)),
   } as unknown as HTMLElement;
@@ -649,7 +647,6 @@ describe("native dock mutation filtering", () => {
       element({ overlay: true }),
       element({ insideOverlay: true }),
       element({ nestedOverlay: true }),
-      element({ miniWindow: true }),
     ]) {
       expect(dockMutationAffectsLayout([mutation(target)], element())).toBe(
         true,

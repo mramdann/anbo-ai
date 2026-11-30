@@ -835,7 +835,7 @@ export function modelUsesReasoningTokens(
 export const DEFAULT_MODEL_ID: ModelId = "gpt-5.4-mini";
 
 /** Approximate context window (in tokens) per model. Used for the
- *  context-usage indicator in the AI mini-window header. Conservative
+ *  context-usage indicator in the AI panel's header. Conservative
  *  estimates — actual provider limits may shift. */
 const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   "gpt-6.2-astra": 1_050_000,

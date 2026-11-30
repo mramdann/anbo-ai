@@ -11,7 +11,7 @@ type Props = {
 export function AgentStatusPill({ onClick }: Props) {
   const meta = useChatStore((s) => s.agentMeta);
 
-  // awaiting-approval is surfaced by the notification + auto-opened mini window.
+  // awaiting-approval is surfaced by the notification and the panel it opens.
   if (meta.status === "awaiting-approval") return null;
   if (meta.status === "idle" && !meta.error) return null;
 

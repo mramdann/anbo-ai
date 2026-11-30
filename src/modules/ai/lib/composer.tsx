@@ -88,23 +88,40 @@ export function AiComposerProvider({ children }: ProviderProps) {
   const focusSignal = useChatStore((s) => s.focusSignal);
   const pendingPrefill = useChatStore((s) => s.pendingPrefill);
   const consumePrefill = useChatStore((s) => s.consumePrefill);
+  const takeFocus = useChatStore((s) => s.takeFocus);
   const pendingSelections = useChatStore((s) => s.pendingSelections);
   const consumeSelections = useChatStore((s) => s.consumeSelections);
 
   useEffect(() => {
     if (focusSignal === 0) return;
-    textareaRef.current?.focus();
+    // With the panel still closed the composer takes the focus as it mounts.
+    if (textareaRef.current) {
+      textareaRef.current.focus();
+      takeFocus();
+    }
     if (pendingPrefill != null) {
       const text = consumePrefill();
       if (text) setValue((v) => (v ? `${text}${v}` : text));
     }
-  }, [focusSignal, pendingPrefill, consumePrefill]);
+  }, [focusSignal, pendingPrefill, consumePrefill, takeFocus]);
 
   // Re-focus the textarea whenever the agent finishes a response
   const prevIsBusyRef = useRef(false);
   useEffect(() => {
     if (prevIsBusyRef.current && !isBusy) {
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => {
+        // Only when the user is here or nowhere: an answer that ends, or an
+        // approval that opens the panel, must not pull the keys out of a
+        // terminal or an editor.
+        const active = document.activeElement;
+        if (
+          !active ||
+          active === document.body ||
+          active.closest("[data-ai-panel]")
+        ) {
+          textareaRef.current?.focus();
+        }
+      });
     }
     prevIsBusyRef.current = isBusy;
   }, [isBusy, textareaRef]);
@@ -310,7 +327,7 @@ export function AiComposerProvider({ children }: ProviderProps) {
     if (!sessionId) return;
     const store = useChatStore.getState();
     store.patchAgentMeta({ hitStepCap: false, compactionNotice: null });
-    if (!store.mini.open) store.openMini();
+    if (!store.panelOpen) store.openPanel();
     void (async () => {
       const { getOrCreateChat } = await import("../store/chatRuntime");
       const chat = getOrCreateChat(sessionId);

@@ -342,7 +342,7 @@ export const BrowserPane = memo(
     const retryAttemptRef = useRef(0);
     const urlError = browserUrlError(url);
 
-    // One hole request at a time, the newest winning. Dragging the mini window
+    // One hole request at a time, the newest winning. Dragging the voice orb
     // updates the holes every frame, and overlapping requests could reach the
     // webview out of order and leave an old cut in place.
     const sendHoles = useCallback(() => {
@@ -501,7 +501,7 @@ export const BrowserPane = memo(
           if (disposedRef.current) return;
           if (IS_WINDOWS && desired.visible && lastHoleRef.current !== "none") {
             // Restoring the native paint region also clears every punch hole
-            // (the mini window's, the voice orb's, the toasts'). Recompute them
+            // (the voice orb's, the toasts'). Recompute them
             // only after the visible bounds update has completed so the final
             // region cannot be overwritten by a race.
             // Only when a hole was actually applied: re-sending an empty list
@@ -655,7 +655,7 @@ export const BrowserPane = memo(
       };
       sendDesiredBounds();
 
-      // Keep floating surfaces (the AI mini window, the voice orb, toasts)
+      // Keep floating surfaces (the voice orb, toasts)
       // visible and usable over the page without sinking the complete native
       // browser behind the main webview.
       if (IS_WINDOWS && shouldShow) {

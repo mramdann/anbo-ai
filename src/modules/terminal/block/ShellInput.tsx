@@ -11,6 +11,7 @@ import {
   setLeafInputActivity,
   setLeafInputFocus,
 } from "../lib/useTerminalSession";
+import { terminalMayTakeFocus } from "../lib/focusGuard";
 import { useTerminalFont } from "../lib/useTerminalFont";
 import {
   historyCommands,
@@ -25,7 +26,6 @@ type Props = {
   /** Active leaf the bar is driving; the editor retargets to it. */
   leafId: number;
   mode: BlockMode;
-  focused: boolean;
   onSubmit: (text: string) => void;
   onInterrupt: () => void;
   getCwd: () => string | null;
@@ -34,7 +34,6 @@ type Props = {
 export default function ShellInput({
   leafId,
   mode,
-  focused,
   onSubmit,
   onInterrupt,
   getCwd,
@@ -48,7 +47,7 @@ export default function ShellInput({
   leafIdRef.current = leafId;
   const atPrompt = mode === "prompt";
   const focusableRef = useRef(false);
-  focusableRef.current = focused && atPrompt;
+  focusableRef.current = atPrompt;
 
   useEffect(() => {
     let alive = true;
@@ -133,12 +132,10 @@ export default function ShellInput({
     const handle = handleRef.current;
     if (!handle) return;
     handle.setEditable(atPrompt);
-    if (atPrompt) handle.focus();
+    // A command that ends gives the input the focus back, unless the user
+    // took it somewhere else meanwhile (to the AI panel, an editor).
+    if (atPrompt && terminalMayTakeFocus()) handle.focus();
   }, [atPrompt]);
-
-  useEffect(() => {
-    if (focused && atPrompt) handleRef.current?.focus();
-  }, [focused, atPrompt]);
 
   // The editor holds focus at the prompt, so a Cmd+C over a grid selection lands
   // here, not on the xterm. Copy the grid selection unless the editor has its own.

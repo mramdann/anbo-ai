@@ -5,10 +5,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useChatStore } from "@/modules/ai";
 import { AgentStatusPill } from "@/modules/ai/components/AgentStatusPill";
-import {
-  AiOpenButton,
-  AiStatusBarControls,
-} from "@/modules/ai/components/AiStatusBarControls";
+import { AiOpenButton } from "@/modules/ai/components/AiOpenButton";
 import { LspStatusPill } from "@/modules/lsp";
 import { useShortcutLabel } from "@/modules/shortcuts";
 import type { WorkspaceEnv } from "@/modules/workspace";
@@ -24,11 +21,8 @@ type Props = {
   home: string | null;
   onCd: (path: string) => void;
   onWorkspaceChange: (env: WorkspaceEnv) => void;
-  onOpenMini: () => void;
-  /** Opens the panel, or Settings > Models when no API key is loaded. */
-  onOpenAi: () => void;
-  /** Only rendered when the AI panel is open and a key is loaded. */
-  hasComposer: boolean;
+  /** Opens or closes the AI panel, or opens Settings > Models with no key loaded. */
+  onToggleAi: () => void;
   privateActive: boolean;
   /** Opens the usage view (memory and CPU by workspace). */
   onOpenUsage: () => void;
@@ -60,13 +54,12 @@ export function StatusBar({
   home,
   onCd,
   onWorkspaceChange,
-  onOpenMini,
-  onOpenAi,
-  hasComposer,
+  onToggleAi,
   privateActive,
   onOpenUsage,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
+  const openPanel = useChatStore((s) => s.openPanel);
 
   return (
     <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card pl-3 pr-4 text-[11px]">
@@ -94,13 +87,9 @@ export function StatusBar({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <AgentStatusPill onClick={onOpenMini} />
+        <AgentStatusPill onClick={openPanel} />
         <UsageButton onOpen={onOpenUsage} />
-        {panelOpen && hasComposer ? (
-          <AiStatusBarControls />
-        ) : (
-          <AiOpenButton onOpen={onOpenAi} />
-        )}
+        <AiOpenButton open={panelOpen} onToggle={onToggleAi} />
       </div>
     </footer>
   );

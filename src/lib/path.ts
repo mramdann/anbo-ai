@@ -20,3 +20,13 @@ export function relativeDirname(path: string): string {
   if (index <= 0) return "";
   return normalized.slice(0, index);
 }
+
+/** A path as shown beside a prompt: `~` stands for the home folder. */
+export function homeRelative(path: string, home: string | null): string {
+  if (!home) return path;
+  const base = home.replace(/\/+$/, "");
+  if (path === base || path.startsWith(`${base}/`)) {
+    return `~${path.slice(base.length)}`;
+  }
+  return path;
+}

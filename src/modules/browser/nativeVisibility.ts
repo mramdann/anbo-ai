@@ -13,15 +13,14 @@ const OVERLAY_SELECTOR =
 const ON_SCREEN_TOAST =
   '[data-sonner-toast][data-visible="true"]:not([data-removed="true"])';
 export const FLOATING_SURFACE_SELECTOR = [
-  '[data-ai-mini-window][data-state="open"]',
   "[data-anbo-voice-overlay]",
   ON_SCREEN_TOAST,
   `${ON_SCREEN_TOAST} [data-close-button]`,
 ].join(", ");
 
 /** The most floating surfaces a native page is cut around at once, which is
- * also what the backend accepts. Four toasts with their close buttons, the
- * mini window and the voice orb's parts fit with room to spare. */
+ * also what the backend accepts. Four toasts with their close buttons and the
+ * voice orb's parts fit with room to spare. */
 export const MAX_FLOATING_SURFACES = 16;
 
 function isTooltip(element: Element): boolean {
@@ -32,16 +31,14 @@ function isTooltip(element: Element): boolean {
   );
 }
 
-// The AI mini window is a persistent, user-positioned panel, and an agent
-// toast stands for thirty seconds; neither is a transient overlay. They
-// coexist with the browser via holes punched in the webview (see
-// browserEmbedSetPunchHole), so they must NOT be treated as overlays that
-// sink the whole webview to the bottom of the z-order.
+// The voice orb stays where the user put it, and an agent toast stands for
+// thirty seconds; neither is a transient overlay. They coexist with the
+// browser via holes punched in the webview (see browserEmbedSetPunchHole), so
+// they must NOT be treated as overlays that sink the whole webview to the
+// bottom of the z-order.
 function isPersistentFloatingSurface(element: Element): boolean {
   return (
-    element.closest(
-      "[data-ai-mini-window], [data-anbo-voice-overlay], [data-sonner-toaster]",
-    ) !== null
+    element.closest("[data-anbo-voice-overlay], [data-sonner-toaster]") !== null
   );
 }
 

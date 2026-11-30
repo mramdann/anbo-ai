@@ -1,9 +1,6 @@
-export {
-  AgentRunBridge,
-  AiInputBarConnect,
-  AiMiniWindow,
-  SelectionAskAi,
-} from "./components/lazy";
+export { AiPanelDock } from "./components/AiPanelDock";
+export { PANEL_SCREEN_WIDTH } from "./lib/panelWidth";
+export { AgentRunBridge, SelectionAskAi } from "./components/lazy";
 export { useAiBootstrap } from "./hooks/useAiBootstrap";
 export { useSelectionAskAi } from "./hooks/useSelectionAskAi";
 export { useAiLiveBridge } from "./lib/useAiLiveBridge";

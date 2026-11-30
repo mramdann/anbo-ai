@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { basename, lastPathPart, relativeDirname } from "./path";
+import { basename, homeRelative, lastPathPart, relativeDirname } from "./path";
 
 describe("path helpers", () => {
   it("lastPathPart keeps what follows the last separator, even nothing", () => {
@@ -19,5 +19,12 @@ describe("path helpers", () => {
   it("relativeDirname uses / and is empty at the top", () => {
     expect(relativeDirname("src\\lib\\path.ts")).toBe("src/lib");
     expect(relativeDirname("README.md")).toBe("");
+  });
+
+  it("homeRelative shortens the home folder and nothing that only starts like it", () => {
+    expect(homeRelative("/home/u", "/home/u")).toBe("~");
+    expect(homeRelative("/home/u/src/app", "/home/u/")).toBe("~/src/app");
+    expect(homeRelative("/home/user2/src", "/home/u")).toBe("/home/user2/src");
+    expect(homeRelative("D:/work", null)).toBe("D:/work");
   });
 });

@@ -19,6 +19,7 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { BufferWaitList } from "./bufferWait";
 import { DormantRing } from "./dormantRing";
+import { terminalMayTakeFocus } from "./focusGuard";
 import {
   awaitingFirstPrompt,
   FIRST_PROMPT_WAIT_MS,
@@ -1108,8 +1109,8 @@ function applyBlockMode(leafId: number, mode: BlockMode): void {
     // xterm (no flashing cursor) and can't steal focus from the shell input.
     if (slot.term.textarea) slot.term.textarea.disabled = prompt;
     if (!prompt) {
-      slot.term.focus();
-    } else if (s.visibleNow && s.focusedNow) {
+      if (terminalMayTakeFocus()) slot.term.focus();
+    } else if (s.visibleNow && s.focusedNow && terminalMayTakeFocus()) {
       const inputFocus = s.inputFocus;
       if (inputFocus) setTimeout(inputFocus, 0);
     }

@@ -294,14 +294,14 @@ html[data-native-dock-live="true"] .anbo-bg-surface {
 }
 
 html[data-native-browser-live="true"] footer,
-html[data-native-browser-live="true"] [data-ai-input-bar],
-html[data-native-browser-live="true"] [data-ai-input-bar] > div > div,
+html[data-native-browser-live="true"] [data-block-input-bar],
+html[data-native-browser-live="true"] [data-block-input-bar] > div > div,
 html[data-native-browser-live="true"] [data-slot="resizable-handle"],
 html[data-native-browser-live="true"] .dockview-theme-anbo-workspace .dv-sash,
 html[data-native-browser-live="true"] .dockview-theme-anbo-workspace .dv-tabs-and-actions-container,
 html[data-native-dock-live="true"] footer,
-html[data-native-dock-live="true"] [data-ai-input-bar],
-html[data-native-dock-live="true"] [data-ai-input-bar] > div > div,
+html[data-native-dock-live="true"] [data-block-input-bar],
+html[data-native-dock-live="true"] [data-block-input-bar] > div > div,
 html[data-native-dock-live="true"] [data-slot="resizable-handle"],
 html[data-native-dock-live="true"] .dockview-theme-anbo-workspace .dv-sash,
 html[data-native-dock-live="true"] .dockview-theme-anbo-workspace .dv-tabs-and-actions-container {
