@@ -23,7 +23,7 @@ export function writeTargets(ctx: ToolContext) {
   /**
    * Approval for a tool that writes `path`: resolve it, then ask the user,
    * unless the conversation's autonomy lets it run: every write at "yolo", one
-   * that lands inside the workspace folder at "files". A target the guard
+   * that lands inside the workspace folder at "auto". A target the guard
    * refuses needs no answer at those levels: the tool refuses it by itself.
    */
   const approve = async ({ path }: { path: string }) => {

@@ -1,10 +1,10 @@
 /** How much a conversation's agent does without asking first. */
-export type Autonomy = "ask" | "files" | "yolo";
+export type Autonomy = "ask" | "auto" | "yolo";
 
 export const AUTONOMY: Record<Autonomy, { label: string; hint: string }> = {
   ask: { label: "Ask", hint: "Asks before every change" },
-  files: {
-    label: "Auto files",
+  auto: {
+    label: "Auto",
     hint: "Asks for everything but workspace files",
   },
   yolo: { label: "Yolo", hint: "Never asks, shell commands included" },
@@ -12,7 +12,7 @@ export const AUTONOMY: Record<Autonomy, { label: string; hint: string }> = {
 
 const NOTES: Record<Autonomy, string | null> = {
   ask: null,
-  files: `## AUTO FILES: ACTIVE
+  auto: `## AUTO: ACTIVE
 The user turned approvals off for file changes inside the workspace folder: write_file, edit, multi_edit and create_directory run at once there, with no approval card to catch a mistake. Everything else still asks. Be sure of a change before you make it.`,
   yolo: `## YOLO: ACTIVE
 The user turned approvals off: every tool call runs at once, shell commands too, with no approval card to catch a mistake. Do what was asked and no more, and be sure before anything that cannot be undone (deleting, overwriting, resetting).`,
@@ -41,7 +41,7 @@ function below(path: string, folder: string): boolean {
 }
 
 /**
- * Why a file change still asks at the "files" level, null when it may run by
+ * Why a file change still asks at the "auto" level, null when it may run by
  * itself. It has to land inside the run's workspace folder: the nearest
  * folder that exists on the way to the target, links followed, is the root or
  * below it. A folder on the way that may not be read, a path that still

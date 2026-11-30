@@ -27,7 +27,7 @@ export type { ToolContext } from "./context";
  *    `tool-approval-request` part that the UI renders as a confirmation card.
  *  - The conversation's autonomy (`ctx.getAutonomy`, read at each call) lets
  *    some of them run with no ask: file changes inside the workspace folder
- *    at "files", every one of them at "yolo". The guard stays at every level.
+ *    at "auto", every one of them at "yolo". The guard stays at every level.
  *  - `edit` / `multi_edit` additionally enforce a read-before-edit invariant
  *    (the model must have called read_file on the path earlier in the
  *    session).

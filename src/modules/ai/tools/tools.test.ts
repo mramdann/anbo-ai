@@ -244,25 +244,25 @@ describe("a conversation's autonomy", () => {
     expect(nativeMock.writeFile).not.toHaveBeenCalled();
   });
 
-  it("writes inside the workspace folder with no ask at the files level", async () => {
-    const got = await call("files", "write_file", WRITE);
+  it("writes inside the workspace folder with no ask at the auto level", async () => {
+    const got = await call("auto", "write_file", WRITE);
 
     expect(got.asked).toBe(false);
     expect(got.output).toMatchObject({ ok: true, path: FILE });
     expect(nativeMock.writeFile).toHaveBeenCalledTimes(1);
   });
 
-  it("still asks at the files level for what is not a file in the folder", async () => {
+  it("still asks at the auto level for what is not a file in the folder", async () => {
     const outside = { path: "/elsewhere/notes.txt", content: "new" };
-    expect(await call("files", "write_file", outside)).toMatchObject({
+    expect(await call("auto", "write_file", outside)).toMatchObject({
       asked: true,
       reason: ASKS_OUTSIDE,
     });
     expect(
-      await call("files", "write_file", WRITE, { getHome: () => "/workspace" }),
+      await call("auto", "write_file", WRITE, { getHome: () => "/workspace" }),
     ).toMatchObject({ asked: true, reason: ASKS_HOME });
     const hook = { path: "/workspace/.claude/settings.json", content: "{}" };
-    expect(await call("files", "write_file", hook)).toMatchObject({
+    expect(await call("auto", "write_file", hook)).toMatchObject({
       asked: true,
       reason: ASKS_HIDDEN,
     });
@@ -273,7 +273,7 @@ describe("a conversation's autonomy", () => {
       ["spawn_coding_agent", { prompt: "do it" }],
       ["browser_close_tab", { tabId: 1 }],
     ] as const) {
-      expect((await call("files", name, input)).asked).toBe(true);
+      expect((await call("auto", name, input)).asked).toBe(true);
     }
     expect(nativeMock.writeFile).not.toHaveBeenCalled();
   });
@@ -299,7 +299,7 @@ describe("a conversation's autonomy", () => {
 
   it("keeps the guard at every level", async () => {
     // Nothing to answer: the tool refuses a secret file by itself.
-    for (const level of ["files", "yolo"] as const) {
+    for (const level of ["auto", "yolo"] as const) {
       const got = await call(level, "write_file", {
         path: "/workspace/.env",
         content: "KEY=1",

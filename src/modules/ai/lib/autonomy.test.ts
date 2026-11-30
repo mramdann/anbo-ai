@@ -42,11 +42,11 @@ describe("what the model is told about the level", () => {
   });
 
   it("says which calls run with no card to catch a mistake", () => {
-    const files = autonomyNote("files") ?? "";
+    const auto = autonomyNote("auto") ?? "";
     for (const tool of ["write_file", "edit", "multi_edit", "create_directory"])
-      expect(files).toContain(tool);
-    expect(files).toContain("Everything else still asks");
-    expect(files).toContain("no approval card");
+      expect(auto).toContain(tool);
+    expect(auto).toContain("Everything else still asks");
+    expect(auto).toContain("no approval card");
 
     const yolo = autonomyNote("yolo") ?? "";
     expect(yolo).toContain("every tool call runs at once, shell commands too");
@@ -55,7 +55,7 @@ describe("what the model is told about the level", () => {
   });
 });
 
-describe("a file change at the files level", () => {
+describe("a file change at the auto level", () => {
   it("runs by itself on a file inside the workspace folder", async () => {
     const real = { "D:/ws/src/a.ts": "D:/ws/src/a.ts" };
     expect(await reason("D:/ws/src/a.ts", real)).toBeNull();

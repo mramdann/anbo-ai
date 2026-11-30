@@ -33,7 +33,7 @@ describe("the mark of a conversation that runs things unasked", () => {
   });
 
   it("names the level and what runs by itself, with a way back", () => {
-    for (const level of ["files", "yolo"] as const) {
+    for (const level of ["auto", "yolo"] as const) {
       state.agentMeta = { autonomy: level };
       const markup = renderToStaticMarkup(<AutonomyStrip />);
       expect(markup).toContain(`data-ai-autonomy="${level}"`);
