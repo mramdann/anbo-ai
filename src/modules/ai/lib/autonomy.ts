@@ -10,6 +10,20 @@ export const AUTONOMY: Record<Autonomy, { label: string; hint: string }> = {
   yolo: { label: "Yolo", hint: "Never asks, shell commands included" },
 };
 
+const NOTES: Record<Autonomy, string | null> = {
+  ask: null,
+  files: `## AUTO FILES: ACTIVE
+The user turned approvals off for file changes inside the workspace folder: write_file, edit, multi_edit and create_directory run at once there, with no approval card to catch a mistake. Everything else still asks. Be sure of a change before you make it.`,
+  yolo: `## YOLO: ACTIVE
+The user turned approvals off: every tool call runs at once, shell commands too, with no approval card to catch a mistake. Do what was asked and no more, and be sure before anything that cannot be undone (deleting, overwriting, resetting).`,
+};
+
+/**
+ * What the model is told at a level where calls run unasked: its standing
+ * prompt says the approval card is the confirmation, and there is none.
+ */
+export const autonomyNote = (level: Autonomy) => NOTES[level];
+
 export const ASKS_OUTSIDE = "outside the workspace folder";
 export const ASKS_HOME = "the workspace folder is your home folder or above it";
 export const ASKS_HIDDEN = "a hidden file or folder (its name starts with a dot)";

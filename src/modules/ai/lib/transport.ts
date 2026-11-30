@@ -59,6 +59,7 @@ type Deps = Pick<
   getCustomEndpoints?: () => readonly CustomEndpoint[];
   getCustomEndpointKeys?: () => CustomEndpointKeys;
   getPlanMode?: () => boolean;
+  getAutonomy?: () => RunAgentOptions["autonomy"];
 };
 
 type SendOptions = {
@@ -108,6 +109,7 @@ export function createContextAwareTransport(deps: Deps) {
       customEndpoints: deps.getCustomEndpoints?.(),
       customEndpointKeys: deps.getCustomEndpointKeys?.(),
       planMode: deps.getPlanMode?.(),
+      autonomy: deps.getAutonomy?.(),
       projectMemory,
       uiMessages: messagesForRun,
       abortSignal: options.abortSignal,

@@ -72,6 +72,7 @@ function makeChat(sessionId: string): Chat<UIMessage> {
     },
     onRun: (live) => noteRun(sessionId, live),
     getPlanMode: () => usePlanStore.getState().active,
+    getAutonomy: () => sessionMetaOf(sessionId).autonomy,
     getLmstudioBaseURL: () => usePreferencesStore.getState().lmstudioBaseURL,
     getLmstudioModelId: () => usePreferencesStore.getState().lmstudioModelId,
     getMlxBaseURL: () => usePreferencesStore.getState().mlxBaseURL,

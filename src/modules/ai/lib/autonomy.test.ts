@@ -3,6 +3,7 @@ import {
   ASKS_HIDDEN,
   ASKS_HOME,
   ASKS_OUTSIDE,
+  autonomyNote,
   fileAskReason,
 } from "./autonomy";
 
@@ -33,6 +34,26 @@ const BASE = { [ROOT]: ROOT, [HOME]: HOME };
 
 const reason = (target: string, real: Record<string, string>, root = ROOT) =>
   fileAskReason(target, root, HOME, disk({ ...BASE, ...real }).canonicalize);
+
+describe("what the model is told about the level", () => {
+  // Its standing prompt says the approval card is the confirmation.
+  it("says nothing where every change asks", () => {
+    expect(autonomyNote("ask")).toBeNull();
+  });
+
+  it("says which calls run with no card to catch a mistake", () => {
+    const files = autonomyNote("files") ?? "";
+    for (const tool of ["write_file", "edit", "multi_edit", "create_directory"])
+      expect(files).toContain(tool);
+    expect(files).toContain("Everything else still asks");
+    expect(files).toContain("no approval card");
+
+    const yolo = autonomyNote("yolo") ?? "";
+    expect(yolo).toContain("every tool call runs at once, shell commands too");
+    expect(yolo).toContain("no approval card");
+    expect(yolo).toContain("cannot be undone");
+  });
+});
 
 describe("a file change at the files level", () => {
   it("runs by itself on a file inside the workspace folder", async () => {

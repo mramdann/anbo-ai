@@ -23,6 +23,7 @@ import {
   type ProviderId,
 } from "../config";
 import { buildTools, type ToolContext } from "../tools/tools";
+import { autonomyNote, type Autonomy } from "./autonomy";
 import {
   compactModelMessagesDetailed,
   deriveContextBudget,
@@ -361,6 +362,8 @@ export type RunAgentOptions = {
   customEndpoints?: readonly CustomEndpoint[];
   customEndpointKeys?: CustomEndpointKeys;
   planMode?: boolean;
+  /** The conversation's level as this request begins; the tools read it live. */
+  autonomy?: Autonomy;
   projectMemory?: string | null;
   uiMessages: UIMessage[];
   abortSignal?: AbortSignal;
@@ -400,8 +403,12 @@ export async function runAgentStream(opts: RunAgentOptions) {
     opts.customInstructions,
     opts.projectMemory ?? null,
   );
-  const planInstructions = opts.planMode
-    ? fitSystemText(PLAN_MODE_PROMPT, Math.floor(budget.inputBytes * 0.2))
+  // Plan mode stages what the level would run, so its own words stand alone.
+  const mode = opts.planMode
+    ? PLAN_MODE_PROMPT
+    : autonomyNote(opts.autonomy ?? "ask");
+  const planInstructions = mode
+    ? fitSystemText(mode, Math.floor(budget.inputBytes * 0.2))
     : null;
   const stableSystem = fitSystemText(
     rawStableSystem,
