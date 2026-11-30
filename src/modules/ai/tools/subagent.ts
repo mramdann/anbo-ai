@@ -30,8 +30,9 @@ Auto-executes (no approval) — subagents are read-only by design.`,
           .describe("Short label shown in the chat UI for the spawn card."),
       }),
       execute: async ({ type, prompt, description }) => {
-        const { apiKeys, selectedModelId, patchAgentMeta } =
+        const { apiKeys, selectedModelId, patchAgentMeta, patchSessionMeta } =
           useChatStore.getState();
+        const sessionId = ctx.getSessionId();
         try {
           const r = await runSubagent({
             type,
@@ -40,7 +41,10 @@ Auto-executes (no approval) — subagents are read-only by design.`,
             modelId: selectedModelId,
             local: currentLocalProviderConfig(),
             toolContext: ctx,
-            onStep: (label) => patchAgentMeta({ step: label }),
+            onStep: (label) =>
+              sessionId
+                ? patchSessionMeta(sessionId, { step: label })
+                : patchAgentMeta({ step: label }),
             abortSignal: ctx.getAbortSignal?.(),
           });
           return {

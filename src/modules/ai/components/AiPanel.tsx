@@ -36,7 +36,7 @@ import { estimateCost, getModel, getModelContextLimit, type ModelId } from "../c
 import { useGitBranch } from "../hooks/useGitBranch";
 import { useComposer } from "../lib/composer";
 import type { SessionMeta } from "../lib/sessions";
-import { useChatStore } from "../store/chatStore";
+import { useChatStore, type AgentRunStatus } from "../store/chatStore";
 import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { usePlanStore } from "../store/planStore";
@@ -417,10 +417,16 @@ function SessionPicker() {
   const newSession = useChatStore((s) => s.newSession);
   const deleteSession = useChatStore((s) => s.deleteSession);
 
+  // Other conversations go on while this one is shown: the list says which
+  // are at work, and the button itself when one of them waits for an answer.
+  const statuses = useChatStore((s) => s.sessionStatus);
   const active = sessions.find((s) => s.id === activeId) ?? null;
   if (!active) return null;
 
   const sorted = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+  const otherWaits = sessions.some(
+    (s) => s.id !== activeId && statuses[s.id] === "awaiting-approval",
+  );
 
   return (
     <DropdownMenu>
@@ -432,8 +438,13 @@ function SessionPicker() {
             "text-[11px] text-muted-foreground transition-colors",
             "hover:bg-accent hover:text-foreground",
           )}
-          title="Switch session"
+          title={
+            otherWaits
+              ? "Switch session · another one needs your approval"
+              : "Switch session"
+          }
         >
+          {otherWaits ? <RunMark status="awaiting-approval" /> : null}
           <span className="truncate">{active.title || "New chat"}</span>
           <HugeiconsIcon
             icon={ArrowDown01Icon}
@@ -457,6 +468,7 @@ function SessionPicker() {
             key={s.id}
             session={s}
             active={s.id === activeId}
+            status={s.id === activeId ? undefined : statuses[s.id]}
             onSelect={() => switchSession(s.id)}
             onDelete={() => deleteSession(s.id)}
           />
@@ -466,14 +478,31 @@ function SessionPicker() {
   );
 }
 
+/** A still dot for a conversation at work: amber while it waits for an answer. */
+function RunMark({ status }: { status: AgentRunStatus | undefined }) {
+  if (!status || status === "error") return null;
+  const waits = status === "awaiting-approval";
+  return (
+    <span
+      title={waits ? "Needs your approval" : "Working"}
+      className={cn(
+        "size-1.5 shrink-0 rounded-full",
+        waits ? "bg-amber-500" : "bg-muted-foreground/70",
+      )}
+    />
+  );
+}
+
 function SessionRow({
   session,
   active,
+  status,
   onSelect,
   onDelete,
 }: {
   session: SessionMeta;
   active: boolean;
+  status: AgentRunStatus | undefined;
   onSelect: () => void;
   onDelete: () => void;
 }) {
@@ -496,6 +525,7 @@ function SessionRow({
       <span className="min-w-0 flex-1 truncate">
         {session.title || "New chat"}
       </span>
+      <RunMark status={status} />
       <button
         type="button"
         data-session-delete

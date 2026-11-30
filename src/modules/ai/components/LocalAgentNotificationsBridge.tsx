@@ -1,38 +1,29 @@
 import { routeAgentNotification } from "@/modules/agents/lib/route";
-import type { AgentStatus } from "@/modules/agents/lib/types";
 import { useWindowFocus } from "@/modules/agents/lib/useWindowFocus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { useEffect, useRef } from "react";
 import { runSnapshot } from "../lib/runs";
-import { useChatStore } from "../store/chatStore";
+import {
+  localAgentStatus,
+  runNotices,
+  type RunNotice,
+  type SessionStatuses,
+} from "../lib/sessionRuns";
+import { sessionMetaOf, useChatStore } from "../store/chatStore";
 
 const AGENT = "Anbo";
 
-type RunStatus =
-  | "idle"
-  | "thinking"
-  | "streaming"
-  | "awaiting-approval"
-  | "error";
+const TEXT: Record<RunNotice["kind"], [title: string, body?: string]> = {
+  attention: ["Anbo needs your approval", "Approve a tool to continue"],
+  error: ["Anbo run failed"],
+  finished: ["Anbo finished", "Your task is ready"],
+};
 
-function isBusy(s: RunStatus): boolean {
-  return s === "thinking" || s === "streaming" || s === "awaiting-approval";
-}
-
-function liveStatus(s: RunStatus): AgentStatus | null {
-  if (s === "awaiting-approval") return "waiting";
-  if (s === "thinking" || s === "streaming") return "working";
-  return null;
-}
-
-/** The name of the workspace the active session's run works in, if known. */
-function runWorkspaceName(
-  nameOf: ((spaceId: string) => string | undefined) | undefined,
-): string | undefined {
-  const run = runSnapshot(useChatStore.getState().activeSessionId);
-  return run ? nameOf?.(run.spaceId) : undefined;
-}
-
+/**
+ * Tells the user of every conversation's own change: one that asks, fails or
+ * ends while another conversation is shown is named by its title, and its
+ * notice shows that conversation when it is activated.
+ */
 export function LocalAgentNotificationsBridge({
   workspaceName,
   workspaceNameOf,
@@ -42,61 +33,58 @@ export function LocalAgentNotificationsBridge({
   /** A workspace's name by its id: a notice names the one the run works in. */
   workspaceNameOf?: (spaceId: string) => string | undefined;
 }) {
-  const status = useChatStore((s) => s.agentMeta.status) as RunStatus;
-  const error = useChatStore((s) => s.agentMeta.error);
-  const visible = useChatStore((s) => s.panelOpen);
+  const statuses = useChatStore((s) => s.sessionStatus);
   const focused = useWindowFocus();
 
   const nameOfRef = useRef(workspaceNameOf);
   nameOfRef.current = workspaceNameOf;
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
+  const viewRef = useRef(workspaceName);
+  viewRef.current = workspaceName;
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
-  const prev = useRef<RunStatus>(status);
+  const before = useRef<SessionStatuses>(statuses);
 
   useEffect(() => {
-    const currentStatus = liveStatus(status);
+    const status = localAgentStatus(statuses);
     useAgentStore
       .getState()
-      .setLocalAgent(
-        currentStatus ? { agent: AGENT, status: currentStatus } : null,
-      );
+      .setLocalAgent(status ? { agent: AGENT, status } : null);
 
-    const was = prev.current;
-    prev.current = status;
-    if (was === status) return;
-
-    const fire = (
-      kind: "attention" | "finished" | "error",
-      title: string,
-      body?: string,
-    ) =>
+    const notices = runNotices(before.current, statuses);
+    before.current = statuses;
+    const state = useChatStore.getState();
+    for (const { id, kind } of notices) {
+      const session = state.sessions.find((s) => s.id === id);
+      // A deleted conversation leaves the statuses too: it did not finish.
+      if (!session) continue;
+      const shown = id === state.activeSessionId;
+      const [title, text] = TEXT[kind];
+      const detail = kind === "error" ? sessionMetaOf(id).error : text;
+      const run = runSnapshot(id);
       routeAgentNotification({
         source: "local",
         agent: AGENT,
         kind,
         title,
-        body,
-        workspace: runWorkspaceName(nameOfRef.current) ?? workspaceName,
+        body: shown
+          ? (detail ?? undefined)
+          : [session.title, kind === "error" ? detail : null]
+              .filter(Boolean)
+              .join(": "),
+        workspace:
+          (run ? nameOfRef.current?.(run.spaceId) : undefined) ??
+          (shown ? viewRef.current : undefined),
         focused: focusedRef.current,
-        visible: visibleRef.current,
+        visible: shown && state.panelOpen,
         allowToast: true,
-        onActivate: () => useChatStore.getState().openPanel(),
+        onActivate: () => {
+          const store = useChatStore.getState();
+          store.switchSession(id);
+          store.openPanel();
+        },
       });
-
-    if (status === "awaiting-approval") {
-      fire(
-        "attention",
-        "Anbo needs your approval",
-        "Approve a tool to continue",
-      );
-    } else if (status === "error") {
-      fire("error", "Anbo run failed", error ?? undefined);
-    } else if (status === "idle" && isBusy(was)) {
-      fire("finished", "Anbo finished", "Your task is ready");
     }
-  }, [status, error, workspaceName]);
+  }, [statuses]);
 
   return null;
 }

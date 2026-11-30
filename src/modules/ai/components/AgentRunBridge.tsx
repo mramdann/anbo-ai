@@ -1,8 +1,10 @@
 import { useChat, type UIMessage } from "@ai-sdk/react";
 import type { ToolUIPart, UIMessagePart } from "ai";
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { WorkspaceEnv } from "@/modules/workspace";
+import { countPendingAsks } from "../lib/asks";
 import { planDiffTabs } from "../lib/diffTabPlan";
+import { bridgedSessions } from "../lib/sessionRuns";
 import { native } from "../lib/native";
 import { runPath } from "../lib/runContext";
 import { runSnapshot } from "../lib/runs";
@@ -16,16 +18,19 @@ import {
 import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
 
 /**
- * Headless bridge that mirrors chat lifecycle into the store, so the status
- * pill and the panel can react without being inside the chat hook tree.
+ * Headless bridges that mirror chat lifecycle into the store, so the status
+ * pill and the panel can react without being inside the chat hook tree. One
+ * for the conversation shown and one for every other conversation at work
+ * (`bridgedSessions`): a run goes on while another conversation is shown.
  *
- * Side effects:
- *  - Patches `agentMeta` on every status / approvals change.
+ * Side effects, for each conversation:
+ *  - Patches its own meta on every status / approvals change.
+ *  - Persists its messages on every change.
+ * And for the conversation shown alone:
  *  - Auto-opens the panel when an approval is pending — the user has
  *    to act on it; hiding it would be hostile.
- *  - For pending `write_file` calls, opens an AI diff tab in the editor area
- *    so the user can review the proposed change before approving.
- *  - Persists messages of the active session on every change.
+ *  - For pending file writes and edits, opens an AI diff tab in the workspace
+ *    in view so the user can review the proposed change before approving.
  */
 
 type DiffOpenInput = {
@@ -37,17 +42,21 @@ type DiffOpenInput = {
 };
 
 export type AgentRunBridgeProps = {
+  /** The workspace in view: the shown conversation's diff tabs stand there. */
+  spaceId: string;
   openAiDiffTab: (input: DiffOpenInput) => number | null;
   closeAiDiffTab: (approvalId: string) => void;
 };
 
 export function AgentRunBridge(props: AgentRunBridgeProps) {
-  const sessionId = useChatStore((s) => s.activeSessionId);
-  if (!sessionId) return null;
-  return <Bridge sessionId={sessionId} {...props} />;
+  const shown = useChatStore((s) => s.activeSessionId);
+  const statuses = useChatStore((s) => s.sessionStatus);
+  return bridgedSessions(shown, statuses).map((id) => (
+    <Bridge key={id} sessionId={id} shown={id === shown} {...props} />
+  ));
 }
 
-type BridgeProps = { sessionId: string } & AgentRunBridgeProps;
+type BridgeProps = { sessionId: string; shown: boolean } & AgentRunBridgeProps;
 
 type WriteFileInput = { path?: unknown; content?: unknown };
 
@@ -60,27 +69,19 @@ type AnyPart = UIMessagePart<Record<string, never>, Record<string, never>>;
 
 function Bridge({
   sessionId,
+  shown,
+  spaceId,
   openAiDiffTab,
   closeAiDiffTab,
 }: BridgeProps) {
   const chat = useMemo(() => getOrCreateChat(sessionId), [sessionId]);
-  const { status, messages, addToolApprovalResponse } = useChat<UIMessage>({
+  const { status, messages } = useChat<UIMessage>({
     chat,
     throttle: STREAM_RENDER_MS,
   });
-  const patch = useChatStore((s) => s.patchAgentMeta);
+  const patch = useChatStore((s) => s.patchSessionMeta);
   const openPanel = useChatStore((s) => s.openPanel);
   const persistMessages = useChatStore((s) => s.persistMessages);
-  const setApprovalResponder = useChatStore((s) => s.setApprovalResponder);
-
-  // Expose the approval responder so the diff tab can resolve approvals.
-  // We keep it in a ref-stable closure so identity is stable per render.
-  useEffect(() => {
-    setApprovalResponder((id, approved) =>
-      addToolApprovalResponse({ id, approved }),
-    );
-    return () => setApprovalResponder(null);
-  }, [setApprovalResponder, addToolApprovalResponse]);
 
   useEffect(() => {
     persistMessages(sessionId, messages);
@@ -88,27 +89,22 @@ function Bridge({
 
   const runMessages = useMemo(() => activeRunMessages(messages), [messages]);
 
-  // Flush the debounced write whenever the chat goes idle (or errors),
-  // and on unmount, so a closed app or session-switch never loses the tail.
+  // Write the chat's own messages (the throttled copy can lag by a render)
+  // whenever it goes idle or errors, and when this bridge goes: a closed app
+  // or a conversation that finished unseen never loses the tail.
+  const save = useCallback(() => {
+    persistMessages(sessionId, chat.messages);
+    flushPersist(sessionId);
+  }, [sessionId, chat, persistMessages]);
   useEffect(() => {
-    if (status !== "submitted" && status !== "streaming") {
-      flushPersist(sessionId);
-    }
-  }, [sessionId, status]);
-  useEffect(() => {
-    return () => flushPersist(sessionId);
-  }, [sessionId]);
+    if (status !== "submitted" && status !== "streaming") save();
+  }, [status, save]);
+  useEffect(() => save, [save]);
 
-  const approvalsPending = useMemo(() => {
-    let n = 0;
-    for (const m of runMessages) {
-      if (m.role !== "assistant") continue;
-      for (const p of m.parts) {
-        if ((p as { state?: string }).state === "approval-requested") n++;
-      }
-    }
-    return n;
-  }, [runMessages]);
+  const approvalsPending = useMemo(
+    () => countPendingAsks(runMessages),
+    [runMessages],
+  );
 
   useEffect(() => {
     let runStatus: AgentRunStatus;
@@ -117,7 +113,7 @@ function Bridge({
     else if (status === "streaming") runStatus = "streaming";
     else if (status === "error") runStatus = "error";
     else runStatus = "idle";
-    patch({
+    patch(sessionId, {
       status: runStatus,
       approvalsPending,
       ...(runStatus === "idle" || runStatus === "error"
@@ -125,21 +121,26 @@ function Bridge({
         : {}),
       ...(runStatus === "idle" ? { error: null } : {}),
     });
-  }, [status, approvalsPending, patch]);
+  }, [sessionId, status, approvalsPending, patch]);
 
   useEffect(() => {
-    if (approvalsPending > 0) openPanel();
-  }, [approvalsPending, openPanel]);
+    if (shown && approvalsPending > 0) openPanel();
+  }, [shown, approvalsPending, openPanel]);
 
   // ---- AI diff tab management ----------------------------------------------
   // We track which approvalIds have already opened a tab so re-renders don't
-  // open duplicates. Reset when the session changes.
+  // open duplicates. The tabs belong to the conversation shown and stand in
+  // the workspace in view: they close when either changes and open again
+  // there, so the card's "review in the diff tab" always has its tab at hand.
   const openedRef = useRef<Set<string>>(new Set());
   const fileMutationFingerprintRef = useRef<string>("");
-  useEffect(() => {
+  const placeRef = useRef<string | null>(null);
+  const closeOpened = useCallback(() => {
+    for (const id of openedRef.current) closeAiDiffTab(id);
     openedRef.current = new Set();
     fileMutationFingerprintRef.current = "";
-  }, [sessionId]);
+  }, [closeAiDiffTab]);
+  useEffect(() => closeOpened, [closeOpened]);
 
   // Cheap fingerprint of file-mutation tool parts only. The diff-tab effect
   // is the most expensive thing on the streaming path, so we skip it when
@@ -177,6 +178,12 @@ function Bridge({
         | { kind: "literal"; content: string }
         | { kind: "edits"; edits: EditOp[] };
     };
+    const place = shown ? spaceId : null;
+    if (placeRef.current !== place) {
+      placeRef.current = place;
+      closeOpened();
+    }
+    if (!shown) return;
     if (fileMutationFingerprint === fileMutationFingerprintRef.current) {
       return;
     }
@@ -200,18 +207,19 @@ function Bridge({
 
     if (pending.length === 0) return;
 
-    let cancelled = false;
+    // Mark as opened up-front so a re-render mid-await doesn't double-open.
+    for (const p of pending) openedRef.current.add(p.approvalId);
     void (async () => {
       // The file the tool will write, not one of the workspace in view now.
       const run = runSnapshot(sessionId);
       const liveCwd = () => useChatStore.getState().live.getCwd();
       for (const p of pending) {
-        if (cancelled) return;
-        // Mark as opened up-front so a re-render mid-await doesn't double-open.
-        openedRef.current.add(p.approvalId);
         const abs = runPath(sessionId, p.path, liveCwd);
         const original = await readOriginal(abs, run?.workspaceEnv);
-        if (cancelled) return;
+        // Answered, hidden or moved while the original was read. A cancel
+        // flag set by this effect's next run lost the tab for good instead:
+        // that run found the ask marked as opened and did nothing.
+        if (!openedRef.current.has(p.approvalId)) continue;
         let proposed = "";
         if (p.derive.kind === "literal") {
           proposed = p.derive.content;
@@ -233,16 +241,15 @@ function Bridge({
         });
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     sessionId,
+    shown,
+    spaceId,
     runMessages,
     fileMutationFingerprint,
     openAiDiffTab,
     closeAiDiffTab,
+    closeOpened,
   ]);
 
   return null;

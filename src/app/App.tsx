@@ -3610,6 +3610,7 @@ export default function App() {
               {hasComposer ? (
                 <>
                   <AgentRunBridge
+                    spaceId={activeSpaceId ?? DEFAULT_SPACE_ID}
                     openAiDiffTab={openAiDiffTab}
                     closeAiDiffTab={closeAiDiffTab}
                   />

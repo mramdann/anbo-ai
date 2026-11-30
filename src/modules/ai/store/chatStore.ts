@@ -26,6 +26,7 @@ import {
   saveSessionsList,
   type SessionMeta,
 } from "../lib/sessions";
+import { countPendingAsks, holdsAsk } from "../lib/asks";
 import { pushRecentModel } from "../lib/modelPrefs";
 import { releaseShellSessionsForChat } from "../lib/shellSessions";
 
@@ -98,19 +99,11 @@ type PendingSelection = {
   source: "terminal" | "editor";
 };
 
-type ApprovalResponder = (approvalId: string, approved: boolean) => void;
-
 type StoreState = {
   live: Live;
   setLive: (live: Live) => void;
 
-  /**
-   * Set by AgentRunBridge each render. Lets surfaces outside the chat hook
-   * tree (e.g. the AI diff tab in the editor area) resolve a pending tool
-   * approval through the active session's `addToolApprovalResponse`.
-   */
-  approvalResponder: ApprovalResponder | null;
-  setApprovalResponder: (fn: ApprovalResponder | null) => void;
+  /** Answers a pending ask in the conversation that holds it, shown or not. */
   respondToApproval: (approvalId: string, approved: boolean) => void;
 
   apiKeys: ProviderKeys;
@@ -139,9 +132,12 @@ type StoreState = {
   attachSelection: (text: string, source: "terminal" | "editor") => void;
   consumeSelections: () => PendingSelection[];
 
+  /** The meta of the conversation shown; every conversation keeps its own. */
   agentMeta: AgentMeta;
   patchAgentMeta: (patch: Partial<AgentMeta>) => void;
-  resetAgentMeta: () => void;
+  patchSessionMeta: (id: string, patch: Partial<AgentMeta>) => void;
+  /** The status of each conversation that is not idle, by its id. */
+  sessionStatus: Record<string, AgentRunStatus>;
 
   // Sessions
   sessionsHydrated: boolean;
@@ -182,17 +178,33 @@ const NOOP_LIVE: Live = {
 const CHATS_LRU_CAP = 8;
 export const chats = new Map<string, Chat<UIMessage>>();
 
+// Several conversations can be at work at once: each keeps a meta of its own,
+// and `agentMeta` in the store is the one of the conversation shown.
+const sessionMetas = new Map<string, AgentMeta>();
+
+export function sessionMetaOf(id: string | null): AgentMeta {
+  return (id ? sessionMetas.get(id) : undefined) ?? IDLE_META;
+}
+
+const atWork = (chat: Chat<UIMessage>) =>
+  chat.status === "submitted" ||
+  chat.status === "streaming" ||
+  countPendingAsks(chat.messages.slice(-2)) > 0;
+
 export function touchChat(id: string, c: Chat<UIMessage>) {
   if (chats.has(id)) chats.delete(id);
   chats.set(id, c);
-  while (chats.size > CHATS_LRU_CAP) {
-    const oldest = chats.keys().next().value;
-    if (!oldest || oldest === id) break;
-    if (useChatStore.getState().activeSessionId === oldest) break;
-    flushPersistEntry(oldest);
-    void chats.get(oldest)?.stop();
-    chats.delete(oldest);
-    releaseShellSessionsForChat(oldest);
+  if (chats.size <= CHATS_LRU_CAP) return;
+  const shown = useChatStore.getState().activeSessionId;
+  for (const [old, chat] of chats) {
+    if (chats.size <= CHATS_LRU_CAP) break;
+    // A ninth conversation once stopped the oldest one in the middle of its
+    // run (round 144): one at work or waiting stays, over the limit too.
+    if (old === id || old === shown || atWork(chat)) continue;
+    flushPersistEntry(old);
+    void chat.stop();
+    chats.delete(old);
+    releaseShellSessionsForChat(old);
   }
 }
 // Initial messages for a session, populated at hydration time and consumed
@@ -230,11 +242,12 @@ export const useChatStore = create<StoreState>((set, get) => ({
   live: NOOP_LIVE,
   setLive: (live) => set({ live }),
 
-  approvalResponder: null,
-  setApprovalResponder: (fn) => set({ approvalResponder: fn }),
   respondToApproval: (approvalId, approved) => {
-    const fn = get().approvalResponder;
-    if (fn) fn(approvalId, approved);
+    for (const chat of chats.values()) {
+      if (!holdsAsk(chat.messages, approvalId)) continue;
+      void chat.addToolApprovalResponse({ id: approvalId, approved });
+      return;
+    }
   },
 
   apiKeys: { ...EMPTY_PROVIDER_KEYS },
@@ -299,9 +312,26 @@ export const useChatStore = create<StoreState>((set, get) => ({
   },
 
   agentMeta: IDLE_META,
-  patchAgentMeta: (patch) =>
-    set((s) => ({ agentMeta: { ...s.agentMeta, ...patch } })),
-  resetAgentMeta: () => set({ agentMeta: IDLE_META }),
+  patchAgentMeta: (patch) => {
+    const id = get().activeSessionId;
+    if (id) get().patchSessionMeta(id, patch);
+    else set((s) => ({ agentMeta: { ...s.agentMeta, ...patch } }));
+  },
+  patchSessionMeta: (id, patch) => {
+    const meta = { ...sessionMetaOf(id), ...patch };
+    sessionMetas.set(id, meta);
+    const state = get();
+    const next: Partial<StoreState> = {};
+    if (state.activeSessionId === id) next.agentMeta = meta;
+    if ((state.sessionStatus[id] ?? "idle") !== meta.status) {
+      const sessionStatus = { ...state.sessionStatus };
+      if (meta.status === "idle") delete sessionStatus[id];
+      else sessionStatus[id] = meta.status;
+      next.sessionStatus = sessionStatus;
+    }
+    if (next.agentMeta || next.sessionStatus) set(next);
+  },
+  sessionStatus: {},
 
   sessionsHydrated: false,
   sessions: [],
@@ -364,7 +394,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
     // Lazily seed the chat with persisted messages the first time we open
     // this session. Subsequent switches reuse the cached Chat instance.
     const flip = () => {
-      set({ activeSessionId: id, agentMeta: IDLE_META });
+      set({ activeSessionId: id, agentMeta: sessionMetaOf(id) });
       void saveActiveId(id);
     };
     if (chats.has(id) || seedMessages.has(id)) {
@@ -393,6 +423,9 @@ export const useChatStore = create<StoreState>((set, get) => ({
     }
     void deleteSessionData(id);
     void useTodosStore.getState().clearSession(id);
+    sessionMetas.delete(id);
+    const sessionStatus = { ...get().sessionStatus };
+    delete sessionStatus[id];
 
     if (remaining.length === 0) {
       const fresh: SessionMeta = {
@@ -401,7 +434,12 @@ export const useChatStore = create<StoreState>((set, get) => ({
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
-      set({ sessions: [fresh], activeSessionId: fresh.id });
+      set({
+        sessions: [fresh],
+        activeSessionId: fresh.id,
+        agentMeta: IDLE_META,
+        sessionStatus,
+      });
       void saveSessionsList([fresh]);
       void saveActiveId(fresh.id);
       return;
@@ -409,7 +447,12 @@ export const useChatStore = create<StoreState>((set, get) => ({
 
     const wasActive = get().activeSessionId === id;
     const nextActive = wasActive ? remaining[0].id : get().activeSessionId;
-    set({ sessions: remaining, activeSessionId: nextActive });
+    set({
+      sessions: remaining,
+      activeSessionId: nextActive,
+      agentMeta: sessionMetaOf(nextActive),
+      sessionStatus,
+    });
     void saveSessionsList(remaining);
     if (wasActive) void saveActiveId(nextActive);
   },
@@ -423,6 +466,8 @@ export const useChatStore = create<StoreState>((set, get) => ({
   },
 
   persistMessages: (id, messages) => {
+    // A bridge that goes with its deleted conversation must not write it back.
+    if (!get().sessions.some((s) => s.id === id)) return;
     // Debounce the message-blob write so streaming doesn't pound the store.
     const existing = pendingPersist.get(id);
     if (existing) clearTimeout(existing.timer);
