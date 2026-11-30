@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.4](https://github.com/mramdann/anbo-ai/compare/v0.43.3...v0.43.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* **browser:** the MCP endpoint takes another port while its usual one is held ([0c9e672](https://github.com/mramdann/anbo-ai/commit/0c9e67285ffd711c413dc505d9b641998c4f4f15))
+
 ## [0.43.3](https://github.com/mramdann/anbo-ai/compare/v0.43.2...v0.43.3) (2026-11-27)
 
 
