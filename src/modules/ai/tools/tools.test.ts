@@ -345,6 +345,21 @@ describe("a conversation's autonomy", () => {
     });
   });
 
+  // The tools' own words go to the model at every level. "Always asks" was
+  // true before there were levels, and a real model was sent to write into a
+  // folder that was not there (Windows' os error 3).
+  it("does not tell the model that a file tool always asks", () => {
+    const { tools } = buildTools(makeToolContext());
+    const said = (name: "write_file" | "create_directory") =>
+      (tools[name] as { description?: string }).description ?? "";
+
+    for (const name of ["write_file", "create_directory"] as const) {
+      expect(said(name), name).not.toMatch(/always asks/i);
+      expect(said(name), name).toContain("unless the conversation's approval");
+    }
+    expect(said("write_file")).toContain("`create_directory` first");
+  });
+
   it("reads the level at each call, not when the tools are built", async () => {
     let level: Autonomy = "ask";
     const set = buildTools(makeToolContext({ getAutonomy: () => level }));
