@@ -37,13 +37,18 @@ function makeChat(sessionId: string): Chat<UIMessage> {
         readCache = new BoundedMap(512);
         readCaches.set(cacheKey, readCache);
       }
-      return createRunToolContext(
-        () => useChatStore.getState().live,
-        snapshot,
-        readCache,
-        sessionId,
-        abortSignal,
-      );
+      return {
+        ...createRunToolContext(
+          () => useChatStore.getState().live,
+          snapshot,
+          readCache,
+          sessionId,
+          abortSignal,
+        ),
+        // This conversation's own level, as it stands at each tool call.
+        getAutonomy: () => sessionMetaOf(sessionId).autonomy,
+        getHome: () => useChatStore.getState().live.getHome(),
+      };
     },
     getModelId: () => useChatStore.getState().selectedModelId,
     getCustomInstructions: () =>

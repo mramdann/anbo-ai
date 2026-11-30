@@ -72,6 +72,11 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
 
       <div className="px-3 py-2.5">
         <PreviewBlock toolName={toolName} input={input} />
+        {part.approval.requestReason ? (
+          <div className="mt-1.5 text-[10.5px] text-muted-foreground">
+            Asks: {part.approval.requestReason}
+          </div>
+        ) : null}
       </div>
 
       <div className="flex items-center justify-end gap-1.5 border-t border-border/60 px-3 py-2">

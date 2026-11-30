@@ -1,3 +1,5 @@
+import { ASKS_PLAN } from "../lib/autonomy";
+import { usePlanStore } from "../store/planStore";
 import { buildManagedAgentTools } from "./agent";
 import { buildBrowserTools } from "./browser";
 import { buildEditTools } from "./edit";
@@ -23,6 +25,9 @@ export type { ToolContext } from "./context";
  *    passes as `toolApproval` (AI SDK 7 sets approval on the call, not on the
  *    tool); the SDK then pauses on the tool call and surfaces a
  *    `tool-approval-request` part that the UI renders as a confirmation card.
+ *  - The conversation's autonomy (`ctx.getAutonomy`, read at each call) lets
+ *    some of them run with no ask: file changes inside the workspace folder
+ *    at "files", every one of them at "yolo". The guard stays at every level.
  *  - `edit` / `multi_edit` additionally enforce a read-before-edit invariant
  *    (the model must have called read_file on the path earlier in the
  *    session).
@@ -38,6 +43,18 @@ export function buildTools(ctx: import("./context").ToolContext) {
   const terminal = buildTerminalTools(ctx);
   const agents = buildManagedAgentTools(ctx);
   const browser = buildBrowserTools(ctx);
+  // What is not a file change runs by itself at "yolo" alone, and never
+  // under plan mode: it stages file changes and cannot stage these.
+  const ask = () => {
+    if (ctx.getAutonomy?.() !== "yolo") return "user-approval" as const;
+    if (!usePlanStore.getState().active) return undefined;
+    return { type: "user-approval" as const, reason: ASKS_PLAN };
+  };
+  const asking = <K extends string>(names: Record<K, unknown>) =>
+    Object.fromEntries(Object.keys(names).map((name) => [name, ask])) as Record<
+      K,
+      typeof ask
+    >;
   return {
     tools: {
       ...fs.tools,
@@ -53,10 +70,10 @@ export function buildTools(ctx: import("./context").ToolContext) {
     approval: {
       ...fs.approval,
       ...edit.approval,
-      ...shell.approval,
-      ...terminal.approval,
-      ...agents.approval,
-      ...browser.approval,
+      ...asking(shell.approval),
+      ...asking(terminal.approval),
+      ...asking(agents.approval),
+      ...asking(browser.approval),
     },
   } as const;
 }

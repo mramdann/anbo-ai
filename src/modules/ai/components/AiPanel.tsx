@@ -41,6 +41,7 @@ import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { usePlanStore } from "../store/planStore";
 import { AgentSwitcher } from "./AgentSwitcher";
+import { AutonomyStrip } from "./AiAutonomy";
 import { AiChatView } from "./AiChat";
 import { AiComposerControls } from "./AiComposerControls";
 import { AiComposerInput } from "./AiComposerInput";
@@ -129,6 +130,7 @@ function Body({
       />
 
       <PlanModeStrip />
+      <AutonomyStrip />
 
       <div className="flex min-h-0 flex-1 flex-col">
         {helpers.messages.length === 0 ? (

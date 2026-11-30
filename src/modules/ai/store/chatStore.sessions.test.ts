@@ -124,6 +124,28 @@ describe("several conversations at work", () => {
     });
   });
 
+  it("keeps autonomy with its own conversation, and a new one asks", () => {
+    const store = useChatStore.getState();
+    store.patchAgentMeta({ autonomy: "yolo" });
+    expect(sessionMetaOf("a").autonomy).toBe("yolo");
+    // What one conversation may do unasked never reaches the others.
+    expect(sessionMetaOf("b").autonomy).toBe("ask");
+
+    store.switchSession("b");
+    expect(useChatStore.getState().agentMeta.autonomy).toBe("ask");
+    store.patchSessionMeta("a", { status: "streaming", step: "bash_run" });
+    store.switchSession("a");
+    expect(useChatStore.getState().agentMeta.autonomy).toBe("yolo");
+
+    const fresh = store.newSession();
+    expect(useChatStore.getState().agentMeta.autonomy).toBe("ask");
+    expect(sessionMetaOf(fresh).autonomy).toBe("ask");
+
+    store.deleteSession("a");
+    expect(sessionMetaOf("a").autonomy).toBe("ask");
+    store.deleteSession(fresh);
+  });
+
   it("drops a conversation's status when it is idle again or deleted", () => {
     const store = useChatStore.getState();
     store.patchSessionMeta("a", { status: "thinking" });

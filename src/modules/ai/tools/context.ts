@@ -38,6 +38,9 @@ export type ToolContext = {
   /** Active chat session id — used by tools that persist per-session state (todos). */
   getSessionId: () => string | null;
   getAbortSignal?: () => AbortSignal | undefined;
+  /** The conversation's autonomy, read at each call: "ask" when absent. */
+  getAutonomy?: () => import("../lib/autonomy").Autonomy;
+  getHome?: () => string | null;
 };
 
 /** Fingerprint of a file's content, as `readCache` records it. */

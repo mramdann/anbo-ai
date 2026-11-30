@@ -27,6 +27,7 @@ import {
   type SessionMeta,
 } from "../lib/sessions";
 import { countPendingAsks, holdsAsk } from "../lib/asks";
+import type { Autonomy } from "../lib/autonomy";
 import { pushRecentModel } from "../lib/modelPrefs";
 import { releaseShellSessionsForChat } from "../lib/shellSessions";
 
@@ -42,6 +43,7 @@ export type Live = {
     import("@/modules/agents/lib/agentAutomationProtocol").AgentAutomationResponse
   >;
   getWorkspaceRoot: () => string | null;
+  getHome: () => string | null;
   getActiveFile: () => string | null;
   getActiveSpaceId: () => string;
   openBrowser: (url: string, spaceId?: string) => boolean;
@@ -73,6 +75,8 @@ export type AgentMeta = {
   lastCachedTokens: number;
   hitStepCap: boolean;
   compactionNotice: { droppedCount: number; at: number } | null;
+  /** Kept in memory alone: every conversation starts at "ask" again. */
+  autonomy: Autonomy;
 };
 
 const ZERO_USAGE: AgentUsage = {
@@ -91,6 +95,7 @@ const IDLE_META: AgentMeta = {
   lastCachedTokens: 0,
   hitStepCap: false,
   compactionNotice: null,
+  autonomy: "ask",
 };
 
 type PendingSelection = {
@@ -164,6 +169,7 @@ const NOOP_LIVE: Live = {
     },
   }),
   getWorkspaceRoot: () => null,
+  getHome: () => null,
   getActiveFile: () => null,
   getActiveSpaceId: () => "default",
   openBrowser: () => false,

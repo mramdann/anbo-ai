@@ -1,3 +1,4 @@
+import { fileAskReason } from "../lib/autonomy";
 import { native } from "../lib/native";
 import { checkWritableCanonical } from "../lib/security";
 import { resolvePath, type ToolContext } from "./context";
@@ -19,10 +20,24 @@ export function writeTargets(ctx: ToolContext) {
     }
     return { reqPath, target };
   };
-  /** Approval for a tool that writes `path`: resolve it, then ask the user. */
+  /**
+   * Approval for a tool that writes `path`: resolve it, then ask the user,
+   * unless the conversation's autonomy lets it run: every write at "yolo", one
+   * that lands inside the workspace folder at "files". A target the guard
+   * refuses needs no answer at those levels: the tool refuses it by itself.
+   */
   const approve = async ({ path }: { path: string }) => {
-    await resolve(path).target;
-    return "user-approval" as const;
+    const safety = await resolve(path).target;
+    const level = ctx.getAutonomy?.() ?? "ask";
+    if (level === "ask") return "user-approval" as const;
+    if (level === "yolo" || !safety.ok) return undefined;
+    const reason = await fileAskReason(
+      safety.canonical,
+      ctx.getWorkspaceRoot(),
+      ctx.getHome?.() ?? null,
+      canonicalize,
+    );
+    return reason ? { type: "user-approval" as const, reason } : undefined;
   };
   return { resolve, approve };
 }

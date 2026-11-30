@@ -231,6 +231,7 @@ export function useAiLiveBridge(params: Params) {
         const { explorerRoot, launchCwd, home } = ref.current;
         return explorerRoot ?? launchCwd ?? home ?? null;
       },
+      getHome: () => ref.current.home,
       getActiveFile: () => {
         const { activeId, tabs } = ref.current;
         const t = tabs.find((x) => x.id === activeId);
