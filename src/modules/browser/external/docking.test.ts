@@ -1,10 +1,10 @@
+import { createWindowFront, type WindowFront } from "@/lib/windowFront";
 import {
   type AutoDockState,
   createDockHolders,
   createDockLayoutOwnership,
   createDockLayoutPublisher,
   createFrontRecheck,
-  createWindowFront,
   type DockLayout,
   type DockStatus,
   dockMutationAffectsLayout,
@@ -12,7 +12,6 @@ import {
   orderedLayout,
   panelLayout,
   shouldAttachDock,
-  type WindowFront,
 } from "@/modules/browser/external/docking";
 import { describe, expect, it, vi } from "vitest";
 

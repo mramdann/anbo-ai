@@ -1,5 +1,9 @@
+import { createWindowFront, type WindowFront } from "@/lib/windowFront";
 import { useTheme } from "@/modules/theme";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
+import { backdropMotion } from "../lib/backdropMotion";
 
 type Node = {
   x: number;
@@ -175,11 +179,13 @@ export function WorkspaceConstellation() {
         });
       }
       drawSparks(delta);
-      queueFrame();
+      if (motion.awake()) queueFrame();
     };
 
     const start = () => {
-      if (animationFrame || frameTimer || reducedMotion) return;
+      if (animationFrame || frameTimer || reducedMotion || !motion.awake()) {
+        return;
+      }
       previousFrame = 0;
       animationFrame = requestAnimationFrame(frame);
     };
@@ -193,25 +199,55 @@ export function WorkspaceConstellation() {
         frameTimer = 0;
       }
     };
-    const onVisibilityChange = () => {
-      if (document.hidden) stop();
-      else start();
-    };
+    // Where the user is comes from Windows (dock.rs): the page's own focus
+    // stays false in a window that came in front without a click.
+    const front = createWindowFront(
+      () => motion.presence(),
+      () => invoke<WindowFront>("browser_external_front"),
+    );
+    const askFront = () => void front.ask();
+    const motion = backdropMotion({
+      watched: () => !document.hidden && front.current(),
+      ask: askFront,
+      now: () => performance.now(),
+      run: start,
+      halt: stop,
+    });
+    const onShown = () => motion.presence();
+    const onPointer = () => motion.pointer();
+    let unmounted = false;
+    let unlistenFront: (() => void) | undefined;
+    // Asked once the event is heard, so no change falls in between.
+    void listen<WindowFront>("anbo:window-front", ({ payload }) =>
+      front.note(payload),
+    )
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else unlistenFront = unlisten;
+      })
+      .then(askFront, askFront);
 
     resize();
     const resizeObserver = new ResizeObserver(() => {
       resize();
-      if (reducedMotion) draw(neighbors());
+      if (!animationFrame && !frameTimer) draw(neighbors());
     });
     resizeObserver.observe(canvas);
-    if (reducedMotion) draw(neighbors());
-    else start();
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    draw(neighbors());
+    document.addEventListener("visibilitychange", onShown);
+    window.addEventListener("focus", askFront);
+    window.addEventListener("blur", askFront);
+    window.addEventListener("pointermove", onPointer, { passive: true });
 
     return () => {
+      unmounted = true;
+      unlistenFront?.();
       stop();
       resizeObserver.disconnect();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", onShown);
+      window.removeEventListener("focus", askFront);
+      window.removeEventListener("blur", askFront);
+      window.removeEventListener("pointermove", onPointer);
     };
   }, [activeTheme, resolvedMode]);
 
