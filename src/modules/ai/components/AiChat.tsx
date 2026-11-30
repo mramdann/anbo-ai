@@ -14,7 +14,7 @@ import {
   ReasoningContent,
   ReasoningTrigger,
 } from "@/components/ai-elements/reasoning";
-import { Tool } from "@/components/ai-elements/tool";
+import { Tool, failureOf } from "@/components/ai-elements/tool";
 import {
   Collapsible,
   CollapsibleContent,
@@ -444,10 +444,14 @@ function partType(p: AnyPart): string {
   return (p as { type?: string }).type ?? "";
 }
 
+const readFailure = (p: AnyPart) =>
+  failureOf((p as { output?: unknown }).output);
+
+// A read that failed stands in a row of its own: "Read 3 files" counted it.
 function isReadFilePart(p: AnyPart): boolean {
   if (partType(p) !== "tool-read_file") return false;
   const state = (p as { state?: string }).state ?? "";
-  return state !== "approval-requested";
+  return state !== "approval-requested" && readFailure(p) === undefined;
 }
 
 function partKey(p: AnyPart, idx: number): string {
@@ -584,9 +588,13 @@ const PartAppear = memo(function PartAppear({
 const ReadRow = memo(function ReadRow({ part }: { part: AnyPart }) {
   const path = readPathFromPart(part);
   const state = (part as { state?: string }).state ?? "";
-  const isError = state === "output-error";
+  const failure = readFailure(part);
+  const isError = state === "output-error" || failure !== undefined;
   return (
-    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12px]">
+    <div
+      className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12px]"
+      title={failure}
+    >
       <span
         className={cn(
           "size-1.5 shrink-0 rounded-full",
@@ -605,6 +613,11 @@ const ReadRow = memo(function ReadRow({ part }: { part: AnyPart }) {
       <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
         {path ?? ""}
       </span>
+      {isError ? (
+        <span className="shrink-0 text-[10px] font-medium text-destructive">
+          failed
+        </span>
+      ) : null}
     </div>
   );
 });

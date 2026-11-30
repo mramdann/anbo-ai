@@ -154,6 +154,18 @@ const HEAVY_CONTENT_TOOLS = new Set([
   "todo_write",
 ]);
 
+/**
+ * What a tool's own result says went wrong. Our tools answer `{ error }` and
+ * do not throw, so to the SDK such a call is done; its row has to say failed.
+ */
+export function failureOf(output: unknown): string | undefined {
+  const error = (output as { error?: unknown } | null)?.error;
+  if (typeof error === "string") return error || undefined;
+  const message = (error as { message?: unknown } | null)?.message;
+  if (typeof message === "string") return message || undefined;
+  return error ? JSON.stringify(error) : undefined;
+}
+
 const ToolImpl = ({
   className,
   toolName,
@@ -168,15 +180,16 @@ const ToolImpl = ({
   const Icon = meta?.icon ?? ToolsIcon;
   const label = meta?.label ?? toolName;
   const summary = deriveSummary(toolName, input);
-  const isError = state === "output-error";
+  const failure = errorText ?? failureOf(output);
+  const isError = state === "output-error" || failure !== undefined;
+  const shown = isError ? "output-error" : state;
   const open = defaultOpen ?? isError;
   const isHeavy = HEAVY_CONTENT_TOOLS.has(toolName);
   // For heavy tools, only show details on error — never the streamed input
   // body, which is huge and re-renders per token.
   const showInputBody = !isHeavy && Boolean(input);
-  const showOutputBody = !isHeavy && output !== undefined;
-  const hasDetails =
-    showInputBody || showOutputBody || Boolean(errorText);
+  const showOutputBody = !isHeavy && output !== undefined && !failure;
+  const hasDetails = showInputBody || showOutputBody || Boolean(failure);
 
   return (
     <Collapsible
@@ -194,8 +207,8 @@ const ToolImpl = ({
         )}
       >
         <span
-          className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[state])}
-          aria-label={STATUS_LABEL[state]}
+          className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[shown])}
+          aria-label={STATUS_LABEL[shown]}
         />
         <HugeiconsIcon
           icon={Icon}
@@ -226,11 +239,11 @@ const ToolImpl = ({
             {showInputBody ? (
               <ToolInput toolName={toolName} input={input} />
             ) : null}
-            {showOutputBody || errorText ? (
+            {showOutputBody || failure ? (
               <ToolOutput
                 toolName={toolName}
                 output={showOutputBody ? output : undefined}
-                errorText={errorText}
+                errorText={failure}
               />
             ) : null}
           </div>
