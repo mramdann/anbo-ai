@@ -39,7 +39,6 @@ import type { SessionMeta } from "../lib/sessions";
 import { useChatStore, type AgentRunStatus } from "../store/chatStore";
 import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { usePlanStore } from "../store/planStore";
 import { AgentSwitcher } from "./AgentSwitcher";
 import { AutonomyStrip } from "./AiAutonomy";
 import { AiChatView } from "./AiChat";
@@ -48,7 +47,7 @@ import { AiComposerInput } from "./AiComposerInput";
 import { BusySpinner } from "./BusySpinner";
 import { Chip } from "./Chip";
 import { ChipsRow } from "./ChipsRow";
-import { PlanDiffReview } from "./PlanDiffReview";
+import { PlanDiffReview, PlanModeStrip } from "./PlanDiffReview";
 import { TodoStrip } from "./TodoStrip";
 
 const SUGGESTIONS = [
@@ -191,30 +190,6 @@ function Composer({ cwd, home }: { cwd: string | null; home: string | null }) {
       <AiComposerInput>
         <AiComposerControls />
       </AiComposerInput>
-    </div>
-  );
-}
-
-function PlanModeStrip() {
-  const active = usePlanStore((s) => s.active);
-  const queueLen = usePlanStore((s) => s.queue.length);
-  const disable = usePlanStore((s) => s.disable);
-  if (!active) return null;
-  return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-border/40 bg-muted/40 px-3 py-1.5">
-      <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-      <span className="text-[11px] font-medium text-foreground">Plan mode</span>
-      <span className="text-[11px] text-muted-foreground">
-        {queueLen > 0 ? `· ${queueLen} queued` : "· no edits queued"}
-      </span>
-      <span className="flex-1" />
-      <button
-        type="button"
-        onClick={() => disable()}
-        className="rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-      >
-        Exit
-      </button>
     </div>
   );
 }

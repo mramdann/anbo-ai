@@ -31,6 +31,13 @@ type PlanState = {
   disable: () => void;
   /** Queue a change. One of a path already queued folds into that entry. */
   enqueue: (q: QueuedEdit) => void;
+  /**
+   * The user went back to the conversation with changes still queued: the
+   * review waits behind the strip's button, until a new change is queued.
+   */
+  reviewHidden: boolean;
+  hideReview: () => void;
+  showReview: () => void;
   removeOne: (id: string) => void;
   clear: () => void;
   /** Apply queued edits in order. Returns per-edit results. */
@@ -64,7 +71,8 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   enqueue: (q) =>
     set((s) => {
       const at = s.queue.findIndex((e) => samePlace(e, q.path, q.workspace));
-      if (at < 0) return { queue: [...s.queue, q] };
+      // Something new to look at: a review the user had left comes back.
+      if (at < 0) return { queue: [...s.queue, q], reviewHidden: false };
       const first = s.queue[at];
       if (first.kind === "create_directory" || q.kind === "create_directory")
         return s;
@@ -77,11 +85,14 @@ export const usePlanStore = create<PlanState>((set, get) => ({
           proposedContent: q.proposedContent,
           error: undefined,
         };
-      return { queue };
+      return { queue, reviewHidden: false };
     }),
+  reviewHidden: false,
+  hideReview: () => set({ reviewHidden: true }),
+  showReview: () => set({ reviewHidden: false }),
   removeOne: (id) =>
     set((s) => ({ queue: s.queue.filter((q) => q.id !== id) })),
-  clear: () => set({ queue: [] }),
+  clear: () => set({ queue: [], reviewHidden: false }),
   async applyAll() {
     const items = get().queue;
     const results: { id: string; ok: boolean; error?: string }[] = [];

@@ -120,6 +120,36 @@ describe("the plan's queue", () => {
     expect(queue()).toHaveLength(0);
   });
 
+  // The user went back to the chat: the review stays away until there is
+  // something new to look at, or they ask for it.
+  it("keeps a review the user left hidden until a change is queued", () => {
+    const folder = change({ kind: "create_directory", path: "/workspace/d" });
+    usePlanStore.getState().enqueue(change());
+    usePlanStore.getState().enqueue(folder);
+    usePlanStore.getState().hideReview();
+    expect(usePlanStore.getState().reviewHidden).toBe(true);
+
+    // The same folder again changes nothing, so nothing comes back.
+    usePlanStore.getState().enqueue({ ...folder, id: "again" });
+    expect(usePlanStore.getState().reviewHidden).toBe(true);
+
+    usePlanStore.getState().enqueue(change({ proposedContent: "ONE\nTWO\n" }));
+    expect(usePlanStore.getState().reviewHidden).toBe(false);
+
+    usePlanStore.getState().hideReview();
+    usePlanStore.getState().enqueue(change({ path: "/workspace/new.txt" }));
+    expect(usePlanStore.getState().reviewHidden).toBe(false);
+
+    usePlanStore.getState().hideReview();
+    usePlanStore.getState().showReview();
+    expect(usePlanStore.getState().reviewHidden).toBe(false);
+
+    usePlanStore.getState().hideReview();
+    usePlanStore.getState().clear();
+    expect(usePlanStore.getState().reviewHidden).toBe(false);
+    expect(queue()).toHaveLength(0);
+  });
+
   it("gives a file's queued change to whoever reads the file", () => {
     usePlanStore.getState().enqueue(change());
     usePlanStore

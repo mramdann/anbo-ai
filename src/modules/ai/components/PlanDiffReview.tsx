@@ -3,6 +3,7 @@ import { lastPathPart } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import {
   ArrowDown01Icon,
+  ArrowLeft01Icon,
   Cancel01Icon,
   FileEditIcon,
   FilePlusIcon,
@@ -11,7 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
-import { useChatStore } from "../store/chatStore";
+import { useChatStore, type AgentRunStatus } from "../store/chatStore";
 import { usePlanStore, type QueuedEdit } from "../store/planStore";
 
 const REST_MS = 400;
@@ -31,8 +32,13 @@ function diffStats(
   return { added, removed };
 }
 
+const atRest = (status: AgentRunStatus) =>
+  status === "idle" || status === "error";
+
 export function PlanDiffReview() {
   const queue = usePlanStore((s) => s.queue);
+  const hidden = usePlanStore((s) => s.reviewHidden);
+  const hideReview = usePlanStore((s) => s.hideReview);
   const removeOne = usePlanStore((s) => s.removeOne);
   const clear = usePlanStore((s) => s.clear);
   const applyAll = usePlanStore((s) => s.applyAll);
@@ -43,8 +49,7 @@ export function PlanDiffReview() {
   // answered. It comes up once the conversation shown rests, and a moment
   // after, so that the instant between an answer and the run going on does
   // not flash it.
-  const status = useChatStore((s) => s.agentMeta.status);
-  const rests = status === "idle" || status === "error";
+  const rests = atRest(useChatStore((s) => s.agentMeta.status));
   const [rested, setRested] = useState(false);
   useEffect(() => {
     if (!rests) return;
@@ -55,39 +60,75 @@ export function PlanDiffReview() {
     };
   }, [rests]);
 
-  if (queue.length === 0 || !rests || !rested) return null;
+  if (queue.length === 0 || hidden || !rests || !rested) return null;
 
-  const onApply = async () => {
+  // What could not be applied stays in the queue and says why on its row.
+  // No try and finally here: the React compiler gives up on a component that
+  // has them, and the health check then counts nothing of the file.
+  const onApply = () => {
     setBusy(true);
-    try {
-      const results = await applyAll();
-      const failed = results.filter((r) => !r.ok);
-      if (failed.length) {
-        console.error("plan apply failures:", failed);
-      }
-    } finally {
-      setBusy(false);
-    }
+    void applyAll().finally(() => setBusy(false));
   };
 
   return (
+    <PlanReviewPanel
+      queue={queue}
+      busy={busy}
+      onBack={hideReview}
+      onDiscard={clear}
+      onApply={onApply}
+      onReject={removeOne}
+    />
+  );
+}
+
+export function PlanReviewPanel({
+  queue,
+  busy,
+  onBack,
+  onDiscard,
+  onApply,
+  onReject,
+}: {
+  queue: QueuedEdit[];
+  busy: boolean;
+  onBack: () => void;
+  onDiscard: () => void;
+  onApply: () => void;
+  onReject: (id: string) => void;
+}) {
+  return (
     <div className="absolute inset-0 z-10 flex flex-col bg-background/85 backdrop-blur-xl">
-      <div className="flex items-center justify-between border-b border-border/40 px-3 py-2">
-        <div className="flex flex-col">
-          <span className="text-[13px] font-semibold tracking-tight">
-            Plan review
-          </span>
-          <span className="text-[10.5px] text-muted-foreground">
-            {queue.length} pending change{queue.length === 1 ? "" : "s"}
-          </span>
+      <div className="flex items-center justify-between gap-2 border-b border-border/40 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {/* The way back: the answer and the composer are under the review. */}
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="size-6 shrink-0"
+            onClick={onBack}
+            aria-label="Back to chat"
+            title="Back to chat · the changes stay queued"
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={13} strokeWidth={2} />
+          </Button>
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate text-[13px] font-semibold tracking-tight">
+              Plan review
+            </span>
+            <span className="truncate text-[10.5px] text-muted-foreground">
+              {queue.length} pending change{queue.length === 1 ? "" : "s"}
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             type="button"
             size="sm"
             variant="ghost"
             className="h-7 gap-1.5 text-[11px] hover:bg-destructive/10 hover:text-destructive"
-            onClick={() => clear()}
+            onClick={onDiscard}
             disabled={busy}
           >
             <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
@@ -107,9 +148,48 @@ export function PlanDiffReview() {
       </div>
       <ul className="flex flex-1 flex-col gap-1.5 overflow-auto p-3">
         {queue.map((q) => (
-          <PlanRow key={q.id} item={q} onReject={() => removeOne(q.id)} />
+          <PlanRow key={q.id} item={q} onReject={() => onReject(q.id)} />
         ))}
       </ul>
+    </div>
+  );
+}
+
+/**
+ * The strip under the panel's header: plan mode's own mark, and what waits in
+ * the queue. It stays after plan mode is left with changes queued, since its
+ * Review is then the way to them.
+ */
+export function PlanModeStrip() {
+  const active = usePlanStore((s) => s.active);
+  const queued = usePlanStore((s) => s.queue.length);
+  const disable = usePlanStore((s) => s.disable);
+  const showReview = usePlanStore((s) => s.showReview);
+  const rests = atRest(useChatStore((s) => s.agentMeta.status));
+  if (!active && queued === 0) return null;
+  const action =
+    "shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground";
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-border/40 bg-muted/40 px-3 py-1.5">
+      <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+      <span className="shrink-0 text-[11px] font-medium text-foreground">
+        {active ? "Plan mode" : "Plan mode off"}
+      </span>
+      <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+        {queued > 0 ? `· ${queued} queued` : "· no edits queued"}
+      </span>
+      <span className="flex-1" />
+      {/* Never over a run or a waiting card: the review opens at rest alone. */}
+      {queued > 0 && rests ? (
+        <button type="button" onClick={showReview} className={action}>
+          Review
+        </button>
+      ) : null}
+      {active ? (
+        <button type="button" onClick={() => disable()} className={action}>
+          Exit
+        </button>
+      ) : null}
     </div>
   );
 }
