@@ -5,7 +5,7 @@
 
 ### Bug Fixes
 
-* **browser:** the MCP endpoint takes another port while its usual one is held ([0c9e672](https://github.com/mramdann/anbo-ai/commit/0c9e67285ffd711c413dc505d9b641998c4f4f15))
+* **browser:** when another program already uses port 7331, Anbo's browser tools now move to port 17331 (or 27331) by themselves instead of staying offline. Agents started from Anbo are set up for the port in use at every launch, and a short notice names the port; a client you set up by hand has to be pointed at the new address ([0c9e672](https://github.com/mramdann/anbo-ai/commit/0c9e67285ffd711c413dc505d9b641998c4f4f15))
 
 ## [0.43.3](https://github.com/mramdann/anbo-ai/compare/v0.43.2...v0.43.3) (2026-11-27)
 
