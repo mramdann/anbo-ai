@@ -17,19 +17,31 @@ import { usePlanStore, type QueuedEdit } from "../store/planStore";
 
 const REST_MS = 400;
 
-function diffStats(
+// An empty file has no lines, and a final line break ends the last line: it
+// does not start an empty one. Counted as one, a new one-line file with no
+// final line break read "+1 −1", with a blank line shown as removed.
+function linesOf(text: string): string[] {
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+/**
+ * The lines a change takes out and puts in. Coarse (set membership, no
+ * order): enough for a review at a glance, the diff tab shows the real one.
+ */
+export function changedLines(
   original: string,
   proposed: string,
-): { added: number; removed: number } {
-  const a = original.split("\n");
-  const b = proposed.split("\n");
+): { removed: string[]; added: string[] } {
+  const a = linesOf(original);
+  const b = linesOf(proposed);
   const setA = new Set(a);
   const setB = new Set(b);
-  let added = 0;
-  let removed = 0;
-  for (const line of b) if (!setA.has(line)) added++;
-  for (const line of a) if (!setB.has(line)) removed++;
-  return { added, removed };
+  return {
+    removed: a.filter((line) => !setB.has(line)),
+    added: b.filter((line) => !setA.has(line)),
+  };
 }
 
 const atRest = (status: AgentRunStatus) =>
@@ -206,7 +218,7 @@ function PlanRow({
   const isNew = item.isNewFile && !isDir;
   const stats = isDir
     ? null
-    : diffStats(item.originalContent, item.proposedContent);
+    : changedLines(item.originalContent, item.proposedContent);
   const Icon = isDir
     ? FolderAddIcon
     : isNew
@@ -252,9 +264,9 @@ function PlanRow({
           {stats ? (
             <div className="mt-0.5 flex items-center gap-2 text-[10px] tabular-nums">
               <span className="text-emerald-600 dark:text-emerald-400">
-                +{stats.added}
+                +{stats.added.length}
               </span>
-              <span className="text-destructive">−{stats.removed}</span>
+              <span className="text-destructive">−{stats.removed.length}</span>
               <span className="text-muted-foreground">
                 {item.kind === "multi_edit" ? "multi-edit" : item.kind}
               </span>
@@ -300,18 +312,11 @@ function UnifiedDiffPreview({
   original: string;
   proposed: string;
 }) {
-  // Coarse line-level diff (LCS-lite via set membership). For real diffs
-  // we'd reach for a library; this is good enough for at-a-glance review.
-  const a = original.split("\n");
-  const b = proposed.split("\n");
-  const setA = new Set(a);
-  const setB = new Set(b);
-
-  const lines: Array<{ kind: "add" | "del" | "ctx"; text: string }> = [];
-  // First pass: removed (in a, not in b).
-  for (const l of a) if (!setB.has(l)) lines.push({ kind: "del", text: l });
-  // Then: added (in b, not in a).
-  for (const l of b) if (!setA.has(l)) lines.push({ kind: "add", text: l });
+  const { removed, added } = changedLines(original, proposed);
+  const lines = [
+    ...removed.map((text) => ({ kind: "del" as const, text })),
+    ...added.map((text) => ({ kind: "add" as const, text })),
+  ];
 
   if (lines.length === 0) {
     return (

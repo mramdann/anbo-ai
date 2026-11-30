@@ -23,7 +23,11 @@ vi.mock("../store/chatStore", () => ({
   useChatStore: (selector: (s: typeof chat) => unknown) => selector(chat),
 }));
 
-import { PlanModeStrip, PlanReviewPanel } from "./PlanDiffReview";
+import {
+  changedLines,
+  PlanModeStrip,
+  PlanReviewPanel,
+} from "./PlanDiffReview";
 
 const change = (over: Partial<QueuedEdit> = {}): QueuedEdit => ({
   id: "q-1",
@@ -71,6 +75,50 @@ describe("the plan review", () => {
     );
     expect(markup).toContain("Not applied");
     expect(markup).toContain("file changed after it was read");
+  });
+});
+
+describe("what a queued change takes out and puts in", () => {
+  // A real model writes one-line files with no final line break. Such a new
+  // file read "+1 −1", with a blank line shown as removed.
+  it("takes nothing out of a new file, with or without a final line break", () => {
+    expect(changedLines("", "a")).toEqual({ removed: [], added: ["a"] });
+    expect(changedLines("", "a\n")).toEqual({ removed: [], added: ["a"] });
+    expect(changedLines("", "")).toEqual({ removed: [], added: [] });
+  });
+
+  it("names the lines an edit changes, and no line for a final line break alone", () => {
+    expect(changedLines("one\ntwo\nthree\n", "ONE\ntwo\nthree\n")).toEqual({
+      removed: ["one"],
+      added: ["ONE"],
+    });
+    expect(changedLines("one\n\ntwo\n", "one\ntwo\n")).toEqual({
+      removed: [""],
+      added: [],
+    });
+    expect(changedLines("one", "one\n")).toEqual({ removed: [], added: [] });
+  });
+
+  it("says so on the row of a new file", () => {
+    const markup = renderToStaticMarkup(
+      <PlanReviewPanel
+        queue={[
+          change({
+            kind: "write_file",
+            isNewFile: true,
+            originalContent: "",
+            proposedContent: "a",
+          }),
+        ]}
+        busy={false}
+        onBack={() => {}}
+        onDiscard={() => {}}
+        onApply={() => {}}
+        onReject={() => {}}
+      />,
+    );
+    expect(markup).toMatch(/\+(?:<!-- -->)?1</);
+    expect(markup).toMatch(/−(?:<!-- -->)?0</);
   });
 });
 
