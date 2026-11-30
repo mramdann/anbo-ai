@@ -2,7 +2,13 @@ import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { usePresence } from "@/lib/usePresence";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useWorkspaceFiles } from "../hooks/useWorkspaceFiles";
 import { useComposer } from "../lib/composer";
 import { SLASH_COMMANDS } from "../lib/slashCommands";
@@ -57,7 +63,11 @@ function detectFileTrigger(value: string, caret: number): FileTrigger | null {
   return null;
 }
 
-export function AiComposerInput() {
+/**
+ * The typing box: a field that shows at rest, with the row of controls
+ * (`children`) inside it. The pickers stand above the field, not its text.
+ */
+export function AiComposerInput({ children }: { children?: ReactNode }) {
   const c = useComposer();
   const snippets = useSnippetsStore((s) => s.snippets);
   const workspaceRoot = useChatStore((s) => s.live.getWorkspaceRoot());
@@ -212,9 +222,12 @@ export function AiComposerInput() {
   if (voiceLabel) lastVoiceLabel.current = voiceLabel;
 
   return (
-    <>
-      <Popover open={pickerOpen}>
-        <PopoverAnchor asChild>
+    <Popover open={pickerOpen}>
+      <PopoverAnchor asChild>
+        <div
+          data-ai-composer-field
+          className="flex flex-col gap-2 rounded-2xl border border-border bg-input/50 px-3 pt-2.5 pb-2 transition-[border-color,box-shadow] has-[textarea:focus]:border-ring has-[textarea:focus]:ring-3 has-[textarea:focus]:ring-ring/30"
+        >
           <div className="flex items-start gap-2">
             <textarea
               ref={c.textareaRef}
@@ -267,46 +280,46 @@ export function AiComposerInput() {
               rows={1}
               className={cn(
                 "max-h-40 flex-1 resize-none bg-transparent text-[13px] leading-relaxed outline-none",
-                "placeholder:text-muted-foreground/60",
+                "placeholder:text-muted-foreground",
               )}
             />
           </div>
-        </PopoverAnchor>
-        {fileTrigger ? (
-          <FilePickerContent
-            files={filteredFiles}
-            activeIndex={activeIndex}
-            indexing={workspaceFiles.indexing}
-            truncated={workspaceFiles.truncated}
-            hasWorkspace={workspaceRoot !== null}
-            onPick={(f) => void onPickFile(f)}
-            onHover={setActiveIndex}
-          />
-        ) : (
-          <SnippetPickerContent
-            items={filteredItems}
-            activeIndex={activeIndex}
-            onPick={onPickItem}
-            onHover={setActiveIndex}
-          />
-        )}
-      </Popover>
-
-      {voiceRow.mounted && (
-        <div data-state={voiceRow.state} className="anbo-reveal">
-          <div className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
-            {c.voice.recording ? (
-              <span className="size-1.5 animate-pulse rounded-full bg-destructive" />
-            ) : (
-              <Spinner className="size-3" />
-            )}
-            <span className="truncate">
-              {voiceLabel || lastVoiceLabel.current}
-            </span>
-          </div>
+          {voiceRow.mounted && (
+            <div data-state={voiceRow.state} className="anbo-reveal">
+              <div className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
+                {c.voice.recording ? (
+                  <span className="size-1.5 animate-pulse rounded-full bg-destructive" />
+                ) : (
+                  <Spinner className="size-3" />
+                )}
+                <span className="truncate">
+                  {voiceLabel || lastVoiceLabel.current}
+                </span>
+              </div>
+            </div>
+          )}
+          {children}
         </div>
+      </PopoverAnchor>
+      {fileTrigger ? (
+        <FilePickerContent
+          files={filteredFiles}
+          activeIndex={activeIndex}
+          indexing={workspaceFiles.indexing}
+          truncated={workspaceFiles.truncated}
+          hasWorkspace={workspaceRoot !== null}
+          onPick={(f) => void onPickFile(f)}
+          onHover={setActiveIndex}
+        />
+      ) : (
+        <SnippetPickerContent
+          items={filteredItems}
+          activeIndex={activeIndex}
+          onPick={onPickItem}
+          onHover={setActiveIndex}
+        />
       )}
-    </>
+    </Popover>
   );
 }
 

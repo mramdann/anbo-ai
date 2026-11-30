@@ -186,8 +186,9 @@ function Composer({ cwd, home }: { cwd: string | null; home: string | null }) {
         commands={c.pickedCommands}
         onRemoveCommand={(name) => c.removeCommand(name)}
       />
-      <AiComposerInput />
-      <AiComposerControls />
+      <AiComposerInput>
+        <AiComposerControls />
+      </AiComposerInput>
     </div>
   );
 }

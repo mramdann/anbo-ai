@@ -55,3 +55,36 @@ describe("where the built-in AI lives", () => {
     expect(bar).not.toContain("useComposer");
   });
 });
+
+describe("the panel's typing box", () => {
+  // Text on the panel's own background did not read as a place to type.
+  it("is a field that shows at rest, with its controls inside", () => {
+    const input = read("AiComposerInput.tsx");
+    const field = input.match(
+      /<div\s+data-ai-composer-field\s+className="([^"]+)"/,
+    );
+    expect(field).not.toBeNull();
+    const classes = field?.[1].split(" ") ?? [];
+    expect(classes).toEqual(
+      expect.arrayContaining(["border", "border-border", "bg-input/50"]),
+    );
+    expect(input).toContain('"placeholder:text-muted-foreground"');
+    expect(read("AiPanel.tsx")).toMatch(
+      /<AiComposerInput>\s*<AiComposerControls \/>\s*<\/AiComposerInput>/,
+    );
+  });
+
+  it("wears a ring while the typing lands in it, not while a button of its row is used", () => {
+    const input = read("AiComposerInput.tsx");
+    expect(input).toContain("has-[textarea:focus]:border-ring");
+    expect(input).toContain("has-[textarea:focus]:ring-3");
+    expect(input).not.toMatch(/data-ai-composer-field[^>]*focus-within/);
+  });
+
+  // Anchored to the text inside it, a picker's list lay over the field's edge.
+  it("anchors its pickers to the field", () => {
+    expect(read("AiComposerInput.tsx")).toMatch(
+      /<PopoverAnchor asChild>\s*<div\s+data-ai-composer-field/,
+    );
+  });
+});
