@@ -121,6 +121,12 @@ function makeChat(sessionId: string): Chat<UIMessage> {
   });
 }
 
+/**
+ * How often a streaming answer reaches the screen. A model sends a piece every
+ * few milliseconds, and each one re-parsed and repainted the whole answer.
+ */
+export const STREAM_RENDER_MS = 50;
+
 export function getOrCreateChat(sessionId: string): Chat<UIMessage> {
   const existing = chats.get(sessionId);
   if (existing) {

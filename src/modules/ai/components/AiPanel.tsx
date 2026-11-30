@@ -38,7 +38,7 @@ import { useGitBranch } from "../hooks/useGitBranch";
 import { useComposer } from "../lib/composer";
 import type { SessionMeta } from "../lib/sessions";
 import { useChatStore } from "../store/chatStore";
-import { getOrCreateChat } from "../store/chatRuntime";
+import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { usePlanStore } from "../store/planStore";
 import { AgentSwitcher } from "./AgentSwitcher";
@@ -115,7 +115,7 @@ function Body({
   const step = useChatStore((s) => s.agentMeta.step);
 
   const chat = useMemo(() => getOrCreateChat(sessionId), [sessionId]);
-  const helpers = useChat<UIMessage>({ chat });
+  const helpers = useChat<UIMessage>({ chat, throttle: STREAM_RENDER_MS });
   const isBusy =
     helpers.status === "submitted" || helpers.status === "streaming";
 

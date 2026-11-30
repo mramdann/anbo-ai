@@ -10,7 +10,7 @@ import {
   useChatStore,
   type AgentRunStatus,
 } from "../store/chatStore";
-import { getOrCreateChat } from "../store/chatRuntime";
+import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
 
 /**
  * Headless bridge that mirrors chat lifecycle into the store, so the status
@@ -63,6 +63,7 @@ function Bridge({
   const chat = useMemo(() => getOrCreateChat(sessionId), [sessionId]);
   const { status, messages, addToolApprovalResponse } = useChat<UIMessage>({
     chat,
+    throttle: STREAM_RENDER_MS,
   });
   const patch = useChatStore((s) => s.patchAgentMeta);
   const openPanel = useChatStore((s) => s.openPanel);
