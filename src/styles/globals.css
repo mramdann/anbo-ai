@@ -1188,6 +1188,34 @@ html *::-webkit-scrollbar {
   opacity: 0.5;
 }
 
+/* A spinner that turns in steps (`joinTurn`, src/lib/beat.ts): eight places,
+ * one for each of its spokes, so a step is the same picture with the bright
+ * spoke one place on. On a layer of its own, as the beat's mark. */
+.anbo-turn {
+  will-change: transform;
+}
+.anbo-turn[data-turn="1"] {
+  transform: rotate(45deg);
+}
+.anbo-turn[data-turn="2"] {
+  transform: rotate(90deg);
+}
+.anbo-turn[data-turn="3"] {
+  transform: rotate(135deg);
+}
+.anbo-turn[data-turn="4"] {
+  transform: rotate(180deg);
+}
+.anbo-turn[data-turn="5"] {
+  transform: rotate(225deg);
+}
+.anbo-turn[data-turn="6"] {
+  transform: rotate(270deg);
+}
+.anbo-turn[data-turn="7"] {
+  transform: rotate(315deg);
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-fast: 0.01ms;

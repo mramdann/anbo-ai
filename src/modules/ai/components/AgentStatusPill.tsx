@@ -1,8 +1,8 @@
-import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { AlertCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useChatStore, type AgentMeta } from "../store/chatStore";
+import { BusySpinner } from "./BusySpinner";
 
 type Props = {
   onClick: () => void;
@@ -54,7 +54,7 @@ function describe(meta: AgentMeta): {
   return {
     tone:
       "border-border/60 bg-card text-muted-foreground hover:text-foreground",
-    icon: <Spinner className="size-3" />,
+    icon: <BusySpinner className="size-3" />,
     label: meta.step ?? "Thinking…",
   };
 }

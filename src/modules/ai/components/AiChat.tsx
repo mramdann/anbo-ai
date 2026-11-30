@@ -30,7 +30,6 @@ import {
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import { SLASH_COMMANDS, ANBO_CMD_RE } from "../lib/slashCommands";
-import { Spinner } from "@/components/ui/spinner";
 import { lastPathPart } from "@/lib/path";
 import {
   DEFAULT_VISIBLE_MESSAGE_COUNT,
@@ -47,6 +46,7 @@ import type {
 } from "ai";
 import { memo, useCallback, useMemo, useState } from "react";
 import { AiToolApproval } from "./AiToolApproval";
+import { BusySpinner } from "./BusySpinner";
 
 function CommandSnippet({ name }: { name: string }) {
   const meta = SLASH_COMMANDS[name];
@@ -266,7 +266,7 @@ export function AiChatView({
         )}
         {showSpinner && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Spinner />
+            <BusySpinner />
             <span className="truncate">{step ?? "Thinking…"}</span>
           </div>
         )}

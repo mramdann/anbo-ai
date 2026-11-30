@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BEAT_ATTRIBUTE, PASS_ATTRIBUTE } from "./beat";
+import { BEAT_ATTRIBUTE, PASS_ATTRIBUTE, TURN_ATTRIBUTE } from "./beat";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const css = readFileSync(path.join(here, "../styles/globals.css"), "utf8");
@@ -19,6 +19,7 @@ function mark() {
     },
     beat: () => attributes.get(BEAT_ATTRIBUTE) ?? "full",
     pass: () => attributes.get(PASS_ATTRIBUTE),
+    turn: () => attributes.get(TURN_ATTRIBUTE),
     marks: () => [...attributes.keys()],
   };
 }
@@ -135,6 +136,76 @@ describe("joinBeat", () => {
   });
 });
 
+describe("joinTurn", () => {
+  it("runs a timer only while something turns", async () => {
+    const { joinTurn } = await fresh();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const leaveFirst = joinTurn(mark());
+    const leaveSecond = joinTurn(mark());
+    expect(vi.getTimerCount()).toBe(1);
+
+    leaveFirst?.();
+    expect(vi.getTimerCount()).toBe(1);
+    leaveSecond?.();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("goes round its eight places once a second, a step at a time", async () => {
+    const { joinTurn } = await fresh();
+    const spinner = mark();
+    joinTurn(spinner);
+
+    const seen = [spinner.turn()];
+    for (let step = 0; step < 8; step += 1) {
+      vi.advanceTimersByTime(124);
+      expect(spinner.turn()).toBe(seen[seen.length - 1]);
+      vi.advanceTimersByTime(1);
+      seen.push(spinner.turn());
+    }
+    expect(seen).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "0"]);
+  });
+
+  // Eight frames a second however many turn. Spinners that step in frames of
+  // their own were measured at 7 to 10% of a core, against 5% in one frame.
+  it("moves every spinner in the same tick, one that came later too", async () => {
+    const { joinTurn } = await fresh();
+    const early = mark();
+    const late = mark();
+    joinTurn(early);
+    vi.advanceTimersByTime(300);
+    joinTurn(late);
+
+    expect([early.turn(), late.turn()]).toEqual(["2", "2"]);
+    vi.advanceTimersByTime(75);
+    expect([early.turn(), late.turn()]).toEqual(["3", "3"]);
+  });
+
+  it("leaves one that stops without a mark, and starts over once all stopped", async () => {
+    const { joinTurn } = await fresh();
+    const stays = mark();
+    const goes = mark();
+    const leaveStays = joinTurn(stays);
+    const leaveGoes = joinTurn(goes);
+    vi.advanceTimersByTime(375);
+
+    leaveGoes?.();
+    expect(goes.marks()).toEqual([]);
+    expect(stays.turn()).toBe("3");
+    leaveStays?.();
+
+    const next = mark();
+    joinTurn(next);
+    expect(next.turn()).toBe("0");
+  });
+
+  it("is a ref: no element, nothing to do", async () => {
+    const { joinTurn } = await fresh();
+    expect(joinTurn(null)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("passesEvery", () => {
   it("starts a pass at once and the next ones on time, each under the other name", async () => {
     const { passesEvery } = await fresh();
@@ -192,6 +263,19 @@ describe("the stylesheet's side of a beat and a pass", () => {
         `\\.anbo-beat\\[${BEAT_ATTRIBUTE}="low"\\] \\{\\s*opacity:\\s*0\\.5;\\s*\\}`,
       ),
     );
+  });
+
+  it("turns a stepped spinner an eighth of a round a place, with no animation", () => {
+    expect(css).toMatch(/\.anbo-turn \{\s*will-change:\s*transform;\s*\}/);
+    for (let turn = 1; turn < 8; turn += 1) {
+      expect(css).toMatch(
+        new RegExp(
+          `\\.anbo-turn\\[${TURN_ATTRIBUTE}="${turn}"\\] \\{\\s*transform:\\s*rotate\\(${turn * 45}deg\\);\\s*\\}`,
+        ),
+      );
+    }
+    // The point of the steps: nothing about it may run at the display rate.
+    expect(css).not.toMatch(/\.anbo-turn[^{}]*\{[^}]*(animation|transition)/);
   });
 
   it("runs the sheen one crossing at a time", () => {

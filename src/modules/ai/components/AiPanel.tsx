@@ -14,7 +14,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Spinner } from "@/components/ui/spinner";
 import { homeRelative } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import { useShortcutLabel } from "@/modules/shortcuts";
@@ -45,6 +44,7 @@ import { AgentSwitcher } from "./AgentSwitcher";
 import { AiChatView } from "./AiChat";
 import { AiComposerControls } from "./AiComposerControls";
 import { AiComposerInput } from "./AiComposerInput";
+import { BusySpinner } from "./BusySpinner";
 import { Chip } from "./Chip";
 import { ChipsRow } from "./ChipsRow";
 import { PlanDiffReview } from "./PlanDiffReview";
@@ -276,7 +276,7 @@ function Header({
       <div className="flex min-w-0 shrink items-center gap-1">
         {isBusy ? (
           <span className="flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground">
-            <Spinner className="size-2.5" />
+            <BusySpinner className="size-2.5" />
             <span className="max-w-32 truncate">{step ?? "Thinking…"}</span>
           </span>
         ) : null}

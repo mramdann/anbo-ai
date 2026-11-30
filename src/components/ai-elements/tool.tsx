@@ -5,6 +5,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { joinBeat } from "@/lib/beat";
 import { cn } from "@/lib/utils";
 import {
   ArrowRight01Icon,
@@ -619,7 +620,10 @@ function renderToolOutput(toolName: string, output: unknown): ReactNode | null {
     return (
       <div className="space-y-0.5 font-mono text-[11px]">
         <div className="flex items-center gap-1.5">
-          <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
+          <span
+            ref={joinBeat}
+            className="anbo-beat size-1.5 rounded-full bg-emerald-500"
+          />
           {handle ? <span className="text-foreground">{handle}</span> : null}
           <span className="text-muted-foreground">running</span>
         </div>

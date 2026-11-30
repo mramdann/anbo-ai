@@ -42,6 +42,45 @@ export function joinBeat(element: Marked | null) {
   };
 }
 
+/** On a spinner that turns in steps: the place it stands at, 0 to 7. */
+export const TURN_ATTRIBUTE = "data-turn";
+const TURN_PLACES = 8;
+/** Eight places a second: one turn a second, as the rotation it replaces. */
+const TURN_MS = 125;
+
+const turning = new Set<Marked>();
+let place = 0;
+let turnTimer: ReturnType<typeof setInterval> | undefined;
+
+/**
+ * A ref for a spinner that turns in steps: eight places, moved on by one timer
+ * for all of them, so every spinner changes in the same frame and the window
+ * draws eight frames a second however many turn. A rotation by an animation
+ * that never ends drew it at the display rate: where the page is drawn in
+ * software, the working AI's three spinners of 10 to 16 px cost 32 to 41% of a
+ * core over all of the app's processes, and 8 to 9% in steps (round 141). The
+ * timer runs only while something turns.
+ */
+export function joinTurn(element: Marked | null) {
+  if (!element) return;
+  turning.add(element);
+  element.setAttribute(TURN_ATTRIBUTE, String(place));
+  turnTimer ??= setInterval(() => {
+    place = (place + 1) % TURN_PLACES;
+    for (const member of turning) {
+      member.setAttribute(TURN_ATTRIBUTE, String(place));
+    }
+  }, TURN_MS);
+  return () => {
+    turning.delete(element);
+    element.removeAttribute(TURN_ATTRIBUTE);
+    if (turning.size > 0) return;
+    clearInterval(turnTimer);
+    turnTimer = undefined;
+    place = 0;
+  };
+}
+
 /**
  * A ref for an element whose animation runs one pass now and one every
  * `everyMs` after. The mark flips between two values that name the same

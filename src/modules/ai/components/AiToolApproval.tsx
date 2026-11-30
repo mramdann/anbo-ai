@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { joinBeat } from "@/lib/beat";
 import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
@@ -50,7 +51,10 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
   return (
     <div className="rounded-lg border border-border bg-card shadow-sm">
       <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
-        <span className="size-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse" />
+        <span
+          ref={joinBeat}
+          className="anbo-beat size-1.5 shrink-0 rounded-full bg-amber-500"
+        />
         <HugeiconsIcon
           icon={Icon}
           size={13}

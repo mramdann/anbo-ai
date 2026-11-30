@@ -1,6 +1,5 @@
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
   TooltipContent,
@@ -13,6 +12,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect } from "react";
 import type { Todo } from "../lib/todos";
 import { useTodosStore } from "../store/todoStore";
+import { BusySpinner } from "./BusySpinner";
 
 type Props = { sessionId: string | null };
 
@@ -64,7 +64,7 @@ function TodoRow({ todo }: { todo: Todo }) {
     >
       <span className="mt-[2px] inline-flex size-3.5 shrink-0 items-center justify-center">
         {isInProgress ? (
-          <Spinner className="size-3" />
+          <BusySpinner className="size-3" />
         ) : (
           <HugeiconsIcon
             icon={
