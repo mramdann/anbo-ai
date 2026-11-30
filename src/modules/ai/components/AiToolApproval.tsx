@@ -15,6 +15,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type { ToolUIPart } from "ai";
 import { memo } from "react";
 import { runPath } from "../lib/runContext";
+import { runSnapshot, shellFolder } from "../lib/runs";
 import { useChatStore } from "../store/chatStore";
 
 type Props = {
@@ -118,6 +119,16 @@ function landed(path: unknown): string {
   return runPath(state.activeSessionId, String(path ?? ""), state.live.getCwd);
 }
 
+/** The folder a shell command of the conversation shown will run in. */
+function shellHome(toolName: string): string | null {
+  const state = useChatStore.getState();
+  const id = state.activeSessionId;
+  if (toolName === "bash_run") return shellFolder(id) ?? state.live.getCwd();
+  if (toolName !== "bash_background") return null;
+  const run = runSnapshot(id);
+  return run ? run.cwd : state.live.getCwd();
+}
+
 function PreviewBlock({
   toolName,
   input,
@@ -155,11 +166,14 @@ function PreviewBlock({
     toolName === "terminal_insert" ||
     toolName === "terminal_execute"
   ) {
-    const cwd = typeof input.cwd === "string" ? input.cwd : null;
+    const cwd =
+      typeof input.cwd === "string" && input.cwd
+        ? input.cwd
+        : shellHome(toolName);
     return (
       <div className="space-y-1.5">
         {cwd && (
-          <div className="font-mono text-[10.5px] text-muted-foreground">
+          <div className="break-all font-mono text-[10.5px] text-muted-foreground">
             {cwd}
           </div>
         )}

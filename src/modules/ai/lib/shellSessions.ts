@@ -1,5 +1,6 @@
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { native } from "./native";
+import { forgetShellFolders } from "./runs";
 
 const sessionShells = new Map<string, Promise<number>>();
 
@@ -22,6 +23,8 @@ export async function getPersistentShell(
 }
 
 export function releaseShellSessionsForChat(sessionId: string): void {
+  // Its next shell is a new one, back in the run's own folder.
+  forgetShellFolders(sessionId);
   const prefix = `${sessionId}:`;
   for (const [key, shell] of sessionShells) {
     if (!key.startsWith(prefix)) continue;

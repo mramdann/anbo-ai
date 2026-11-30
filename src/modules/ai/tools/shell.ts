@@ -1,26 +1,10 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { native } from "../lib/native";
+import { noteShellFolder, shellKey } from "../lib/runs";
 import { getPersistentShell } from "../lib/shellSessions";
 import { checkShellCommand } from "../lib/security";
 import type { ToolContext } from "./context";
-import { workspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
-
-async function getSessionShell(
-  sessionId: string,
-  cwd: string | null,
-  workspace: WorkspaceEnv,
-): Promise<number> {
-  return getPersistentShell(sessionId, cwd, workspace);
-}
-
-function workspaceSessionKey(
-  sessionId: string,
-  workspace: WorkspaceEnv,
-  root: string | null,
-): string {
-  return `${sessionId}:${workspaceScopeKey(workspace)}:${root ?? ""}`;
-}
 
 export function buildShellTools(ctx: ToolContext) {
   const tools = {
@@ -39,11 +23,12 @@ export function buildShellTools(ctx: ToolContext) {
         try {
           const cwd = ctx.getCwd();
           const workspace = ctx.getWorkspaceEnv();
-          const shellId = await getSessionShell(
-            workspaceSessionKey(sid, workspace, ctx.getWorkspaceRoot() ?? cwd),
+          const key = shellKey(sid, {
+            workspaceEnv: workspace,
+            workspaceRoot: ctx.getWorkspaceRoot(),
             cwd,
-            workspace,
-          );
+          });
+          const shellId = await getPersistentShell(key, cwd, workspace);
           const r = await native.shellSessionRun(
             shellId,
             command,
@@ -51,6 +36,7 @@ export function buildShellTools(ctx: ToolContext) {
             timeout_secs,
             workspace,
           );
+          noteShellFolder(key, r.cwd_after);
           return {
             command,
             stdout: r.stdout,
