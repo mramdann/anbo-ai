@@ -11,6 +11,7 @@ import { createContextAwareTransport } from "../lib/transport";
 import { createRunToolContext } from "../lib/runContext";
 import { noteRun } from "../lib/runs";
 import { currentWorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
+import { withAsksDenied } from "../lib/asks";
 import {
   chats,
   hasKeyForModel,
@@ -144,12 +145,24 @@ export function getOrCreateChat(sessionId: string): Chat<UIMessage> {
   return c;
 }
 
+type UserMessage = Parameters<Chat<UIMessage>["sendMessage"]>[0];
+
+/**
+ * Every user message goes out through here: asks still pending in the
+ * conversation are denied first, so that none is left behind in its history.
+ */
+export function sendUserMessage(sessionId: string, message: UserMessage) {
+  const c = getOrCreateChat(sessionId);
+  const kept = withAsksDenied(c.messages);
+  if (kept !== c.messages) c.messages = kept;
+  return c.sendMessage(message);
+}
+
 export async function sendMessage(text: string): Promise<boolean> {
   const state = useChatStore.getState();
   const sessionId = state.activeSessionId;
   if (!sessionId) return false;
   if (!hasKeyForModel(state.selectedModelId)) return false;
-  const c = getOrCreateChat(sessionId);
-  await c.sendMessage({ text });
+  await sendUserMessage(sessionId, { text });
   return true;
 }

@@ -29,3 +29,37 @@ export function holdsAsk(
   }
   return false;
 }
+
+const SUPERSEDED = "The user sent a new message instead of answering.";
+const CUT_SHORT = "Stopped before a result came back; it may not have run.";
+
+/** An ask with no result: still waiting, or answered and then cut short. */
+const open = (part: AskPart) =>
+  waits(part) || part.state === "approval-responded";
+
+/**
+ * The messages with every ask that has no result closed as denied, the same
+ * array when there is none. The SDK runs an approved call only while its
+ * answer is the last message, so a user message behind an open ask left a
+ * tool call with no result in every following request ("Tool result is
+ * missing"): the conversation could not be used again (round 144).
+ */
+export function withAsksDenied(messages: UIMessage[]): UIMessage[] {
+  const closes = (m: UIMessage) =>
+    m.role === "assistant" && partsOf(m).some(open);
+  if (!messages.some(closes)) return messages;
+  return messages.map((message) => {
+    if (!closes(message)) return message;
+    const parts = message.parts.map((part) => {
+      const ask = part as AskPart;
+      if (!open(ask)) return part;
+      const reason = waits(ask) ? SUPERSEDED : CUT_SHORT;
+      return {
+        ...part,
+        state: "output-denied",
+        approval: { ...ask.approval, approved: false, reason },
+      };
+    });
+    return { ...message, parts } as UIMessage;
+  });
+}

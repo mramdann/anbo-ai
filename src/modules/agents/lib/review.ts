@@ -29,12 +29,11 @@ function fireReview(m: ManagedAgent): void {
   store.markReviewed(m.leafId);
   store.setPhase(m.leafId, "reviewing");
   void (async () => {
-    const { getOrCreateChat } = await import("@/modules/ai/store/chatRuntime");
-    const chat = getOrCreateChat(m.sessionId);
-    void chat.sendMessage({
+    const { sendUserMessage } = await import("@/modules/ai/store/chatRuntime");
+    void sendUserMessage(m.sessionId, {
       role: "user",
       parts: [{ type: "text", text: buildReviewDirective(m) }],
-    } as Parameters<typeof chat.sendMessage>[0]);
+    } as Parameters<typeof sendUserMessage>[1]);
   })();
 }
 

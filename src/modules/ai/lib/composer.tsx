@@ -329,11 +329,10 @@ export function AiComposerProvider({ children }: ProviderProps) {
     store.patchAgentMeta({ hitStepCap: false, compactionNotice: null });
     if (!store.panelOpen) store.openPanel();
     void (async () => {
-      const { getOrCreateChat } = await import("../store/chatRuntime");
-      const chat = getOrCreateChat(sessionId);
-      void chat.sendMessage({ role: "user", parts } as Parameters<
-        typeof chat.sendMessage
-      >[0]);
+      const { sendUserMessage } = await import("../store/chatRuntime");
+      void sendUserMessage(sessionId, { role: "user", parts } as Parameters<
+        typeof sendUserMessage
+      >[1]);
     })();
     setValue("");
     setFiles([]);

@@ -50,13 +50,12 @@ async function sendToPanel(
   capture: BrowserDesignCapture,
   message: string,
 ): Promise<void> {
-  const [{ useChatStore }, { getOrCreateChat }] = await Promise.all([
+  const [{ useChatStore }, { sendUserMessage }] = await Promise.all([
     import("@/modules/ai/store/chatStore"),
     import("@/modules/ai/store/chatRuntime"),
   ]);
   const store = useChatStore.getState();
   const sessionId = store.activeSessionId ?? store.newSession();
-  const chat = getOrCreateChat(sessionId);
   const parts: (
     | { type: "text"; text: string }
     | { type: "file"; mediaType: string; url: string; filename?: string }
@@ -73,9 +72,9 @@ async function sendToPanel(
     });
   }
   useChatStore.getState().focusInput();
-  await chat.sendMessage({ role: "user", parts } as Parameters<
-    typeof chat.sendMessage
-  >[0]);
+  await sendUserMessage(sessionId, { role: "user", parts } as Parameters<
+    typeof sendUserMessage
+  >[1]);
 }
 
 export default function DesignSendDialog({

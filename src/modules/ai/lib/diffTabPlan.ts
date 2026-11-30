@@ -2,23 +2,20 @@ type Ask = { approvalId: string; state: string };
 
 /**
  * Which diff tabs a run's file asks need: one for each ask still waiting, none
- * for an ask in any other state. A denial ends in `output-denied`, and the
- * short `approval-responded` before it is not always rendered since the chat's
- * renders are throttled: listing the answered states left a denied ask's tab
- * open (round 143).
+ * for any other. An opened tab goes when its ask is in another state (a denial
+ * ends in `output-denied`, round 143) and when its ask is no longer among the
+ * run's at all: a new user message leaves it behind (round 144).
  */
 export function planDiffTabs<T extends Ask>(
   asks: readonly T[],
   opened: ReadonlySet<string>,
 ): { open: T[]; close: string[] } {
+  const waiting = new Set<string>();
   const open: T[] = [];
-  const close = new Set<string>();
   for (const ask of asks) {
-    if (ask.state === "approval-requested") {
-      if (!opened.has(ask.approvalId)) open.push(ask);
-    } else if (opened.has(ask.approvalId)) {
-      close.add(ask.approvalId);
-    }
+    if (ask.state !== "approval-requested") continue;
+    waiting.add(ask.approvalId);
+    if (!opened.has(ask.approvalId)) open.push(ask);
   }
-  return { open, close: [...close] };
+  return { open, close: [...opened].filter((id) => !waiting.has(id)) };
 }

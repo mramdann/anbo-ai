@@ -45,4 +45,15 @@ describe("planDiffTabs", () => {
       planDiffTabs([ask("a", "output-denied"), next], new Set(["a"])),
     ).toEqual({ open: [next], close: ["a"] });
   });
+
+  // A user message sent while an ask waited starts a new run: the ask is no
+  // longer among the run's parts, and its tab stood there for good.
+  it("closes the tab of an ask that is no longer among the run's", () => {
+    const next = ask("b", "approval-requested");
+    expect(planDiffTabs([], new Set(["a"]))).toEqual({ open: [], close: ["a"] });
+    expect(planDiffTabs([next], new Set(["a", "b"]))).toEqual({
+      open: [],
+      close: ["a"],
+    });
+  });
 });
