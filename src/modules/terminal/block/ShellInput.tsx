@@ -19,6 +19,7 @@ import {
   historyRecord,
   historySuggest,
 } from "./lib/history";
+import { draftOnLeave } from "./lib/leafDraft";
 import type { BlockMode } from "./lib/modeMachine";
 import { createShellEditor, type ShellEditorHandle } from "./lib/shellEditor";
 
@@ -45,6 +46,8 @@ export default function ShellInput({
   cbRef.current = { onSubmit, onInterrupt, getCwd };
   const leafIdRef = useRef(leafId);
   leafIdRef.current = leafId;
+  // The editor's text as of its last change: known after the editor is gone.
+  const typedRef = useRef("");
   const atPrompt = mode === "prompt";
   const focusableRef = useRef(false);
   focusableRef.current = atPrompt;
@@ -80,8 +83,10 @@ export default function ShellInput({
       placeholderText: `Run a command  -  ↑ history  ${fmtShortcut(MOD_KEY, "U")} switch to AI`,
       commandNames: () => commandsRef.current,
       getCwd: () => cbRef.current.getCwd(),
-      onChange: (text) =>
-        setLeafInputActivity(leafIdRef.current, text.length > 0),
+      onChange: (text) => {
+        typedRef.current = text;
+        setLeafInputActivity(leafIdRef.current, text.length > 0);
+      },
       suggest: historySuggest,
       historyList,
       onSubmit: (text) => {
@@ -108,14 +113,19 @@ export default function ShellInput({
   // tabs land with the cursor already in the input.
   useEffect(() => {
     setLeafInputFocus(leafId, () => handleRef.current?.focus());
-    handleRef.current?.setValue(getLeafDraft(leafId));
+    const draft = getLeafDraft(leafId);
+    typedRef.current = draft;
+    handleRef.current?.setValue(draft);
     requestAnimationFrame(() => {
       if (focusableRef.current && leafIdRef.current === leafId) {
         handleRef.current?.focus();
       }
     });
     return () => {
-      const value = handleRef.current?.getValue() ?? "";
+      const value = draftOnLeave(
+        handleRef.current?.getValue(),
+        typedRef.current,
+      );
       setLeafDraft(leafId, value);
       setLeafInputActivity(leafId, value.length > 0);
       setLeafInputFocus(leafId, null);
