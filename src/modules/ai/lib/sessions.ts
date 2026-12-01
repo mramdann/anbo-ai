@@ -34,27 +34,49 @@ export async function loadAll(): Promise<LoadedSessions> {
   return { sessions: sessions ?? [], activeId: activeId ?? null };
 }
 
+// Writes to one key go one at a time, in the order they were asked for. Each
+// is an IPC of its own and nobody waits for the one before: of seven saves of
+// the list made in one tick an older one landed last in a third of the tries,
+// and a conversation deleted then was back after a restart.
+const tails = new Map<string, Promise<unknown>>();
+
+function inOrder<T>(key: string, write: () => Promise<T>): Promise<T> {
+  const next = (tails.get(key) ?? Promise.resolve()).then(write);
+  // A write that fails must not hold up the ones after it.
+  const tail: Promise<unknown> = next
+    .catch(() => undefined)
+    .finally(() => {
+      if (tails.get(key) === tail) tails.delete(key);
+    });
+  tails.set(key, tail);
+  return next;
+}
+
 export async function loadMessages(id: string): Promise<UIMessage[] | null> {
-  return (await store.get<UIMessage[]>(messagesKey(id))) ?? null;
+  const key = messagesKey(id);
+  // What is on its way to the store is what a read has to see.
+  await tails.get(key);
+  return (await store.get<UIMessage[]>(key)) ?? null;
 }
 
-export async function saveSessionsList(sessions: SessionMeta[]): Promise<void> {
-  await store.set(KEY_SESSIONS, sessions);
+export function saveSessionsList(sessions: SessionMeta[]): Promise<void> {
+  return inOrder(KEY_SESSIONS, () => store.set(KEY_SESSIONS, sessions));
 }
 
-export async function saveActiveId(id: string | null): Promise<void> {
-  await store.set(KEY_ACTIVE, id);
+export function saveActiveId(id: string | null): Promise<void> {
+  return inOrder(KEY_ACTIVE, () => store.set(KEY_ACTIVE, id));
 }
 
-export async function saveMessages(
-  id: string,
-  messages: UIMessage[],
-): Promise<void> {
-  await store.set(messagesKey(id), messages);
+export function saveMessages(id: string, messages: UIMessage[]): Promise<void> {
+  const key = messagesKey(id);
+  return inOrder(key, () => store.set(key, messages));
 }
 
-export async function deleteSessionData(id: string): Promise<void> {
-  await store.delete(messagesKey(id));
+export function deleteSessionData(id: string): Promise<void> {
+  const key = messagesKey(id);
+  return inOrder(key, async () => {
+    await store.delete(key);
+  });
 }
 
 export function newSessionId(): string {
