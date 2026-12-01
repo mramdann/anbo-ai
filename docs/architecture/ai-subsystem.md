@@ -84,6 +84,8 @@ A diff tab comes in front of the tab in view only while the user is with the age
 
 An answer leaves the keyboard where the user types. The card's two answers, its link and the diff tab's own Accept and Reject do not take the focus on a press, and the watch leaves a press in the card's row of answers (`data-ai-answer`) out: an Approve in passing from a terminal is not the user going over to the agent. When a diff tab closes while in view, the tab under it comes into view unasked (`tabShownUnasked` in `terminal/lib/focusGuard.ts`, called by the tabs hook). Until the user's next shortcut, or key or press outside the agent's places, a terminal shown does not take the focus out of a field the user types in (`shownTerminalMayTakeFocus`): what they went on writing to the agent landed in the shell. A tab the user asks for takes the focus as ever, since a press on a tab's head leaves the focus where it was.
 
+The tab that comes back is the one the diff tab took the view from (`noteCameOver` and `takeReturnTab` in the tabs hook), not the diff tab's neighbour in the strip.
+
 ## Live context bridge
 
 `App.tsx` calls `setLive({ getCwd, getTerminalContext, … })` so tools can read the currently active terminal's cwd and the last 300 lines of buffer. It is lazy by design - tools call for it only when needed rather than pre-snapshotting every turn.

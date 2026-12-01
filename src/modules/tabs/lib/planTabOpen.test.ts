@@ -4,12 +4,14 @@ import {
   aiDiffTabOf,
   applyTabOpen,
   type EditorTab,
+  noteCameOver,
   onceId,
   planAiDiffClose,
   planAiDiffOpen,
   planFileOpen,
   planMarkdownOpen,
   type Tab,
+  takeReturnTab,
 } from "./useTabs";
 
 function terminal(id: number, spaceId = "default"): Tab {
@@ -300,6 +302,93 @@ describe("planAiDiffClose", () => {
 
   it("does nothing for an approval that has no tab", () => {
     expect(planAiDiffClose([terminal(1), diff(2, "ap-1")], "ap-9")).toBeNull();
+  });
+
+  // With two tabs in a workspace and the user on the first, an answered ask
+  // showed the second: the diff tab's neighbour, not the tab it came over.
+  it("gives the view back to the tab the diff tab took it from", () => {
+    const tabs = [terminal(1), terminal(2), diff(3, "ap-1")];
+    expect(planAiDiffClose(tabs, "ap-1")?.fallback).toBe(2);
+    expect(planAiDiffClose(tabs, "ap-1", 1)?.fallback).toBe(1);
+  });
+
+  it("shows the neighbour when that tab is gone, another workspace's, or none", () => {
+    const tabs = [terminal(1), terminal(2), diff(3, "ap-1"), terminal(4, "other")];
+    for (const back of [9, 4, 3, -1, null]) {
+      expect(planAiDiffClose(tabs, "ap-1", back)?.fallback, `${back}`).toBe(2);
+    }
+  });
+});
+
+describe("the tab a diff tab took the view from", () => {
+  const diff = (id: number, approvalId: string) =>
+    planAiDiffOpen(
+      [],
+      {
+        path: `D:/p/${approvalId}.ts`,
+        originalContent: "",
+        proposedContent: "x",
+        approvalId,
+        isNewFile: true,
+      },
+      "default",
+      () => id,
+    ).tabs[0];
+  const tabs = [terminal(1), terminal(2), diff(3, "ap-1"), diff(4, "ap-2")];
+
+  it("is noted as a diff tab comes into view, by any way", () => {
+    const over = new Map<number, number>();
+    noteCameOver(over, tabs, 3, 1);
+    expect([...over]).toEqual([[3, 1]]);
+    // The user looks at another tab and comes back by the diff tab's head.
+    noteCameOver(over, tabs, 2, 3);
+    noteCameOver(over, tabs, 3, 2);
+    expect([...over]).toEqual([[3, 2]]);
+  });
+
+  it("is not noted for another kind of tab, nor from a tab that is gone", () => {
+    const over = new Map<number, number>([[3, 1]]);
+    noteCameOver(over, tabs, 2, 1);
+    noteCameOver(over, tabs, 3, 3);
+    // Shown again because the diff tab over it closed: it keeps its own.
+    noteCameOver(over, tabs, 3, 9);
+    noteCameOver(over, tabs, 3, -1);
+    expect([...over]).toEqual([[3, 1]]);
+  });
+
+  it("is taken as the diff tab closes", () => {
+    const over = new Map<number, number>([[3, 1]]);
+    expect(takeReturnTab(over, tabs, "ap-1")).toBe(1);
+    expect(over.size).toBe(0);
+    expect(takeReturnTab(over, tabs, "ap-1")).toBeNull();
+    expect(takeReturnTab(over, tabs, "ap-9")).toBeNull();
+  });
+
+  // Asks that come together open their diff tabs one over the other. Answered
+  // from the first on, the last one still leads back to the user's own tab.
+  it("is handed on to a diff tab that came over the one that closes", () => {
+    const over = new Map<number, number>([
+      [3, 1],
+      [4, 3],
+    ]);
+    expect(takeReturnTab(over, tabs, "ap-1")).toBe(1);
+    expect([...over]).toEqual([[4, 1]]);
+    expect(takeReturnTab(over, tabs, "ap-2")).toBe(1);
+    expect(over.size).toBe(0);
+  });
+
+  it("leaves no tab pointing at itself or at nothing", () => {
+    // Two diff tabs the user went between: each came over the other.
+    const each = new Map<number, number>([
+      [3, 4],
+      [4, 3],
+    ]);
+    expect(takeReturnTab(each, tabs, "ap-2")).toBe(3);
+    expect(each.size).toBe(0);
+    // The one that closes had none of its own to hand on.
+    const none = new Map<number, number>([[4, 3]]);
+    expect(takeReturnTab(none, tabs, "ap-1")).toBeNull();
+    expect(none.size).toBe(0);
   });
 });
 

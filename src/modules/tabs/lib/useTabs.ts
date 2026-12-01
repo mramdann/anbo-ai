@@ -551,21 +551,71 @@ export function planAiDiffOpen(
 /**
  * A diff tab goes once its ask is answered, the last tab of its workspace
  * too: kept there it read "Applied", after a denial as well (round 143).
- * `fallback` is the tab to show when the closed one was in view, -1 for none.
+ * `fallback` is the tab to show when the closed one was in view, -1 for none:
+ * `back`, the tab it took the view from, while that still stands in its
+ * workspace. Its neighbour took the user to the end of the strip after every
+ * answer, away from the tab they were on.
  */
 export function planAiDiffClose(
   tabs: Tab[],
   approvalId: string,
+  back: number | null = null,
 ): { tabs: Tab[]; closedId: number; fallback: number } | null {
   const target = tabs.find(
     (t) => t.kind === "ai-diff" && t.approvalId === approvalId,
   );
   if (!target) return null;
+  const stands = tabs.some(
+    (t) => t.id === back && t.id !== target.id && t.spaceId === target.spaceId,
+  );
   return {
     tabs: tabs.filter((t) => t.id !== target.id),
     closedId: target.id,
-    fallback: nextActiveInSpace(tabs, target.id) ?? -1,
+    fallback:
+      stands && back !== null
+        ? back
+        : (nextActiveInSpace(tabs, target.id) ?? -1),
   };
+}
+
+/**
+ * A diff tab that comes into view remembers the tab it took the view from,
+ * while that one still stands: shown again because the diff tab over it
+ * closed, it keeps the tab it had.
+ */
+export function noteCameOver(
+  cameOver: Map<number, number>,
+  tabs: Tab[],
+  shown: number,
+  before: number,
+): void {
+  if (shown === before) return;
+  const diff = tabs.some((t) => t.id === shown && t.kind === "ai-diff");
+  if (diff && tabs.some((t) => t.id === before)) cameOver.set(shown, before);
+}
+
+/**
+ * The tab an ask's diff tab took the view from, taken out of `cameOver` as
+ * the diff tab closes. A diff tab that came over this one goes back to this
+ * one's tab instead.
+ */
+export function takeReturnTab(
+  cameOver: Map<number, number>,
+  tabs: Tab[],
+  approvalId: string,
+): number | null {
+  const closing = tabs.find(
+    (t) => t.kind === "ai-diff" && t.approvalId === approvalId,
+  );
+  if (!closing) return null;
+  const back = cameOver.get(closing.id);
+  cameOver.delete(closing.id);
+  for (const [tab, over] of cameOver) {
+    if (over !== closing.id) continue;
+    if (back === undefined || back === tab) cameOver.delete(tab);
+    else cameOver.set(tab, back);
+  }
+  return back ?? null;
 }
 
 /**
@@ -845,8 +895,12 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     tabsRef.current = tabs;
   }, [tabs]);
 
+  // The tab each diff tab took the view from, by the diff tab's id.
+  const cameOverRef = useRef(new Map<number, number>());
   useEffect(() => {
+    const before = activeIdRef.current;
     activeIdRef.current = activeId;
+    noteCameOver(cameOverRef.current, tabsRef.current, activeId, before);
   }, [activeId]);
 
   // Activating a cold tab warms it: one choke point for every activation path.
@@ -1309,8 +1363,9 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     if (aiDiffTabInView(tabsRef.current, approvalId, activeIdRef.current)) {
       tabShownUnasked();
     }
+    const back = takeReturnTab(cameOverRef.current, tabsRef.current, approvalId);
     setTabs((curr) => {
-      const plan = planAiDiffClose(curr, approvalId);
+      const plan = planAiDiffClose(curr, approvalId, back);
       if (!plan) return curr;
       setActiveId((active) =>
         plan.closedId === active ? plan.fallback : active,
