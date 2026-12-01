@@ -47,6 +47,25 @@ describe("where the built-in AI lives", () => {
     expect(read("AiPanel.tsx")).not.toMatch(/className="[^"]*\bfixed\b/);
   });
 
+  // The grip reaches a little into the panel. The plan review lay over that
+  // half, the middle of the handle included: a drag from there did nothing.
+  it("keeps its resize handle above whatever lies over the panel", () => {
+    const level = (source: string, mark: RegExp) => {
+      const classes = mark.exec(source)?.[1] ?? "";
+      return Number(/\bz-(\d+)\b/.exec(classes)?.[1] ?? "0");
+    };
+    const handle = level(
+      read("AiPanelDock.tsx"),
+      /role="separator"[\s\S]*?className="([^"]*)"/,
+    );
+    const review = level(
+      read("PlanDiffReview.tsx"),
+      /className="(absolute inset-0[^"]*)"/,
+    );
+    expect(review).toBeGreaterThan(0);
+    expect(handle).toBeGreaterThan(review);
+  });
+
   it("leaves the bar under the workspace to the Blocks terminal's command input", () => {
     const bar = read("../../../app/components/WorkspaceInputBar.tsx");
     expect(bar).toContain("data-block-input-bar");
