@@ -567,6 +567,25 @@ export function planAiDiffClose(
   };
 }
 
+/**
+ * The diff tab of an ask in the workspace in view. A tab of another
+ * workspace is on its way out (the tabs follow the workspace in view), and
+ * showing it would put a tab in view that this workspace does not have.
+ */
+export function aiDiffTabOf(
+  tabs: Tab[],
+  approvalId: string,
+  spaceId: string,
+): number | null {
+  const tab = tabs.find(
+    (t) =>
+      t.kind === "ai-diff" &&
+      t.approvalId === approvalId &&
+      t.spaceId === spaceId,
+  );
+  return tab ? tab.id : null;
+}
+
 /** One new tab id per open, however often React runs its plan. */
 export function onceId(allocator: RuntimeIdAllocator): () => number {
   let id: number | null = null;
@@ -586,22 +605,38 @@ export function onceId(allocator: RuntimeIdAllocator): () => number {
  * the updater on whatever is current then. The activation reads the updater's
  * choice: React runs it after the tabs updater, as the tabs state is declared
  * before `activeId`.
+ *
+ * `behind` adds the tab without showing it: the tab in view stays in view.
+ * With no tab in view there is nothing to stay behind, and it is shown.
  */
 export function applyTabOpen(
   plan: (tabs: Tab[]) => TabOpenPlan,
   tabsRef: { current: Tab[] },
   setTabs: (update: (tabs: Tab[]) => Tab[]) => void,
   setActiveId: (update: (id: number) => number) => void,
+  behind = false,
 ): number {
   const now = plan(tabsRef.current);
   tabsRef.current = now.tabs;
   let targetId = now.targetId;
+  let known: Tab[] = now.tabs;
   setTabs((tabs) => {
     const next = plan(tabs);
     targetId = next.targetId;
+    known = next.tabs;
     return next.tabs;
   });
-  setActiveId(() => targetId);
+  setActiveId((active) => {
+    if (!behind) return targetId;
+    const target = known.find((tab) => tab.id === targetId);
+    const inView = known.some(
+      (tab) =>
+        tab.id === active &&
+        tab.id !== targetId &&
+        tab.spaceId === target?.spaceId,
+    );
+    return inView ? active : targetId;
+  });
   return now.targetId;
 }
 
@@ -1213,15 +1248,33 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     );
   }, []);
 
-  const openAiDiffTab = useCallback((input: AiDiffOpenInput) => {
-    const spaceId = activeSpaceIdRef.current;
-    const allocId = onceId(nextIdRef);
-    return applyTabOpen(
-      (tabs) => planAiDiffOpen(tabs, input, spaceId, allocId),
-      tabsRef,
-      setTabs,
-      setActiveId,
+  // `behind`: the ask came while the user types in a terminal or an editor.
+  // The tab that took their place took their keys too, so it waits behind.
+  const openAiDiffTab = useCallback(
+    (input: AiDiffOpenInput, behind = false) => {
+      const spaceId = activeSpaceIdRef.current;
+      const allocId = onceId(nextIdRef);
+      return applyTabOpen(
+        (tabs) => planAiDiffOpen(tabs, input, spaceId, allocId),
+        tabsRef,
+        setTabs,
+        setActiveId,
+        behind,
+      );
+    },
+    [],
+  );
+
+  /** Brings an ask's diff tab in front, as its card's own link asks for. */
+  const showAiDiffTab = useCallback((approvalId: string) => {
+    const id = aiDiffTabOf(
+      tabsRef.current,
+      approvalId,
+      activeSpaceIdRef.current,
     );
+    if (id === null) return false;
+    setActiveId(id);
+    return true;
   }, []);
 
   const setAiDiffStatus = useCallback(
@@ -1648,6 +1701,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     newMarkdownTab,
     setMarkdownView,
     openAiDiffTab,
+    showAiDiffTab,
     openGitDiffTab,
     openCommitHistoryTab,
     openCommitFileDiffTab,

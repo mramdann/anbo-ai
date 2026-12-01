@@ -71,7 +71,11 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
       </div>
 
       <div className="px-3 py-2.5">
-        <PreviewBlock toolName={toolName} input={input} />
+        <PreviewBlock
+          toolName={toolName}
+          input={input}
+          approvalId={part.approval.id}
+        />
         {part.approval.requestReason ? (
           <div className="mt-1.5 text-[10.5px] text-muted-foreground">
             Asks: {part.approval.requestReason}
@@ -134,12 +138,31 @@ function shellHome(toolName: string): string | null {
   return run ? run.cwd : state.live.getCwd();
 }
 
+/**
+ * The way from a file change's card to its diff tab. The tab comes in front
+ * by itself only while the user is in the AI panel or nowhere (see
+ * `diffTabMayComeForward`): from a terminal or an editor this brings it.
+ */
+function DiffTabLink({ approvalId }: { approvalId: string }) {
+  return (
+    <button
+      type="button"
+      onClick={() => useChatStore.getState().live.showAiDiffTab(approvalId)}
+      className="rounded-sm underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      review in the diff tab
+    </button>
+  );
+}
+
 function PreviewBlock({
   toolName,
   input,
+  approvalId,
 }: {
   toolName: string;
   input: Record<string, unknown>;
+  approvalId: string;
 }) {
   if (toolName === "terminal_open") {
     return (
@@ -205,7 +228,8 @@ function PreviewBlock({
           {landed(input.path)}
         </div>
         <div className="text-[10.5px] text-muted-foreground/80">
-          {lines} line{lines === 1 ? "" : "s"} · review in the diff tab
+          {lines} line{lines === 1 ? "" : "s"} ·{" "}
+          <DiffTabLink approvalId={approvalId} />
         </div>
       </div>
     );
@@ -222,8 +246,8 @@ function PreviewBlock({
           {input.replace_all ? " · replace all" : ""}
         </div>
         <div className="text-[10.5px] text-muted-foreground/80">
-          −{removed} / +{added} line{added === 1 && removed === 1 ? "" : "s"} ·
-          review in the diff tab
+          −{removed} / +{added} line{added === 1 && removed === 1 ? "" : "s"} ·{" "}
+          <DiffTabLink approvalId={approvalId} />
         </div>
       </div>
     );
@@ -238,8 +262,8 @@ function PreviewBlock({
           {landed(input.path)}
         </div>
         <div className="text-[10.5px] text-muted-foreground/80">
-          {edits.length} edit{edits.length === 1 ? "" : "s"} · review in the
-          diff tab
+          {edits.length} edit{edits.length === 1 ? "" : "s"} ·{" "}
+          <DiffTabLink approvalId={approvalId} />
         </div>
       </div>
     );

@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { planDiffTabs } from "./diffTabPlan";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  diffTabMayComeForward,
+  noteOwnInput,
+  planDiffTabs,
+  watchOwnInput,
+} from "./diffTabPlan";
 
 const ask = (approvalId: string, state: string) => ({ approvalId, state });
 
@@ -55,5 +60,143 @@ describe("planDiffTabs", () => {
       open: [],
       close: ["a"],
     });
+  });
+});
+
+const body = { closest: () => null };
+
+function focusOn(active: unknown) {
+  vi.stubGlobal("document", { activeElement: active, body });
+}
+
+// An element inside the places named: `closest` finds any of them.
+function inside(...places: string[]) {
+  return {
+    closest: (asked: string) =>
+      asked.split(",").some((one) => places.includes(one.trim())) ? {} : null,
+  } as unknown as EventTarget;
+}
+
+const EDITABLE = "[contenteditable]:not([contenteditable='false'])";
+const TYPING_PLACES = [
+  ".xterm",
+  "[data-block-input-bar]",
+  ".cm-editor",
+  "input",
+  "textarea",
+  EDITABLE,
+];
+// The AI panel's own box is a textarea, and it is the panel's.
+const COMPOSER = inside("[data-ai-panel]", "textarea");
+
+describe("an ask's diff tab coming in front", () => {
+  // The module remembers the last key or press: each test starts with the
+  // user in the AI panel.
+  beforeEach(() => noteOwnInput(COMPOSER));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("may while the focus is nowhere, in the AI panel or in a diff tab", () => {
+    noteOwnInput(inside(".xterm"));
+    focusOn(null);
+    expect(diffTabMayComeForward()).toBe(true);
+    focusOn(body);
+    expect(diffTabMayComeForward()).toBe(true);
+    focusOn(COMPOSER);
+    expect(diffTabMayComeForward()).toBe(true);
+    // The diff of an earlier ask is an editor too, and it is the agent's.
+    focusOn(inside("[data-ai-diff]", ".cm-editor"));
+    expect(diffTabMayComeForward()).toBe(true);
+  });
+
+  // The tab that took the terminal's place took the keys too, and the Blocks
+  // command line went out of view with its tab.
+  it("may not while the user types in a terminal, an editor or a field", () => {
+    for (const place of TYPING_PLACES) {
+      noteOwnInput(COMPOSER);
+      noteOwnInput(inside(place));
+      focusOn(inside(place));
+      expect(diffTabMayComeForward(), place).toBe(false);
+    }
+  });
+
+  it("may from a place that takes no typing", () => {
+    noteOwnInput(inside(".xterm"));
+    focusOn(inside("button", ".dv-tab"));
+    expect(diffTabMayComeForward()).toBe(true);
+  });
+
+  // A terminal takes the focus by itself as its tab comes back into view, so
+  // after the first answer the next ask of a run opened behind for a user who
+  // had only pressed the cards.
+  it("may when the focus is in a terminal the user did not go to", () => {
+    for (const place of TYPING_PLACES) {
+      focusOn(inside(place));
+      expect(diffTabMayComeForward(), place).toBe(true);
+    }
+  });
+
+  it("follows the last key or press of the user's own", () => {
+    focusOn(inside(".xterm"));
+    noteOwnInput(inside(".xterm"));
+    expect(diffTabMayComeForward()).toBe(false);
+    // A press on a card or its link: with the agent again.
+    noteOwnInput(inside("[data-ai-panel]", "button"));
+    expect(diffTabMayComeForward()).toBe(true);
+    noteOwnInput(inside("[data-block-input-bar]"));
+    expect(diffTabMayComeForward()).toBe(false);
+    // Accept in the diff tab, or a press into its text.
+    noteOwnInput(inside("[data-ai-diff]", ".cm-editor"));
+    expect(diffTabMayComeForward()).toBe(true);
+  });
+
+  it("is not moved by a press that says nothing", () => {
+    focusOn(inside(".xterm"));
+    noteOwnInput(inside(".xterm"));
+    // A tab's head, the sidebar, the window itself.
+    noteOwnInput(inside(".dv-tab", "button"));
+    noteOwnInput(null);
+    noteOwnInput({} as EventTarget);
+    expect(diffTabMayComeForward()).toBe(false);
+
+    noteOwnInput(COMPOSER);
+    noteOwnInput(inside(".dv-tab", "button"));
+    expect(diffTabMayComeForward()).toBe(true);
+  });
+});
+
+describe("the watch on the user's keys and presses", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("hears both in the capture phase and stops when asked", () => {
+    const heard = new Map<string, (event: Event) => void>();
+    const removed: string[] = [];
+    vi.stubGlobal("window", {
+      addEventListener: (
+        type: string,
+        listener: (event: Event) => void,
+        capture: boolean,
+      ) => {
+        expect(capture).toBe(true);
+        heard.set(type, listener);
+      },
+      removeEventListener: (
+        type: string,
+        listener: (event: Event) => void,
+        capture: boolean,
+      ) => {
+        if (heard.get(type) === listener && capture) removed.push(type);
+      },
+    });
+    const stop = watchOwnInput();
+    expect([...heard.keys()].sort()).toEqual(["keydown", "pointerdown"]);
+
+    focusOn(inside(".xterm"));
+    heard.get("pointerdown")?.({ target: COMPOSER } as Event);
+    expect(diffTabMayComeForward()).toBe(true);
+    heard.get("keydown")?.({ target: inside(".xterm") } as Event);
+    expect(diffTabMayComeForward()).toBe(false);
+
+    stop();
+    expect(removed.sort()).toEqual(["keydown", "pointerdown"]);
   });
 });

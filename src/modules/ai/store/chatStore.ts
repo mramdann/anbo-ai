@@ -51,6 +51,8 @@ export type Live = {
   getActiveBrowserTabId: (spaceId?: string) => number | null;
   switchBrowserTab: (tabId: number, spaceId?: string) => boolean;
   closeBrowserTab: (tabId: number, spaceId?: string) => boolean;
+  /** Brings the diff tab of a pending file ask in front; false with no such tab. */
+  showAiDiffTab: (approvalId: string) => boolean;
   spawnManagedAgent: (
     prompt: string,
     sessionId: string,
@@ -183,6 +185,7 @@ const NOOP_LIVE: Live = {
   getActiveBrowserTabId: () => null,
   switchBrowserTab: () => false,
   closeBrowserTab: () => false,
+  showAiDiffTab: () => false,
   spawnManagedAgent: () => null,
   readLeafBuffer: () => null,
 };

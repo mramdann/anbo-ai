@@ -80,6 +80,8 @@ Auto-send after approval uses `lastAssistantMessageIsCompleteWithApprovalRespons
 
 AI-proposed file edits open in an `ai-diff` tab. The user accepts or rejects per hunk. Only after acceptance does the `write_file` or `edit` tool actually run. This keeps the approval UI decoupled from the tool execution.
 
+A diff tab comes in front of the tab in view only while the user is with the agent or nowhere. While they type in a terminal, an editor or a field it opens behind that tab (`diffTabMayComeForward` in `lib/diffTabPlan.ts`, the `behind` of `applyTabOpen` in the tabs hook), and the card's "review in the diff tab" button brings it forward through `live.showAiDiffTab`. The focus alone does not tell where the user is: a terminal takes it by itself when its tab comes back into view as an answered ask's diff tab closes. So `watchOwnInput` notes where each key and press of the user's own lands (the AI panel and a diff tab, `data-ai-diff`, are the agent's), and the focus in a typing place counts only when the last of them went into such a place.
+
 ## Live context bridge
 
 `App.tsx` calls `setLive({ getCwd, getTerminalContext, … })` so tools can read the currently active terminal's cwd and the last 300 lines of buffer. It is lazy by design - tools call for it only when needed rather than pre-snapshotting every turn.

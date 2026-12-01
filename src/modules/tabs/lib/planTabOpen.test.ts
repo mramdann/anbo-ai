@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  aiDiffTabOf,
   applyTabOpen,
   type EditorTab,
   onceId,
@@ -123,6 +124,69 @@ describe("applyTabOpen", () => {
   });
 });
 
+describe("applyTabOpen behind the tab in view", () => {
+  const input = {
+    path: "D:/p/a.ts",
+    originalContent: "",
+    proposedContent: "x",
+    approvalId: "ap-1",
+    isNewFile: true,
+  };
+  const open = (hook: ReturnType<typeof hookState>, id = 7) => {
+    const allocId = onceId({ current: id });
+    return applyTabOpen(
+      (tabs) => planAiDiffOpen(tabs, input, "default", allocId),
+      hook.tabsRef,
+      hook.setTabs,
+      hook.setActiveId,
+      true,
+    );
+  };
+
+  // An agent's ask opened its diff tab over the terminal the user typed in:
+  // the keys that followed reached nothing.
+  for (const deferred of [false, true]) {
+    it(`adds the tab and keeps the one in view when React runs updaters ${deferred ? "later" : "at once"}`, () => {
+      const hook = hookState([terminal(1), terminal(3, "other")], 1, deferred);
+      expect(open(hook)).toBe(7);
+      hook.render();
+      expect(hook.state.tabs.map((tab) => tab.id)).toEqual([1, 3, 7]);
+      expect(hook.tabsRef.current.map((tab) => tab.id)).toEqual([1, 3, 7]);
+      expect(hook.state.activeId).toBe(1);
+    });
+  }
+
+  it("shows the tab when its workspace has no tab in view", () => {
+    const none = hookState([terminal(3, "other")], -1, true);
+    open(none);
+    none.render();
+    expect(none.state.activeId).toBe(7);
+
+    // The tab in view is another workspace's: nothing to stay behind.
+    const elsewhere = hookState([terminal(3, "other")], 3, true);
+    open(elsewhere);
+    elsewhere.render();
+    expect(elsewhere.state.activeId).toBe(7);
+  });
+
+  it("opens no second tab for an ask and moves nothing", () => {
+    const hook = hookState([terminal(1)], 1, true);
+    open(hook);
+    hook.render();
+    expect(open(hook, 9)).toBe(7);
+    hook.render();
+    expect(hook.state.tabs.map((tab) => tab.id)).toEqual([1, 7]);
+    expect(hook.state.activeId).toBe(1);
+
+    // In view already, as after its card's link: it stays in view.
+    hook.setActiveId(() => 7);
+    hook.render();
+    open(hook, 9);
+    hook.render();
+    expect(hook.state.activeId).toBe(7);
+  });
+});
+
 describe("onceId", () => {
   it("keeps one id however often a plan runs", () => {
     const allocator = { current: 3 };
@@ -235,5 +299,40 @@ describe("planAiDiffClose", () => {
 
   it("does nothing for an approval that has no tab", () => {
     expect(planAiDiffClose([terminal(1), diff(2, "ap-1")], "ap-9")).toBeNull();
+  });
+});
+
+describe("aiDiffTabOf", () => {
+  const diff = (id: number, approvalId: string, spaceId: string) =>
+    planAiDiffOpen(
+      [],
+      {
+        path: `D:/p/${approvalId}.ts`,
+        originalContent: "",
+        proposedContent: "x",
+        approvalId,
+        isNewFile: true,
+      },
+      spaceId,
+      () => id,
+    ).tabs[0];
+  const tabs = [
+    terminal(1),
+    diff(2, "ap-1", "default"),
+    diff(3, "ap-2", "default"),
+    diff(4, "ap-3", "other"),
+  ];
+
+  it("finds the tab of an ask among the tabs of the workspace in view", () => {
+    expect(aiDiffTabOf(tabs, "ap-2", "default")).toBe(3);
+    expect(aiDiffTabOf(tabs, "ap-1", "default")).toBe(2);
+  });
+
+  // The card's link shows the tab it finds: one of another workspace would
+  // be put in view where it does not stand.
+  it("finds none for an ask whose tab stands in another workspace, or nowhere", () => {
+    expect(aiDiffTabOf(tabs, "ap-3", "default")).toBeNull();
+    expect(aiDiffTabOf(tabs, "ap-9", "default")).toBeNull();
+    expect(aiDiffTabOf(tabs, "ap-3", "other")).toBe(4);
   });
 });

@@ -54,6 +54,7 @@ type Params = {
   home: string | null;
   openBrowserTab: (url: string, activate?: boolean, spaceId?: string) => number;
   closeTab: (tabId: number) => void;
+  showAiDiffTab: (approvalId: string) => boolean;
   activeSpaceId: string;
   activeBrowserTabIds: Record<string, number | null>;
   setActiveBrowserTabId: (spaceId: string, id: number | null) => void;
@@ -238,6 +239,7 @@ export function useAiLiveBridge(params: Params) {
         return t?.kind === "editor" ? t.path : null;
       },
       getActiveSpaceId: () => ref.current.activeSpaceId,
+      showAiDiffTab: (approvalId) => ref.current.showAiDiffTab(approvalId),
       ...buildBrowserLive({
         openTab: (url, activate, spaceId) =>
           ref.current.openBrowserTab(url, activate, spaceId),

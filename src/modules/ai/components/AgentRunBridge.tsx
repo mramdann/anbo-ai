@@ -3,7 +3,11 @@ import type { ToolUIPart, UIMessagePart } from "ai";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { countPendingAsks } from "../lib/asks";
-import { planDiffTabs } from "../lib/diffTabPlan";
+import {
+  diffTabMayComeForward,
+  planDiffTabs,
+  watchOwnInput,
+} from "../lib/diffTabPlan";
 import { QUIET_CHECK_MS, quietMinutes, waitsOnProvider } from "../lib/quiet";
 import { bridgedSessions } from "../lib/sessionRuns";
 import { native } from "../lib/native";
@@ -47,13 +51,17 @@ type DiffOpenInput = {
 export type AgentRunBridgeProps = {
   /** The workspace in view: the shown conversation's diff tabs stand there. */
   spaceId: string;
-  openAiDiffTab: (input: DiffOpenInput) => number | null;
+  /** `behind`: added without taking the place of the tab in view. */
+  openAiDiffTab: (input: DiffOpenInput, behind?: boolean) => number | null;
   closeAiDiffTab: (approvalId: string) => void;
 };
 
 export function AgentRunBridge(props: AgentRunBridgeProps) {
   const shown = useChatStore((s) => s.activeSessionId);
   const statuses = useChatStore((s) => s.sessionStatus);
+  // Where the user's own keys and presses go decides whether an ask's diff
+  // tab may come in front (`diffTabMayComeForward`).
+  useEffect(() => watchOwnInput(), []);
   return bridgedSessions(shown, statuses).map((id) => (
     <Bridge key={id} sessionId={id} shown={id === shown} {...props} />
   ));
@@ -268,13 +276,18 @@ function Bridge({
           }
           proposed = r.content;
         }
-        openAiDiffTab({
-          path: abs,
-          originalContent: original.content,
-          proposedContent: proposed,
-          approvalId: p.approvalId,
-          isNewFile: original.isNewFile,
-        });
+        // In front only while the user is with the agent or nowhere: a tab
+        // that takes a terminal's or an editor's place takes their keys too.
+        openAiDiffTab(
+          {
+            path: abs,
+            originalContent: original.content,
+            proposedContent: proposed,
+            approvalId: p.approvalId,
+            isNewFile: original.isNewFile,
+          },
+          !diffTabMayComeForward(),
+        );
       }
     })();
   }, [
