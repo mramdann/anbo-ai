@@ -35,6 +35,7 @@ import { useMemo } from "react";
 import { estimateCost, getModel, getModelContextLimit, type ModelId } from "../config";
 import { useGitBranch } from "../hooks/useGitBranch";
 import { useComposer } from "../lib/composer";
+import { busyLabel } from "../lib/quiet";
 import type { SessionMeta } from "../lib/sessions";
 import { useChatStore, type AgentRunStatus } from "../store/chatStore";
 import { getOrCreateChat, STREAM_RENDER_MS } from "../store/chatRuntime";
@@ -112,7 +113,9 @@ function Body({
   onClose: () => void;
 }) {
   const focusInput = useChatStore((s) => s.focusInput);
-  const step = useChatStore((s) => s.agentMeta.step);
+  const step = useChatStore((s) =>
+    busyLabel(s.agentMeta.step, s.agentMeta.quietMinutes),
+  );
 
   const chat = useMemo(() => getOrCreateChat(sessionId), [sessionId]);
   const helpers = useChat<UIMessage>({ chat, throttle: STREAM_RENDER_MS });

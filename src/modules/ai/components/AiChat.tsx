@@ -47,6 +47,7 @@ import type {
 import { memo, useCallback, useMemo, useState } from "react";
 import { AiToolApproval } from "./AiToolApproval";
 import { BusySpinner } from "./BusySpinner";
+import { QuietNote } from "./QuietNote";
 
 function CommandSnippet({ name }: { name: string }) {
   const meta = SLASH_COMMANDS[name];
@@ -270,6 +271,7 @@ export function AiChatView({
             <span className="truncate">{step ?? "Thinking…"}</span>
           </div>
         )}
+        <QuietNote />
         {showContinue && (
           <ContinueRow
             onContinue={() => {

@@ -72,6 +72,7 @@ Tool definitions live under `src/modules/ai/tools/`:
 - A conversation's autonomy (`lib/autonomy.ts`, chosen in the panel's approvals menu and kept in memory alone, so every conversation and every start begins at Ask) lets some of those calls run with no ask: at **Auto** a write, an edit or a new folder that lands inside the run's workspace folder, at **Yolo** every tool. The level is read at each call. The [security model](security-model.md) says what still asks.
 - `edit` / `multi_edit` enforce a read-before-edit invariant: the model must have read the file earlier in the session.
 - In plan mode, mutating tools queue edits for batch review instead of applying them immediately. The queue holds one change a file: a queued file reads back as queued, a later edit builds on it, and apply writes each file once and keeps what it could not write, with the reason. The review comes up over the panel once the conversation shown rests, never over a run or a waiting approval card. It can be left for the chat with the changes kept; the strip under the header opens it again.
+- A run that waits on its provider and has heard nothing for a minute says so under the conversation, in the header and in the status pill (`lib/quiet.ts`). Time a tool call of the run takes on our side is not counted, and nothing is ended automatically.
 
 Auto-send after approval uses `lastAssistantMessageIsCompleteWithApprovalResponses`.
 

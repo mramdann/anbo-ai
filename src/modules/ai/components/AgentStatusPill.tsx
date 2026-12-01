@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
 import { AlertCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { busyLabel } from "../lib/quiet";
 import { useChatStore, type AgentMeta } from "../store/chatStore";
 import { BusySpinner } from "./BusySpinner";
 
@@ -55,6 +56,6 @@ function describe(meta: AgentMeta): {
     tone:
       "border-border/60 bg-card text-muted-foreground hover:text-foreground",
     icon: <BusySpinner className="size-3" />,
-    label: meta.step ?? "Thinking…",
+    label: busyLabel(meta.step, meta.quietMinutes),
   };
 }

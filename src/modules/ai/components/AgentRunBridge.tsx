@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { countPendingAsks } from "../lib/asks";
 import { planDiffTabs } from "../lib/diffTabPlan";
+import { QUIET_CHECK_MS, quietMinutes, waitsOnProvider } from "../lib/quiet";
 import { bridgedSessions } from "../lib/sessionRuns";
 import { native } from "../lib/native";
 import { runPath } from "../lib/runContext";
@@ -12,6 +13,7 @@ import { checkReadable } from "../lib/security";
 import { activeRunMessages } from "../lib/messageWindow";
 import {
   flushPersist,
+  sessionMetaOf,
   useChatStore,
   type AgentRunStatus,
 } from "../store/chatStore";
@@ -123,6 +125,39 @@ function Bridge({
       ...(runStatus === "idle" ? { error: null } : {}),
     });
   }, [sessionId, status, approvalsPending, patch]);
+
+  // A provider that takes a request and then says nothing was waited for
+  // with "Thinking…" alone, for as long as it took. The run notes when it
+  // last heard anything (a piece of text, a tool call, a result of ours) and,
+  // while it waits on the provider, looks at the clock now and then: after a
+  // minute of nothing its meta says so, and the panel tells the two apart.
+  const heard = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: messages and status are the trigger: each change of them is something heard
+  useEffect(() => {
+    heard.current = Date.now();
+    if (sessionMetaOf(sessionId).quietMinutes !== null) {
+      patch(sessionId, { quietMinutes: null });
+    }
+  }, [sessionId, messages, status, patch]);
+  const waits = useMemo(
+    () => waitsOnProvider(status, messages),
+    [status, messages],
+  );
+  useEffect(() => {
+    if (!waits) return;
+    const timer = setInterval(() => {
+      const minutes = quietMinutes(heard.current, Date.now());
+      if (minutes !== sessionMetaOf(sessionId).quietMinutes) {
+        patch(sessionId, { quietMinutes: minutes });
+      }
+    }, QUIET_CHECK_MS);
+    return () => {
+      clearInterval(timer);
+      if (sessionMetaOf(sessionId).quietMinutes !== null) {
+        patch(sessionId, { quietMinutes: null });
+      }
+    };
+  }, [waits, sessionId, patch]);
 
   useEffect(() => {
     if (shown && approvalsPending > 0) openPanel();

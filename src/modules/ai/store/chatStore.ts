@@ -75,6 +75,11 @@ export type AgentMeta = {
   lastCachedTokens: number;
   hitStepCap: boolean;
   compactionNotice: { droppedCount: number; at: number } | null;
+  /**
+   * Whole minutes the run has waited on its provider with no data, null
+   * under a minute and whenever it does not wait on it (`lib/quiet.ts`).
+   */
+  quietMinutes: number | null;
   /** Kept in memory alone: every conversation starts at "ask" again. */
   autonomy: Autonomy;
 };
@@ -95,6 +100,7 @@ const IDLE_META: AgentMeta = {
   lastCachedTokens: 0,
   hitStepCap: false,
   compactionNotice: null,
+  quietMinutes: null,
   autonomy: "ask",
 };
 
