@@ -186,10 +186,13 @@ export function AiDiffPane({
           </span>
         </div>
         {status === "pending" ? (
+          // Like a card's answers, a press here leaves the keyboard where it
+          // is: in the AI panel's box, for one who writes to the agent.
           <div className="flex shrink-0 items-center gap-1.5">
             <Button
               size="sm"
               variant="default"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={onAccept}
               className="h-7 gap-1.5"
             >
@@ -199,6 +202,7 @@ export function AiDiffPane({
             <Button
               size="sm"
               variant="ghost"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={onReject}
               className="h-7 gap-1.5"
             >

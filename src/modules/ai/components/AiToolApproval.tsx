@@ -83,10 +83,16 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
         ) : null}
       </div>
 
-      <div className="flex items-center justify-end gap-1.5 border-t border-border/60 px-3 py-2">
+      {/* A press on an answer leaves the keyboard where the user types: a
+          terminal or an editor keeps its keys (`data-ai-answer`, diffTabPlan). */}
+      <div
+        data-ai-answer
+        className="flex items-center justify-end gap-1.5 border-t border-border/60 px-3 py-2"
+      >
         <Button
           size="sm"
           variant="ghost"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => onRespond(false)}
           className="h-7 gap-1.5 text-[11px]"
         >
@@ -96,6 +102,7 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
         <Button
           size="sm"
           variant="default"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => onRespond(true)}
           className="h-7 gap-1.5 text-[11px]"
         >
@@ -141,12 +148,14 @@ function shellHome(toolName: string): string | null {
 /**
  * The way from a file change's card to its diff tab. The tab comes in front
  * by itself only while the user is in the AI panel or nowhere (see
- * `diffTabMayComeForward`): from a terminal or an editor this brings it.
+ * `diffTabMayComeForward`): from a terminal or an editor this brings it. Like
+ * the card's answers, its press leaves the focus where the user types.
  */
 function DiffTabLink({ approvalId }: { approvalId: string }) {
   return (
     <button
       type="button"
+      onMouseDown={(e) => e.preventDefault()}
       onClick={() => useChatStore.getState().live.showAiDiffTab(approvalId)}
       className="rounded-sm underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >

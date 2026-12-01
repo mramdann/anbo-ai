@@ -149,6 +149,22 @@ describe("an ask's diff tab coming in front", () => {
     expect(diffTabMayComeForward()).toBe(true);
   });
 
+  // A card's answers leave the focus where the user types. Counted as "with
+  // the agent", an Approve in passing from a terminal brought the next ask's
+  // diff tab in front of that terminal before the user's next key.
+  it("is not moved by a press on a card's answer", () => {
+    const answer = inside("[data-ai-panel]", "[data-ai-answer]", "button");
+    focusOn(inside(".xterm"));
+    noteOwnInput(inside(".xterm"));
+    noteOwnInput(answer);
+    expect(diffTabMayComeForward()).toBe(false);
+
+    // From the AI panel's own box it changes nothing either.
+    noteOwnInput(COMPOSER);
+    noteOwnInput(answer);
+    expect(diffTabMayComeForward()).toBe(true);
+  });
+
   it("is not moved by a press that says nothing", () => {
     focusOn(inside(".xterm"));
     noteOwnInput(inside(".xterm"));

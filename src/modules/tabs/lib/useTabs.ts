@@ -39,6 +39,7 @@ import {
   siblingLeafOf,
   swapLeafInDirection,
 } from "@/modules/terminal/lib/panes";
+import { tabShownUnasked } from "@/modules/terminal/lib/focusGuard";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { noteTabClosed } from "./closedTabs";
@@ -584,6 +585,18 @@ export function aiDiffTabOf(
       t.spaceId === spaceId,
   );
   return tab ? tab.id : null;
+}
+
+/** Whether an ask's diff tab is the tab in view: closed, it shows another. */
+export function aiDiffTabInView(
+  tabs: Tab[],
+  approvalId: string,
+  activeId: number,
+): boolean {
+  return tabs.some(
+    (t) =>
+      t.id === activeId && t.kind === "ai-diff" && t.approvalId === approvalId,
+  );
 }
 
 /** One new tab id per open, however often React runs its plan. */
@@ -1291,6 +1304,11 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   );
 
   const closeAiDiffTab = useCallback((approvalId: string) => {
+    // The tab under it comes into view without the user asking: a terminal
+    // there must not take the keys of a user who types to the agent.
+    if (aiDiffTabInView(tabsRef.current, approvalId, activeIdRef.current)) {
+      tabShownUnasked();
+    }
     setTabs((curr) => {
       const plan = planAiDiffClose(curr, approvalId);
       if (!plan) return curr;

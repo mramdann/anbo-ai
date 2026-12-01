@@ -1,3 +1,5 @@
+import { TYPING } from "@/modules/terminal/lib/focusGuard";
+
 type Ask = { approvalId: string; state: string };
 
 /**
@@ -22,9 +24,6 @@ export function planDiffTabs<T extends Ask>(
 
 // The agent's own places: its panel and the diff tab of an ask.
 const AGENTS = "[data-ai-panel], [data-ai-diff]";
-// Where keys land: a terminal, the Blocks command line, an editor, a field.
-const TYPING =
-  ".xterm, [data-block-input-bar], .cm-editor, input, textarea, [contenteditable]:not([contenteditable='false'])";
 
 // Whether the user's last key or press of their own went into a typing place
 // that is not the agent's.
@@ -33,11 +32,14 @@ let elsewhere = false;
 /**
  * One key or press of the user's own, by where it landed. A place that is
  * neither the agent's nor one to type in (a tab's head, the sidebar) says
- * nothing and changes nothing.
+ * nothing and changes nothing. Nor does a card's answer: its press leaves the
+ * focus where the user types, so an Approve in passing from a terminal is
+ * not the user going over to the agent.
  */
 export function noteOwnInput(target: EventTarget | null): void {
   const place = target as { closest?: (selector: string) => unknown } | null;
   if (typeof place?.closest !== "function") return;
+  if (place.closest("[data-ai-answer]")) return;
   if (place.closest(AGENTS)) elsewhere = false;
   else if (place.closest(TYPING)) elsewhere = true;
 }
@@ -62,10 +64,11 @@ export function watchOwnInput(): () => void {
  * and its card's "review in the diff tab" brings it forward.
  *
  * The focus alone does not tell: a terminal takes it by itself as its tab
- * comes back into view, which is what happens when an answered ask's diff tab
- * closes. With the focus read alone, the second ask of a run opened behind
- * for a user who had never left the AI panel. So the focus in a typing place
- * counts only when their last key or press went into such a place too.
+ * comes into view, after an answered ask's diff tab closes too when the focus
+ * is nowhere by then. With the focus read alone, the second ask of a run
+ * opened behind for a user who had never left the AI panel. So the focus in a
+ * typing place counts only when their last key or press went into such a
+ * place too.
  */
 export function diffTabMayComeForward(): boolean {
   const active = document.activeElement;

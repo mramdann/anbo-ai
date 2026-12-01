@@ -15,6 +15,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type FontWeight, Terminal } from "@xterm/xterm";
 import { shouldCursorBlink } from "./cursorBlink";
+import { shownTerminalMayTakeFocus } from "./focusGuard";
 import { terminalReadlineSequence } from "./keymap";
 import { shouldRepairWebglFrame } from "./rendererRepairPolicy";
 import { shouldShowTerminalScrollbar } from "./scrollbarVisibility";
@@ -815,8 +816,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
       if (!slot.webglAddon) attachWebgl(slot);
       repaintSlot(slot);
     }
-    if (adapter?.isLeafFocused(p.leafId) && adapter.isLeafVisible(p.leafId))
-      slot.term.focus();
+    if (shownLeafMayTakeFocus(p.leafId)) slot.term.focus();
     if (wasParked) scheduleRevealRepair(slot, p.leafId);
   } else {
     scheduleUnhide(slot, stale || hadWebgl);
@@ -835,16 +835,21 @@ function scheduleUnhide(slot: Slot, stale: boolean): void {
         repaintSlot(slot);
       }
       const leafId = slot.currentLeafId;
-      if (
-        leafId !== null &&
-        !slot.parked &&
-        adapter?.isLeafFocused(leafId) &&
-        adapter.isLeafVisible(leafId)
-      ) {
+      if (leafId !== null && !slot.parked && shownLeafMayTakeFocus(leafId)) {
         slot.term.focus();
       }
     });
   });
+}
+
+// The focused leaf of the tab in view takes the keyboard as it is bound,
+// unless its tab came into view by itself while the user types elsewhere.
+function shownLeafMayTakeFocus(leafId: number): boolean {
+  return (
+    !!adapter?.isLeafFocused(leafId) &&
+    adapter.isLeafVisible(leafId) &&
+    shownTerminalMayTakeFocus()
+  );
 }
 
 function cancelPendingUnhide(slot: Slot): void {

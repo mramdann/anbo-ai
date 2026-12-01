@@ -11,7 +11,10 @@ import {
   setLeafInputActivity,
   setLeafInputFocus,
 } from "../lib/useTerminalSession";
-import { terminalMayTakeFocus } from "../lib/focusGuard";
+import {
+  shownTerminalMayTakeFocus,
+  terminalMayTakeFocus,
+} from "../lib/focusGuard";
 import { useTerminalFont } from "../lib/useTerminalFont";
 import {
   historyCommands,
@@ -101,7 +104,9 @@ export default function ShellInput({
       onEscape: () => clearLeafBlockSelection(leafIdRef.current),
     });
     handleRef.current = handle;
-    requestAnimationFrame(() => handleRef.current?.focus());
+    requestAnimationFrame(() => {
+      if (shownTerminalMayTakeFocus()) handleRef.current?.focus();
+    });
     return () => {
       handle.destroy();
       handleRef.current = null;
@@ -110,14 +115,19 @@ export default function ShellInput({
 
   // Retarget the single editor to the active leaf: register its focus callback
   // and swap drafts so each leaf keeps its own unsent command. New or switched
-  // tabs land with the cursor already in the input.
+  // tabs land with the cursor already in the input; a tab that came into view
+  // by itself leaves the cursor where the user types.
   useEffect(() => {
     setLeafInputFocus(leafId, () => handleRef.current?.focus());
     const draft = getLeafDraft(leafId);
     typedRef.current = draft;
     handleRef.current?.setValue(draft);
     requestAnimationFrame(() => {
-      if (focusableRef.current && leafIdRef.current === leafId) {
+      if (
+        focusableRef.current &&
+        leafIdRef.current === leafId &&
+        shownTerminalMayTakeFocus()
+      ) {
         handleRef.current?.focus();
       }
     });

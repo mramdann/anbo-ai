@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -69,5 +72,63 @@ describe("an ask's card", () => {
     expect(html).toContain("Deny");
     expect(html).toContain("Approve");
     expect(html).toContain("needs approval");
+  });
+
+  // The watch on the user's input leaves a press in this row out: it does
+  // not move the focus, so it does not say where the user types. The link
+  // above it is not in the row: a press on it is the user going to the diff.
+  it("marks the row of its answers, and only that", () => {
+    const html = card("write_file", { path: "a.txt", content: "one" });
+    const row = html.slice(html.indexOf("data-ai-answer"));
+    expect(html.match(/data-ai-answer/g)).toHaveLength(1);
+    expect(row).toContain("Deny");
+    expect(row).toContain("Approve");
+    expect(row).not.toContain("review in the diff tab");
+  });
+});
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const KEEPS = "onMouseDown={(e) => e.preventDefault()}";
+
+// A press that took the focus dropped the keys of one who typed in a terminal
+// (the button went with its card, the focus with it) and sent the next ones to
+// the AI panel's box. Markup shows no handler, so the sources are read.
+describe("the answers to an ask", () => {
+  // The opening tag of the button whose label stands alone on a line.
+  const button = (file: string, label: string) => {
+    const source = readFileSync(path.join(here, file), "utf8");
+    const at = source.search(new RegExp(`^\\s+${label}\\r?$`, "m"));
+    return at < 0 ? "" : source.slice(source.lastIndexOf("<Button", at), at);
+  };
+
+  it("leave the focus where it is, on the card", () => {
+    for (const label of ["Deny", "Approve"]) {
+      const tag = button("AiToolApproval.tsx", label);
+      expect(tag, label).toContain(KEEPS);
+      expect(tag, label).toContain("onRespond(");
+    }
+  });
+
+  // One who writes to the agent, looks at the diff by the link and accepts
+  // it there goes on writing: the link took the focus out of the box.
+  it("leave it there on the way to the diff tab too", () => {
+    const source = readFileSync(path.join(here, "AiToolApproval.tsx"), "utf8");
+    const link = source.slice(
+      source.indexOf("function DiffTabLink"),
+      source.indexOf("review in the diff tab\n"),
+    );
+    expect(link).toContain(KEEPS);
+    expect(link).toContain("showAiDiffTab(approvalId)");
+  });
+
+  it("leave the focus where it is, in the diff tab", () => {
+    for (const [label, call] of [
+      ["Accept", "onClick={onAccept}"],
+      ["Reject", "onClick={onReject}"],
+    ]) {
+      const tag = button("../../editor/AiDiffPane.tsx", label);
+      expect(tag, label).toContain(KEEPS);
+      expect(tag, label).toContain(call);
+    }
   });
 });

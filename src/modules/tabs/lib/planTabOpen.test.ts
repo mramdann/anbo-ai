@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  aiDiffTabInView,
   aiDiffTabOf,
   applyTabOpen,
   type EditorTab,
@@ -334,5 +335,16 @@ describe("aiDiffTabOf", () => {
     expect(aiDiffTabOf(tabs, "ap-3", "default")).toBeNull();
     expect(aiDiffTabOf(tabs, "ap-9", "default")).toBeNull();
     expect(aiDiffTabOf(tabs, "ap-3", "other")).toBe(4);
+  });
+
+  // Closed while in view, a diff tab brings the tab under it there without
+  // the user asking; closed behind a terminal the user types in, nothing
+  // comes into view.
+  it("tells whether an ask's diff tab is the tab in view", () => {
+    expect(aiDiffTabInView(tabs, "ap-2", 3)).toBe(true);
+    expect(aiDiffTabInView(tabs, "ap-2", 1)).toBe(false);
+    expect(aiDiffTabInView(tabs, "ap-2", 2)).toBe(false);
+    expect(aiDiffTabInView(tabs, "ap-9", 3)).toBe(false);
+    expect(aiDiffTabInView(tabs, "ap-2", -1)).toBe(false);
   });
 });
