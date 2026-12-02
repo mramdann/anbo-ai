@@ -71,7 +71,10 @@ async function test(mode){
     const ref=matches[0].ref;
     if(mode==='stale'||mode==='drift')await ok('browser_click',{tabId,locator:{by:'css',value:'#arm'},reveal:0});
     const requested=mode!=='false'&&mode!=='radio-uncheck';
-    const r=await call('browser_check',{tabId,ref,checked:requested,diagnostics:true}),after=await state(tabId);
+    const r=await call('browser_check',{tabId,ref,checked:requested,diagnostics:true});
+    let after=await state(tabId);
+    // The page drifts in a scroll handler, which runs with its next frame: a state read that came back within 10 ms saw nothing yet.
+    if(mode==='drift'){const deadline=performance.now()+1000;while(after.checked!==false&&performance.now()<deadline){await delay(25);after=await state(tabId);}}
     const expectedError=['disabled','covered','hidden','wrong','radio-uncheck','stale'].includes(mode);
     if(mode==='drift'){
       const verified=r.result?.changed===false&&r.result?.checked===true&&r.result?.timings?.some(t=>t.phase==='verifyChecked');
