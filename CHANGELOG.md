@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.44.0](https://github.com/mramdann/anbo-ai/compare/v0.43.4...v0.44.0) (2026-12-02)
+
+
+### Features
+
+* **ai:** a conversation can run file changes, or everything, without asking ([6e10436](https://github.com/mramdann/anbo-ai/commit/6e10436c07b9899c65f9f13684a4309cdfb5f623))
+* **ai:** a run says when its provider has sent nothing for a minute ([4816b67](https://github.com/mramdann/anbo-ai/commit/4816b67ed54c00106149173ec306dec6ded77d9a))
+* **ai:** the agent is told when its calls run unasked ([4e4ba83](https://github.com/mramdann/anbo-ai/commit/4e4ba83fbedd5baa0dd7e38ce9e728edd35c7145))
+* **ai:** the built-in agent's chat and input live in a panel at the right ([e8bb5e8](https://github.com/mramdann/anbo-ai/commit/e8bb5e8db69cc894a63696bc6e0783285c03484e))
+* **ai:** the panel's typing box is a field that shows ([5304255](https://github.com/mramdann/anbo-ai/commit/5304255343593fc4b23b2b9ceadbb4878e8fbacd))
+* **ai:** the plan review has a way back to the chat ([f881472](https://github.com/mramdann/anbo-ai/commit/f8814728074d4f41cbb35543de94d8f75a9788e7))
+
+
+### Bug Fixes
+
+* **ai:** a call the guard will refuse is not asked about first ([08900b8](https://github.com/mramdann/anbo-ai/commit/08900b8cbe830ebeeabdbe8079ef8e7acf5c536a))
+* **ai:** a message sent behind an open ask closes the ask ([310f815](https://github.com/mramdann/anbo-ai/commit/310f815b19df486c423ec3c74de2b42193fa3603))
+* **ai:** a new file in the plan review no longer counts a removed line ([6285368](https://github.com/mramdann/anbo-ai/commit/628536810ac1ef09dcd075f53cb53b961a5234ce))
+* **ai:** a shell command's approval names the folder it runs in ([dc55d8e](https://github.com/mramdann/anbo-ai/commit/dc55d8e9420cd641fb0e341e54500615ccea2298))
+* **ai:** a tool call that failed no longer looks done ([0623908](https://github.com/mramdann/anbo-ai/commit/062390809929805286c82f228d5b073e3ab79755))
+* **ai:** an answer to an ask leaves the keyboard where the user types ([09ee723](https://github.com/mramdann/anbo-ai/commit/09ee7235961f0245f33fe9201838896e44975cb7))
+* **ai:** an approval shows the file the run will write, wherever the user went ([cc45c73](https://github.com/mramdann/anbo-ai/commit/cc45c73d973726b555a139c12ce528e17d7d7844))
+* **ai:** an ask's diff tab waits behind the terminal or editor the user types in ([56faa46](https://github.com/mramdann/anbo-ai/commit/56faa463229acbaae08a5334c452675a2e22a28b))
+* **ai:** conversations at work at the same time each keep their own state ([a94dd86](https://github.com/mramdann/anbo-ai/commit/a94dd868c49e357e8bfc9c05a2109a412bc672ca))
+* **ai:** the conversation list is saved in the order it changed ([5eb38e9](https://github.com/mramdann/anbo-ai/commit/5eb38e909cb725f4c8f08baf8faac2a05dadd399))
+* **ai:** the file tools no longer tell the model they always ask ([187e59c](https://github.com/mramdann/anbo-ai/commit/187e59c48b489d5e39b01e8a409b546a7b61460f))
+* **ai:** the panel's resize handle stays in reach under the plan review ([81bfcf1](https://github.com/mramdann/anbo-ai/commit/81bfcf1a05777dfae2043bab1be74149161a16dd))
+* **ai:** under plan mode a queued file is the file, and the review no longer covers a run ([a01ecc6](https://github.com/mramdann/anbo-ai/commit/a01ecc68688497cb95bfb090d2545b73463188a0))
+* **deps:** take cross-spawn 7.1.2 for GHSA-ghv9-86vm-4v8m ([0605cf0](https://github.com/mramdann/anbo-ai/commit/0605cf057315d12823c5f3376de3808a6f83cd2d))
+* **tabs:** an answered ask's diff tab gives the view back to the tab it came over ([4cb0c13](https://github.com/mramdann/anbo-ai/commit/4cb0c1326b1fd8578df77e3b6be96027d69d11c8))
+* **terminal:** a half-typed command in a Blocks terminal outlives a switch to another tab ([30f8005](https://github.com/mramdann/anbo-ai/commit/30f8005656e5ffb81daaa6b1e85b95f1d0a6e788))
+
+
+### Performance Improvements
+
+* **ai:** a streaming answer reaches the screen at most every 50 ms ([717cca7](https://github.com/mramdann/anbo-ai/commit/717cca7d3f80d72f0411b54bc4d7b1483cc93270))
+* **ai:** the working agent's spinners turn in steps ([c3178cd](https://github.com/mramdann/anbo-ai/commit/c3178cd99f73f0a5fd21c9b161a389dbb7ad46c6))
+* **app:** the launch screen's backdrop moves only while someone is there ([e3c6116](https://github.com/mramdann/anbo-ai/commit/e3c611639f9f0e0aff336e0eb980b25529a0aee1))
+
 ## [0.43.4](https://github.com/mramdann/anbo-ai/compare/v0.43.3...v0.43.4) (2026-11-30)
 
 
