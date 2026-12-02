@@ -25,7 +25,10 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { useAgentCallsign } from "@/modules/agents/lib/agentCallsign";
-import { noteUserUsedBrowserTab } from "@/modules/tabs/lib/browserTabShow";
+import {
+  noteUserInPage,
+  noteUserUsedBrowserTab,
+} from "@/modules/tabs/lib/browserTabShow";
 import { BROWSER_PANEL_ATTRIBUTE } from "@/modules/tabs/lib/dockContentArea";
 import { useTheme } from "@/modules/theme";
 import {
@@ -869,6 +872,7 @@ export const BrowserPane = memo(
       void listen<BrowserFocusEvent>(BROWSER_FOCUS_EVENT, ({ payload }) => {
         if (!isOwnBrowserFocusEvent(payload, id, ownerIdRef.current)) return;
         noteUserUsedBrowserTab(id);
+        noteUserInPage();
         onActivateRef.current?.();
       }).then((stop) => {
         if (alive) unlisten = stop;

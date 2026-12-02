@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { noteUserInPage } from "@/modules/tabs/lib/browserTabShow";
 import {
   diffTabMayComeForward,
   noteOwnInput,
+  noteWentIntoPage,
   planDiffTabs,
   watchOwnInput,
 } from "./diffTabPlan";
@@ -178,6 +180,43 @@ describe("an ask's diff tab coming in front", () => {
     noteOwnInput(inside(".dv-tab", "button"));
     expect(diffTabMayComeForward()).toBe(true);
   });
+
+  // A page is a document of its own: this one's focus stays in the AI panel's
+  // box while the user types into the page. The diff tab took the page's
+  // place and the keys went on into a page out of sight.
+  it("may not while the user is in a web page that shares the panel", () => {
+    for (const place of [COMPOSER, null, body, inside("button")]) {
+      noteOwnInput(COMPOSER);
+      focusOn(place);
+      noteWentIntoPage();
+      expect(diffTabMayComeForward()).toBe(false);
+    }
+  });
+
+  // With the pages in a panel of their own the diff tab opens beside the
+  // page, which keeps the keyboard: the rule of this document's focus holds.
+  it("may beside a web page that has a panel of its own", () => {
+    focusOn(COMPOSER);
+    noteWentIntoPage();
+    expect(diffTabMayComeForward(true)).toBe(true);
+
+    noteOwnInput(inside(".xterm"));
+    focusOn(inside(".xterm"));
+    noteWentIntoPage();
+    expect(diffTabMayComeForward(true)).toBe(false);
+  });
+
+  it("is out of the page at any key or press in this document", () => {
+    const answer = inside("[data-ai-panel]", "[data-ai-answer]", "button");
+    for (const back of [COMPOSER, answer, inside(".dv-tab"), null]) {
+      noteOwnInput(COMPOSER);
+      focusOn(COMPOSER);
+      noteWentIntoPage();
+      expect(diffTabMayComeForward()).toBe(false);
+      noteOwnInput(back);
+      expect(diffTabMayComeForward()).toBe(true);
+    }
+  });
 });
 
 describe("the watch on the user's keys and presses", () => {
@@ -214,5 +253,25 @@ describe("the watch on the user's keys and presses", () => {
 
     stop();
     expect(removed.sort()).toEqual(["keydown", "pointerdown"]);
+  });
+
+  // WebView2 says when the user goes into a page; nothing else of a page
+  // reaches this document.
+  it("hears the user going into a web page until it is stopped", () => {
+    vi.stubGlobal("window", {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    const stop = watchOwnInput();
+    noteOwnInput(COMPOSER);
+    focusOn(COMPOSER);
+    expect(diffTabMayComeForward()).toBe(true);
+    noteUserInPage();
+    expect(diffTabMayComeForward()).toBe(false);
+
+    stop();
+    noteOwnInput(COMPOSER);
+    noteUserInPage();
+    expect(diffTabMayComeForward()).toBe(true);
   });
 });

@@ -51,6 +51,8 @@ type DiffOpenInput = {
 export type AgentRunBridgeProps = {
   /** The workspace in view: the shown conversation's diff tabs stand there. */
   spaceId: string;
+  /** Its layout keeps web pages in a panel of their own, beside the other tabs. */
+  pagesApart: boolean;
   /** `behind`: added without taking the place of the tab in view. */
   openAiDiffTab: (input: DiffOpenInput, behind?: boolean) => number | null;
   closeAiDiffTab: (approvalId: string) => void;
@@ -82,6 +84,7 @@ function Bridge({
   sessionId,
   shown,
   spaceId,
+  pagesApart,
   openAiDiffTab,
   closeAiDiffTab,
 }: BridgeProps) {
@@ -277,7 +280,8 @@ function Bridge({
           proposed = r.content;
         }
         // In front only while the user is with the agent or nowhere: a tab
-        // that takes a terminal's or an editor's place takes their keys too.
+        // that takes a terminal's or an editor's place takes their keys too,
+        // and one that takes a web page's place hides what they type into.
         openAiDiffTab(
           {
             path: abs,
@@ -286,7 +290,7 @@ function Bridge({
             approvalId: p.approvalId,
             isNewFile: original.isNewFile,
           },
-          !diffTabMayComeForward(),
+          !diffTabMayComeForward(pagesApart),
         );
       }
     })();
@@ -294,6 +298,7 @@ function Bridge({
     sessionId,
     shown,
     spaceId,
+    pagesApart,
     runMessages,
     fileMutationFingerprint,
     openAiDiffTab,

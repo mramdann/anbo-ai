@@ -3614,6 +3614,7 @@ export default function App() {
                 <>
                   <AgentRunBridge
                     spaceId={activeSpaceId ?? DEFAULT_SPACE_ID}
+                    pagesApart={browserPanelSide(activeSpaceLayout) !== null}
                     openAiDiffTab={openAiDiffTab}
                     closeAiDiffTab={closeAiDiffTab}
                   />

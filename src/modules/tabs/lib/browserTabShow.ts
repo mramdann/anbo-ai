@@ -68,6 +68,22 @@ export function subscribeUserUsedBrowserTab(
   };
 }
 
+const inPageListeners = new Set<() => void>();
+
+/** The keyboard went into a web page of the embedded browser, as WebView2
+ * says when the user goes into one. An agent's click or fill does not say it,
+ * and nothing of the page's keys or presses reaches the shell's document. */
+export function noteUserInPage(): void {
+  for (const listener of inPageListeners) listener();
+}
+
+export function subscribeUserInPage(listener: () => void): () => void {
+  inPageListeners.add(listener);
+  return () => {
+    inPageListeners.delete(listener);
+  };
+}
+
 let shower: { spaceId: string; show: Show } | null = null;
 const shownListeners = new Set<(tabId: number) => void>();
 

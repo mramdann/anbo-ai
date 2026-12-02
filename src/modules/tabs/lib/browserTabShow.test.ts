@@ -1,13 +1,20 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
+  noteUserInPage,
   noteUserUsedBrowserTab,
   planBrowserTabShow,
   registerBrowserTabShow,
   showBrowserTabForInput,
   subscribeBrowserTabShown,
+  subscribeUserInPage,
   subscribeUserUsedBrowserTab,
   usersPageAfterUse,
 } from "./browserTabShow";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 describe("showBrowserTabForInput", () => {
   it("asks the shown workspace's dock and tells the tab when it came forward", () => {
@@ -122,5 +129,36 @@ describe("the page the user chose in a browser panel", () => {
     stop();
     noteUserUsedBrowserTab(8);
     expect(used.mock.calls).toEqual([[7]]);
+  });
+});
+
+describe("the user going into a web page", () => {
+  it("is told to whoever listens, and no longer after they stop", () => {
+    const went = vi.fn();
+    const stop = subscribeUserInPage(went);
+    noteUserInPage();
+    noteUserInPage();
+    stop();
+    noteUserInPage();
+    expect(went).toHaveBeenCalledTimes(2);
+  });
+
+  // WebView2's word for it is the embedded page taking the focus, which the
+  // pane passes on while it is shown. A press on a page's tab head or in its
+  // address bar is the user's choice of page, not the keyboard in the page.
+  it("is said by the page's pane when WebView2 says so, and by nothing else", () => {
+    const pane = readFileSync(
+      path.join(here, "../../browser/BrowserPane.tsx"),
+      "utf8",
+    );
+    expect(pane.match(/noteUserInPage\(\)/g)).toHaveLength(1);
+    expect(pane).toMatch(
+      /isOwnBrowserFocusEvent\(payload, id, ownerIdRef\.current\)\) return;\s+noteUserUsedBrowserTab\(id\);\s+noteUserInPage\(\);/,
+    );
+    for (const file of ["../WorkspaceDockview.tsx", "../../browser/external/docking.ts"]) {
+      expect(readFileSync(path.join(here, file), "utf8")).not.toContain(
+        "noteUserInPage",
+      );
+    }
   });
 });
