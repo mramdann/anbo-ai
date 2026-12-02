@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.44.0](https://github.com/mramdann/anbo-ai/compare/v0.43.4...v0.44.0) (2026-12-02)
+
+
+### Features
+
+* **ai:** the built-in agent's chat and its typing box now live in one panel docked at the right of the workspace. Ctrl+I opens and closes it, and its width can be dragged at its left edge. Before, the chat was a floating window and the typing box a bar under the workspace; that bar is the Blocks terminal's command line alone now ([e8bb5e8](https://github.com/mramdann/anbo-ai/commit/e8bb5e8db69cc894a63696bc6e0783285c03484e), [5304255](https://github.com/mramdann/anbo-ai/commit/5304255343593fc4b23b2b9ceadbb4878e8fbacd))
+* **ai:** every conversation has an approval level, picked beside the model: Ask (every change asks, as before), Auto (file changes inside the workspace folder run without asking; the shell still asks) and Yolo (nothing asks). A new conversation starts at Ask, the agent is told which level is on, and what the safety guard refuses is refused at every level without asking first ([6e10436](https://github.com/mramdann/anbo-ai/commit/6e10436c07b9899c65f9f13684a4309cdfb5f623), [4e4ba83](https://github.com/mramdann/anbo-ai/commit/4e4ba83fbedd5baa0dd7e38ce9e728edd35c7145), [187e59c](https://github.com/mramdann/anbo-ai/commit/187e59c48b489d5e39b01e8a409b546a7b61460f), [08900b8](https://github.com/mramdann/anbo-ai/commit/08900b8cbe830ebeeabdbe8079ef8e7acf5c536a))
+* **ai:** in plan mode the review of the queued changes has a back arrow to the chat and a Review button that opens it again, so the agent's answer can be read and a follow-up sent with the plan still open. A file queued earlier is the file a later step reads and edits, a new file no longer counts a removed line, and the review no longer covers a run at work or the panel's resize handle ([f881472](https://github.com/mramdann/anbo-ai/commit/f8814728074d4f41cbb35543de94d8f75a9788e7), [a01ecc6](https://github.com/mramdann/anbo-ai/commit/a01ecc68688497cb95bfb090d2545b73463188a0), [6285368](https://github.com/mramdann/anbo-ai/commit/628536810ac1ef09dcd075f53cb53b961a5234ce), [81bfcf1](https://github.com/mramdann/anbo-ai/commit/81bfcf1a05777dfae2043bab1be74149161a16dd))
+* **ai:** when the model's provider has sent nothing for a minute, the panel says so and counts the minutes ("No data from the model for 2 min"), where it used to show "Thinking..." alone for as long as it took ([4816b67](https://github.com/mramdann/anbo-ai/commit/4816b67ed54c00106149173ec306dec6ded77d9a))
+
+
+### Bug Fixes
+
+* **ai:** while you type in a terminal, an editor or a field, an approval's diff tab opens behind your tab instead of taking its place and its keys, and the card's "review in the diff tab" brings it forward ([56faa46](https://github.com/mramdann/anbo-ai/commit/56faa463229acbaae08a5334c452675a2e22a28b))
+* **ai:** answering an approval no longer moves the keyboard. Approve, Deny, Accept and Reject leave the cursor where you type, and the terminal that comes back into view when the diff tab closes no longer takes it out of the agent's typing box ([09ee723](https://github.com/mramdann/anbo-ai/commit/09ee7235961f0245f33fe9201838896e44975cb7))
+* **tabs:** after an approval is answered you are back on the tab you were on. Before, the last tab of the strip came into view ([4cb0c13](https://github.com/mramdann/anbo-ai/commit/4cb0c1326b1fd8578df77e3b6be96027d69d11c8))
+* **ai:** an approval's card names the file the run will really write and the folder a shell command will run in, also after you moved to another workspace while the agent worked ([cc45c73](https://github.com/mramdann/anbo-ai/commit/cc45c73d973726b555a139c12ce528e17d7d7844), [dc55d8e](https://github.com/mramdann/anbo-ai/commit/dc55d8e9420cd641fb0e341e54500615ccea2298))
+* **ai:** conversations that work at the same time each keep their own state, approvals and errors, and a message sent while an approval waits closes that approval instead of leaving the conversation unusable ([a94dd86](https://github.com/mramdann/anbo-ai/commit/a94dd868c49e357e8bfc9c05a2109a412bc672ca), [310f815](https://github.com/mramdann/anbo-ai/commit/310f815b19df486c423ec3c74de2b42193fa3603))
+* **ai:** a tool call that failed is shown as failed with its reason, not as done ([0623908](https://github.com/mramdann/anbo-ai/commit/062390809929805286c82f228d5b073e3ab79755))
+* **ai:** a deleted conversation no longer comes back after a restart (it happened when several were deleted at once) ([5eb38e9](https://github.com/mramdann/anbo-ai/commit/5eb38e909cb725f4c8f08baf8faac2a05dadd399))
+* **terminal:** a half-typed command in a Blocks terminal is still there after another kind of tab was in front ([30f8005](https://github.com/mramdann/anbo-ai/commit/30f8005656e5ffb81daaa6b1e85b95f1d0a6e788))
+* **deps:** cross-spawn 7.1.2, which closes the advisory GHSA-ghv9-86vm-4v8m. The package comes in with the AI SDK and with development tools and is not part of the app's own pages ([0605cf0](https://github.com/mramdann/anbo-ai/commit/0605cf057315d12823c5f3376de3808a6f83cd2d))
+
+
+### Performance Improvements
+
+* **ai:** a streaming answer is drawn at most every 50 ms and the working agent's spinners turn in steps: a long answer and a thinking agent cost less CPU ([717cca7](https://github.com/mramdann/anbo-ai/commit/717cca7d3f80d72f0411b54bc4d7b1483cc93270), [c3178cd](https://github.com/mramdann/anbo-ai/commit/c3178cd99f73f0a5fd21c9b161a389dbb7ad46c6))
+* **app:** the launch screen's backdrop moves only while you are in Anbo's window and moved the pointer in the last half minute, so an idle launch screen costs almost no CPU ([e3c6116](https://github.com/mramdann/anbo-ai/commit/e3c611639f9f0e0aff336e0eb980b25529a0aee1))
+
 ## [0.43.4](https://github.com/mramdann/anbo-ai/compare/v0.43.3...v0.43.4) (2026-11-30)
 
 
