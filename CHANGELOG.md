@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.44.1](https://github.com/mramdann/anbo-ai/compare/v0.44.0...v0.44.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **terminal:** when an agent closes its tab while you write to the built-in agent, or the shell of that tab ends, the terminal that comes into view no longer takes your keys. Before, what you went on typing went into that terminal's command line ([7996cf4](https://github.com/mramdann/anbo-ai/commit/7996cf4bf58d8d7397d149aeef9313681d78a999))
+* **ai:** an approval's diff tab opens behind the web page you type in when pages share the tab strip with your other tabs, and the card's "review in the diff tab" brings it forward. Before, it took the page's place and your keys went on into a page out of sight ([0ab4ebc](https://github.com/mramdann/anbo-ai/commit/0ab4ebc58a77b12d916b9f5c99b5aa2a11521e49))
+
 ## [0.44.0](https://github.com/mramdann/anbo-ai/compare/v0.43.4...v0.44.0) (2026-12-02)
 
 
