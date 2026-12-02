@@ -39,7 +39,10 @@ import {
   siblingLeafOf,
   swapLeafInDirection,
 } from "@/modules/terminal/lib/panes";
-import { tabShownUnasked } from "@/modules/terminal/lib/focusGuard";
+import {
+  tabClosedUnasked,
+  tabShownUnasked,
+} from "@/modules/terminal/lib/focusGuard";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { noteTabClosed } from "./closedTabs";
@@ -1586,6 +1589,16 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     for (const lid of toDispose) disposeSession(lid);
   }, []);
 
+  // A close that is not the user's own (an agent's, a shell that ended): a
+  // terminal that comes into view in its place leaves the keys where they are.
+  const closeTabUnasked = useCallback(
+    (id: number) => {
+      tabClosedUnasked(id, activeIdRef.current);
+      closeTab(id);
+    },
+    [closeTab],
+  );
+
   const updateTab = useCallback((id: number, patch: TabPatch) => {
     setTabs((t) => {
       let changed = false;
@@ -1781,6 +1794,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     setAiDiffStatus,
     closeAiDiffTab,
     closeTab,
+    closeTabUnasked,
     updateTab,
     selectByIndex,
     setLeafCwd,

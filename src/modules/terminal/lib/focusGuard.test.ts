@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { terminalMayTakeFocus } from "./focusGuard";
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 const body = { closest: () => null };
 
 function focusOn(active: unknown) {
@@ -152,6 +156,58 @@ describe("a terminal taking the focus as its tab comes into view", () => {
       expect(guard.shownTerminalMayTakeFocus()).toBe(false);
       user(input(place));
       expect(guard.shownTerminalMayTakeFocus()).toBe(true);
+    }
+  });
+
+  // An agent closed its terminal in view, or its shell ended: the terminal
+  // beside it took the focus, and what the user went on writing to the agent
+  // landed on a command line.
+  it("counts a tab closed by another hand as one that left the view unasked", () => {
+    guard.tabClosedUnasked(7, 7);
+    focusOn(COMPOSER);
+    expect(guard.shownTerminalMayTakeFocus()).toBe(false);
+    // The user's own exit leaves the focus nowhere: the next terminal takes it.
+    focusOn(null);
+    expect(guard.shownTerminalMayTakeFocus()).toBe(true);
+    focusOn(inside(".xterm", "textarea"));
+    expect(guard.shownTerminalMayTakeFocus()).toBe(true);
+  });
+
+  it("leaves a tab closed out of view alone", () => {
+    guard.tabClosedUnasked(7, 3);
+    focusOn(COMPOSER);
+    expect(guard.shownTerminalMayTakeFocus()).toBe(true);
+    expect(added).toEqual([]);
+  });
+
+  // Which closes are another hand's is wiring in the shell: an agent's close
+  // of its page or terminal, a spawn given up, a page that opened too late, a
+  // shell that ended, the built-in agent's close. The user's own stay plain.
+  it("is told by every close that is not the user's own", () => {
+    const tabs = readFileSync(
+      path.join(here, "../../tabs/lib/useTabs.ts"),
+      "utf8",
+    );
+    expect(tabs).toMatch(
+      /const closeTabUnasked = useCallback\(\s+\(id: number\) => \{\s+tabClosedUnasked\(id, activeIdRef\.current\);\s+closeTab\(id\);/,
+    );
+    const app = readFileSync(path.join(here, "../../../app/App.tsx"), "utf8");
+    for (const wired of [
+      /closeTabUnasked\(externalTabId\);/,
+      /closeTabUnasked\(payload\.tabId\);\s+automationTabSelection\.closed\(payload\.tabId\);/,
+      /discardSpawn: \(tabId\) => closeTabUnasked\(tabId\),/,
+      /closeTabUnasked\(tabId\);\s+automationTabSelection\.closed\(tabId\);/,
+      /if \(all\.length === 1\) clearTabs\(\);\s+else closeTabUnasked\(tab\.id\);/,
+      /closeTab: closeTabUnasked,/,
+    ]) {
+      expect(app).toMatch(wired);
+    }
+    for (const own of [
+      /browserRefs\.current\.delete\(id\);\s+closeTab\(id\);/,
+      /onCloseBrowserTab=\{closeTab\}/,
+      /close: closeTab,/,
+    ]) {
+      expect(app).toMatch(own);
     }
   });
 

@@ -387,6 +387,7 @@ export default function App() {
     openCommitHistoryTab,
     openCommitFileDiffTab,
     closeTab,
+    closeTabUnasked,
     updateTab,
     selectByIndex,
     setLeafCwd,
@@ -1947,7 +1948,7 @@ export default function App() {
         payload.deadline != null &&
         Date.now() > payload.deadline
       ) {
-        closeTab(externalTabId);
+        closeTabUnasked(externalTabId);
         reply({
           error:
             "The page opened after Anbo stopped waiting for it, so its tab was closed again. Try again.",
@@ -1996,7 +1997,7 @@ export default function App() {
     });
   }, [
     automationTabSelection,
-    closeTab,
+    closeTabUnasked,
     openBrowserTab,
     setActiveBrowserTabId,
     setActiveId,
@@ -2032,7 +2033,7 @@ export default function App() {
           return;
         }
       }
-      closeTab(payload.tabId);
+      closeTabUnasked(payload.tabId);
       automationTabSelection.closed(payload.tabId);
       reply({
         ok: true,
@@ -2041,7 +2042,7 @@ export default function App() {
         workspace: resolved.space.root,
       });
     });
-  }, [automationTabSelection, closeTab]);
+  }, [automationTabSelection, closeTabUnasked]);
 
   useEffect(() => {
     setBrowserPopupRequestHandler((payload) => {
@@ -2234,7 +2235,7 @@ export default function App() {
             openedTerminals,
             spawnedTerminals,
             getShellState: getTerminalSessionState,
-            discardSpawn: (tabId) => closeTab(tabId),
+            discardSpawn: (tabId) => closeTabUnasked(tabId),
             prepare: prepareTerminalAutomationSession,
             unpreparedReason: terminalAutomationRefusal,
             subscribeInput: subscribeTerminalInput,
@@ -2337,7 +2338,7 @@ export default function App() {
               ) {
                 return false;
               }
-              closeTab(tabId);
+              closeTabUnasked(tabId);
               automationTabSelection.closed(tabId);
               return true;
             },
@@ -2391,7 +2392,7 @@ export default function App() {
       setTerminalAutomationHandler(null);
       void servicePromise?.then((service) => service.dispose());
     };
-  }, [automationTabSelection, closeTab, newTabInSpace, setActiveId]);
+  }, [automationTabSelection, closeTabUnasked, newTabInSpace, setActiveId]);
 
   const splitActiveTabInDockview = useStableCallback(
     (position: "right" | "bottom") => {
@@ -2758,7 +2759,7 @@ export default function App() {
     if (!tab || tab.kind !== "terminal") return;
     if (leafIds(tab.paneTree).length === 1) {
       if (all.length === 1) clearTabs();
-      else closeTab(tab.id);
+      else closeTabUnasked(tab.id);
     } else {
       closePaneByLeaf(leafId);
     }
@@ -3266,7 +3267,7 @@ export default function App() {
     launchCwd,
     home,
     openBrowserTab,
-    closeTab,
+    closeTab: closeTabUnasked,
     showAiDiffTab,
     activeSpaceId: activeSpaceId ?? DEFAULT_SPACE_ID,
     activeBrowserTabIds,

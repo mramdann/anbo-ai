@@ -43,6 +43,15 @@ export function tabShownUnasked(): void {
 }
 
 /**
+ * A tab went away without the user closing it: an agent closed its page or
+ * its terminal, or a shell ended. When it was the tab in view, the one that
+ * takes its place came there by itself.
+ */
+export function tabClosedUnasked(closedId: number, inViewId: number): void {
+  if (closedId === inViewId) tabShownUnasked();
+}
+
+/**
  * Whether a terminal may take the focus as its tab comes into view. Always
  * when the user brought the tab there: a press on a tab's head leaves the
  * focus where it was, in the AI panel's box too. A tab that came by itself
