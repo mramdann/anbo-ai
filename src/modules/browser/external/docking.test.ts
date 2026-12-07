@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createWindowFront, type WindowFront } from "@/lib/windowFront";
 import {
   type AutoDockState,
@@ -8,6 +11,7 @@ import {
   type DockLayout,
   type DockStatus,
   dockMutationAffectsLayout,
+  followDock,
   handoverFrom,
   orderedLayout,
   panelLayout,
@@ -146,6 +150,215 @@ describe("where the user is", () => {
     front.note({ front: true, seq: 7 });
     front.note({ front: true, seq: 8 });
     expect(onPage).toHaveBeenCalledTimes(3);
+  });
+});
+
+// The dock shows its page within some ms of the attach's answer, and the
+// answer to a status call is a fetch, slower than an event: the two cross.
+// Round 157: an answer made while the dock still measured landed after the
+// news that the page is shown, and the panel stayed on "Opening the page"
+// under a page in full view (6 of 10 with the answer held 150 ms).
+describe("following what a dock says of itself", () => {
+  const RELEASED = "anbo:browser-dock-released";
+  const STATE = "anbo:browser-dock-state";
+  const settled = () => new Promise<void>((resolve) => setTimeout(resolve));
+  const measuring: DockStatus = {
+    dockId: "d1",
+    live: false,
+    reason: "measuring",
+  };
+  const shown: DockStatus = { dockId: "d1", live: true, reason: null };
+
+  function follow() {
+    const made: Array<{
+      event: string;
+      exist: () => void;
+      fail: (cause: unknown) => void;
+    }> = [];
+    const gone: string[] = [];
+    const say = new Map<string, (payload: unknown) => void>();
+    const hear = <T>(event: string, heard: (payload: T) => void) =>
+      new Promise<() => void>((resolve, reject) => {
+        made.push({
+          event,
+          exist: () => {
+            say.set(event, heard as (payload: unknown) => void);
+            resolve(() => gone.push(event));
+          },
+          fail: reject,
+        });
+      });
+    const answers: Array<(status: DockStatus) => void> = [];
+    const status = vi.fn(
+      () =>
+        new Promise<DockStatus>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const sink = {
+      state: vi.fn(),
+      released: vi.fn(),
+      status: vi.fn(),
+      failed: vi.fn(),
+    };
+    const stop = followDock({ tabId: 7, dockId: "d1" }, { hear, status }, sink);
+    const exist = async () => {
+      for (const one of made) one.exist();
+      await settled();
+    };
+    return { made, gone, say, status, answers, sink, stop, exist };
+  }
+
+  // A change between the answer and the first event heard would be lost.
+  it("asks for the status only once both listeners exist", async () => {
+    const dock = follow();
+    await settled();
+    expect(dock.made.map((one) => one.event)).toEqual([RELEASED, STATE]);
+    expect(dock.status).not.toHaveBeenCalled();
+    dock.made[0].exist();
+    await settled();
+    expect(dock.status).not.toHaveBeenCalled();
+    dock.made[1].exist();
+    await settled();
+    expect(dock.status).toHaveBeenCalledTimes(1);
+  });
+
+  // The dock showed its page before the attach's answer told the panel which
+  // dock it has: no listener heard that, and only the status says so.
+  it("takes the answer for a page shown before the panel knew its dock", async () => {
+    const dock = follow();
+    await dock.exist();
+    dock.answers[0](shown);
+    await settled();
+    expect(dock.sink.status).toHaveBeenCalledWith(shown);
+    expect(dock.sink.state).not.toHaveBeenCalled();
+  });
+
+  it("keeps a page shown that an older answer says is still measured", async () => {
+    const dock = follow();
+    await dock.exist();
+    dock.say.get(STATE)?.({
+      tabId: 7,
+      dockId: "d1",
+      live: true,
+      reason: null,
+    });
+    expect(dock.sink.state).toHaveBeenCalledWith(true, null);
+    dock.answers[0](measuring);
+    await settled();
+    expect(dock.sink.status).not.toHaveBeenCalled();
+  });
+
+  it("keeps a dock released that an older answer says is held", async () => {
+    const dock = follow();
+    await dock.exist();
+    dock.say.get(RELEASED)?.({ tabId: 7, dockId: "d1", takenOver: true });
+    expect(dock.sink.released).toHaveBeenCalledWith(true);
+    dock.answers[0](shown);
+    await settled();
+    expect(dock.sink.status).not.toHaveBeenCalled();
+
+    const moved = follow();
+    await moved.exist();
+    moved.say.get(RELEASED)?.({ tabId: 7, dockId: "d1" });
+    expect(moved.sink.released).toHaveBeenCalledWith(false);
+  });
+
+  // Another tab's dock, or the dock this tab had before, is no news of this
+  // one: the answer still stands.
+  it("hears its own tab and dock only", async () => {
+    const dock = follow();
+    await dock.exist();
+    dock.say.get(STATE)?.({ tabId: 8, dockId: "d1", live: true, reason: null });
+    dock.say.get(STATE)?.({ tabId: 7, dockId: "d0", live: true, reason: null });
+    dock.say.get(RELEASED)?.({ tabId: 8, dockId: "d1" });
+    expect(dock.sink.state).not.toHaveBeenCalled();
+    expect(dock.sink.released).not.toHaveBeenCalled();
+    dock.answers[0](measuring);
+    await settled();
+    expect(dock.sink.status).toHaveBeenCalledWith(measuring);
+
+    const other = follow();
+    await other.exist();
+    other.answers[0]({ dockId: "d2", live: true, reason: null });
+    await settled();
+    expect(other.sink.status).not.toHaveBeenCalled();
+  });
+
+  it("says nothing once stopped, and lets its listeners go", async () => {
+    const dock = follow();
+    await dock.exist();
+    dock.stop();
+    await settled();
+    expect([...dock.gone].sort()).toEqual([RELEASED, STATE]);
+    dock.say.get(STATE)?.({
+      tabId: 7,
+      dockId: "d1",
+      live: true,
+      reason: null,
+    });
+    dock.say.get(RELEASED)?.({ tabId: 7, dockId: "d1" });
+    dock.answers[0](shown);
+    await settled();
+    expect(dock.sink.state).not.toHaveBeenCalled();
+    expect(dock.sink.released).not.toHaveBeenCalled();
+    expect(dock.sink.status).not.toHaveBeenCalled();
+  });
+
+  it("lets go of listeners that come to exist after it stopped, and asks nothing", async () => {
+    const dock = follow();
+    dock.stop();
+    await dock.exist();
+    expect([...dock.gone].sort()).toEqual([RELEASED, STATE]);
+    expect(dock.status).not.toHaveBeenCalled();
+  });
+
+  it("reports a listener that could not be set, and asks all the same", async () => {
+    const dock = follow();
+    dock.made[0].fail(new Error("no listener"));
+    dock.made[1].exist();
+    await settled();
+    expect(dock.sink.failed).toHaveBeenCalledTimes(1);
+    expect(dock.status).toHaveBeenCalledTimes(1);
+    dock.answers[0](shown);
+    await settled();
+    expect(dock.sink.status).toHaveBeenCalledWith(shown);
+  });
+
+  it("leaves a status that could not be asked alone", async () => {
+    const sink = {
+      state: vi.fn(),
+      released: vi.fn(),
+      status: vi.fn(),
+      failed: vi.fn(),
+    };
+    followDock(
+      { tabId: 7, dockId: "d1" },
+      {
+        hear: () => Promise.resolve(() => {}),
+        status: () => Promise.reject(new Error("Dock registry unavailable")),
+      },
+      sink,
+    );
+    await settled();
+    expect(sink.status).not.toHaveBeenCalled();
+    expect(sink.failed).not.toHaveBeenCalled();
+  });
+
+  // The panel's own effect is this and nothing beside it: a status answer
+  // applied on its own there is the fault again.
+  it("is how the panel follows its dock, and the only way", () => {
+    const source = readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "docking.ts"),
+      "utf8",
+    );
+    const hook = source.slice(
+      source.indexOf("export function useBrowserDock("),
+    );
+    expect(hook.match(/followDock\(/g)).toHaveLength(1);
+    expect(hook.match(/call\("status", null\)/g)).toHaveLength(2);
+    expect(hook).toContain('status: () => call("status", null),');
+    expect(hook.match(/listen</g)).toHaveLength(1);
   });
 });
 

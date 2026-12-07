@@ -456,6 +456,80 @@ function subscribeAnboFocus(listener: () => void) {
   };
 }
 
+type DockReleased = { tabId: number; dockId: string; takenOver?: boolean };
+type DockState = {
+  tabId: number;
+  dockId: string;
+  live: boolean;
+  reason: string | null;
+};
+
+/** Follows what one dock says of itself: its events, and one status answer
+ * for what happened before the listeners existed. The dock shows its page
+ * within some ms of the attach's answer, and an answer is a fetch, slower
+ * than an event by a few ms and by more on a busy machine, so the two cross:
+ *
+ * - The status is asked only once the listeners exist: no change falls
+ *   between the answer and the first event heard.
+ * - An answer an event overtook is dropped. It was made before that event,
+ *   and applied after it, it took a page the dock shows back to "measuring"
+ *   for good, as nothing changes in the dock again (round 157: about one
+ *   attach in twenty, and the panel never knew its page was shown).
+ */
+export function followDock(
+  dock: { tabId: number; dockId: string },
+  source: {
+    hear: <T>(
+      event: string,
+      heard: (payload: T) => void,
+    ) => Promise<() => void>;
+    status: () => Promise<DockStatus>;
+  },
+  sink: {
+    state: (live: boolean, reason: string | null) => void;
+    released: (takenOver: boolean) => void;
+    status: (status: DockStatus) => void;
+    failed: (cause: unknown) => void;
+  },
+): () => void {
+  let stopped = false;
+  let overtaken = false;
+  const own = (payload: { tabId: number; dockId: string }) =>
+    !stopped && payload.tabId === dock.tabId && payload.dockId === dock.dockId;
+  const listeners = [
+    source.hear<DockReleased>("anbo:browser-dock-released", (payload) => {
+      if (!own(payload)) return;
+      overtaken = true;
+      sink.released(Boolean(payload.takenOver));
+    }),
+    source.hear<DockState>("anbo:browser-dock-state", (payload) => {
+      if (!own(payload)) return;
+      overtaken = true;
+      sink.state(payload.live, payload.reason);
+    }),
+  ];
+  void Promise.allSettled(listeners)
+    .then((set) => {
+      if (stopped) return null;
+      for (const one of set)
+        if (one.status === "rejected") sink.failed(one.reason);
+      return source.status();
+    })
+    .then((status) => {
+      if (status && !stopped && !overtaken && status.dockId === dock.dockId)
+        sink.status(status);
+    })
+    .catch(() => {});
+  return () => {
+    stopped = true;
+    for (const listener of listeners)
+      void listener.then(
+        (unlisten) => unlisten(),
+        () => {},
+      );
+  };
+}
+
 function presentedNow(): boolean {
   return (
     isWindowPresentationDocumentVisible(
@@ -648,66 +722,32 @@ export function useBrowserDock(tab: BrowserTab, visible: boolean) {
 
   useEffect(() => {
     if (!dockId) return;
-    let cancelled = false;
-    const listeners = [
-      listen<{ tabId: number; dockId: string; takenOver?: boolean }>(
-        "anbo:browser-dock-released",
-        ({ payload }) => {
-          if (
-            !cancelled &&
-            payload.tabId === tab.id &&
-            payload.dockId === dockId
-          ) {
-            apply({ dockId: null, live: false, reason: null });
-            // The page left the dock in the browser; taking it straight back
-            // would fight whoever moved it. A tab of the same browser that
-            // took the dock window over is no such fight, and this panel may
-            // be in view again already: a click back on it the moment a new
-            // tab's page arrived used to leave it on "went back" for good.
-            // Beside a shown panel that holds the page, it still waits.
-            if (!payload.takenOver) setHold("moved");
-          }
+    return followDock(
+      { tabId: tab.id, dockId },
+      {
+        hear: <T>(event: string, heard: (payload: T) => void) =>
+          listen<T>(event, ({ payload }) => heard(payload)),
+        status: () => call("status", null),
+      },
+      {
+        state: (shown, why) => {
+          setLive(shown);
+          setReason(why);
         },
-      ),
-      listen<{
-        tabId: number;
-        dockId: string;
-        live: boolean;
-        reason: string | null;
-      }>("anbo:browser-dock-state", ({ payload }) => {
-        if (
-          !cancelled &&
-          payload.tabId === tab.id &&
-          payload.dockId === dockId
-        ) {
-          setLive(payload.live);
-          setReason(payload.reason);
-        }
-      }),
-    ];
-    // A state change can land before these listeners exist.
-    void call("status", null)
-      .then((status) => {
-        if (!cancelled && status.dockId === dockId) apply(status);
-      })
-      .catch(() => {});
-    for (const listener of listeners)
-      void listener.then(
-        (unlisten) => {
-          if (cancelled) unlisten();
+        released: (takenOver) => {
+          apply({ dockId: null, live: false, reason: null });
+          // The page left the dock in the browser; taking it straight back
+          // would fight whoever moved it. A tab of the same browser that
+          // took the dock window over is no such fight, and this panel may
+          // be in view again already: a click back on it the moment a new
+          // tab's page arrived used to leave it on "went back" for good.
+          // Beside a shown panel that holds the page, it still waits.
+          if (!takenOver) setHold("moved");
         },
-        (cause) => {
-          if (!cancelled) setError(String(cause));
-        },
-      );
-    return () => {
-      cancelled = true;
-      for (const listener of listeners)
-        void listener.then(
-          (unlisten) => unlisten(),
-          () => {},
-        );
-    };
+        status: apply,
+        failed: (cause) => setError(String(cause)),
+      },
+    );
   }, [dockId, tab.id, call, apply]);
 
   // The tab holding the dock gives it up when another tab needs it.
