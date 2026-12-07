@@ -187,8 +187,13 @@ export function AiDiffPane({
         </div>
         {status === "pending" ? (
           // Like a card's answers, a press here leaves the keyboard where it
-          // is: in the AI panel's box, for one who writes to the agent.
-          <div className="flex shrink-0 items-center gap-1.5">
+          // is: in the AI panel's box, for one who writes to the agent. From
+          // a web page beside the diff the keyboard goes back into the page
+          // (`data-ai-diff-answer`, diffTabPlan).
+          <div
+            data-ai-diff-answer
+            className="flex shrink-0 items-center gap-1.5"
+          >
             <Button
               size="sm"
               variant="default"

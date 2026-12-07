@@ -12,6 +12,7 @@ import {
   type DockStatus,
   dockMutationAffectsLayout,
   followDock,
+  givePageKeyboard,
   handoverFrom,
   orderedLayout,
   panelLayout,
@@ -150,6 +151,55 @@ describe("where the user is", () => {
     front.note({ front: true, seq: 7 });
     front.note({ front: true, seq: 8 });
     expect(onPage).toHaveBeenCalledTimes(3);
+  });
+});
+
+// Round 157: an answer to an ask pressed from the page the dock shows left
+// the user's keys in Anbo's own window. The page takes them back, and the
+// watch says whether it did.
+describe("the keyboard going back into the page the dock shows", () => {
+  const settled = () => new Promise<void>((resolve) => setTimeout(resolve));
+  // The press on the answer brought Anbo's own window in front; `after` is
+  // Windows' word once the page was handed the keyboard.
+  const watch = (after: WindowFront) => {
+    const request = vi.fn().mockResolvedValue(after);
+    const front = createWindowFront(() => {}, request);
+    front.note({ front: true, page: false, seq: after.seq - 1 });
+    return { front, request };
+  };
+
+  it("leaves the user in the page that took it", async () => {
+    const { front, request } = watch({ front: true, page: true, seq: 5 });
+    const focus = vi.fn().mockResolvedValue({});
+    const left = vi.fn();
+    givePageKeyboard(focus, front, left)();
+    await settled();
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(left).not.toHaveBeenCalled();
+  });
+
+  // Windows refused the hand-over, or the dock was gone: the keyboard is in
+  // Anbo's own window still, and so is the user.
+  it("says the user left a page that did not take it", async () => {
+    const { front } = watch({ front: true, page: false, seq: 5 });
+    const left = vi.fn();
+    givePageKeyboard(vi.fn().mockResolvedValue({}), front, left)();
+    await settled();
+    expect(left).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so without the watch when the dock could not be asked", async () => {
+    const { front, request } = watch({ front: true, page: true, seq: 5 });
+    const left = vi.fn();
+    givePageKeyboard(
+      vi.fn().mockRejectedValue(new Error("Dock identity changed")),
+      front,
+      left,
+    )();
+    await settled();
+    expect(request).not.toHaveBeenCalled();
+    expect(left).toHaveBeenCalledTimes(1);
   });
 });
 

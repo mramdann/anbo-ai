@@ -131,4 +131,20 @@ describe("the answers to an ask", () => {
       expect(tag, label).toContain(call);
     }
   });
+
+  // Pressed from a web page beside the diff, they give the page its keyboard
+  // back as the card's do (diffTabPlan): the row of the two is marked, and
+  // only that, or a press into the diff's text would count as an answer.
+  it("are marked as answers in the diff tab, and only they", () => {
+    const source = readFileSync(
+      path.join(here, "../../editor/AiDiffPane.tsx"),
+      "utf8",
+    );
+    expect(source.match(/^\s+data-ai-diff-answer\r?$/gm)).toHaveLength(1);
+    const row = source.slice(source.search(/^\s+data-ai-diff-answer\r?$/m));
+    const end = row.indexOf("</div>");
+    expect(row.slice(0, end)).toContain("onClick={onAccept}");
+    expect(row.slice(0, end)).toContain("onClick={onReject}");
+    expect(row.slice(0, end)).not.toContain("<CodeMirror");
+  });
 });

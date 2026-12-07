@@ -119,6 +119,8 @@ pub struct Request {
 #[serde(rename_all = "camelCase")]
 enum Action {
     Attach,
+    /// The page the dock shows takes the user's keyboard back.
+    Focus,
     Layout,
     Release,
     Status,
@@ -602,6 +604,16 @@ fn front_next(packed: u64, seen: Option<Input>) -> Option<u64> {
         Input::Page => 3,
     };
     (packed & 3 != state).then(|| (((packed >> 2) + 1) << 2) | state)
+}
+
+/// Whether the page the dock shows takes the user's keyboard back (the
+/// `Focus` action). The user answered an ask in Anbo from that page: the
+/// press brought Anbo's own window in front, and their next keys belong where
+/// they were typing. Only out of Anbo's window, and only into a page the dock
+/// shows: from another app it would bring a browser window over what they
+/// went on to, and a page out of view would take their keys out of sight.
+fn page_takes_keyboard(user: Option<Input>, shown: bool) -> bool {
+    shown && user == Some(Input::Anbo)
 }
 
 pub fn front<R: tauri::Runtime>(app: &AppHandle<R>) -> Front {
@@ -1929,6 +1941,20 @@ mod native {
         }
     }
 
+    /// Hands the foreground to the dock's browser window
+    /// (`page_takes_keyboard`), which puts the keyboard where the user left
+    /// it in the page. Anbo stays above that window meanwhile: an activation
+    /// raises it, and its compositor child would cover Anbo's header.
+    fn give_keyboard(host: usize, browser: HWND, shown: bool) {
+        if !page_takes_keyboard(user_in(HWND(host as *mut _)), shown) {
+            return;
+        }
+        let above = KeepInFront::new(host);
+        let _ = unsafe { SetForegroundWindow(browser) };
+        drop(above);
+        note_front();
+    }
+
     fn status(dock: &Dock) -> Status {
         Status {
             dock_id: Some(dock.lease.token.clone()),
@@ -2007,6 +2033,14 @@ mod native {
                     let current = status(dock);
                     drop(state);
                     signal();
+                    return Ok(current);
+                }
+                Action::Focus => {
+                    let (host, browser) = (dock.host, dock.lease.hwnd());
+                    let shown = dock.committed && dock.status.0;
+                    let current = status(dock);
+                    drop(state);
+                    give_keyboard(host, browser, shown);
                     return Ok(current);
                 }
                 _ => {}
@@ -2362,6 +2396,27 @@ mod tests {
             serde_json::to_value(front_value(back).unwrap()).unwrap(),
             serde_json::json!({"front": true, "page": false, "seq": 3})
         );
+    }
+
+    #[test]
+    fn the_docked_page_takes_the_keyboard_back_only_from_anbo_and_only_in_view() {
+        // Round 157: an answer to an ask pressed from the page the dock shows
+        // left the user's keys in Anbo's own window.
+        assert!(page_takes_keyboard(Some(Input::Anbo), true));
+        // A page out of view would take their keys out of sight.
+        assert!(!page_takes_keyboard(Some(Input::Anbo), false));
+        // From another app it would bring a browser window over that app.
+        assert!(!page_takes_keyboard(Some(Input::Elsewhere), true));
+        // In the page already, and in the middle of a switch: nothing to do.
+        assert!(!page_takes_keyboard(Some(Input::Page), true));
+        assert!(!page_takes_keyboard(None, true));
+        // The main window asks for it by this name.
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "tabId": 7, "connectionId": "c", "selectionId": "s",
+            "dockId": "d", "action": "focus"
+        }))
+        .unwrap();
+        assert!(matches!(request.action, Action::Focus));
     }
 
     #[test]

@@ -27,7 +27,9 @@ import { toast } from "sonner";
 import { useAgentCallsign } from "@/modules/agents/lib/agentCallsign";
 import {
   noteUserInPage,
+  noteUserLeftPage,
   noteUserUsedBrowserTab,
+  registerPageKeyboard,
 } from "@/modules/tabs/lib/browserTabShow";
 import { BROWSER_PANEL_ATTRIBUTE } from "@/modules/tabs/lib/dockContentArea";
 import { useTheme } from "@/modules/theme";
@@ -73,6 +75,7 @@ import {
   browserDesignSet,
   browserDesignTheme,
   browserEmbedDispatch,
+  browserEmbedFocus,
   browserEmbedInsertText,
   browserEmbedNavigate,
   browserEmbedRelease,
@@ -865,6 +868,9 @@ export const BrowserPane = memo(
     // see that this panel is the one in use. WebView2 says so; pass it on —
     // but only while the pane is shown, since a page focused out of sight
     // (automation typing into a background tab) must not pull the tab forward.
+    // While it is shown the page can also take the keyboard back: an answer
+    // to an ask pressed from it moved the keyboard into the shell's document
+    // (diffTabPlan.ts). Out of view it is no page the user is in.
     useEffect(() => {
       if (!native || !visible) return;
       let unlisten: UnlistenFn | undefined;
@@ -872,15 +878,24 @@ export const BrowserPane = memo(
       void listen<BrowserFocusEvent>(BROWSER_FOCUS_EVENT, ({ payload }) => {
         if (!isOwnBrowserFocusEvent(payload, id, ownerIdRef.current)) return;
         noteUserUsedBrowserTab(id);
-        noteUserInPage();
+        noteUserInPage(id);
         onActivateRef.current?.();
       }).then((stop) => {
         if (alive) unlisten = stop;
         else stop();
       });
+      const stopKeyboard = registerPageKeyboard(id, () => {
+        void browserEmbedFocus(id, ownerIdRef.current)
+          .catch(() => false)
+          .then((taken) => {
+            if (!taken) noteUserLeftPage(id);
+          });
+      });
       return () => {
         alive = false;
         unlisten?.();
+        stopKeyboard();
+        noteUserLeftPage(id);
       };
     }, [id, native, visible]);
 

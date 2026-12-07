@@ -24,7 +24,10 @@ import {
 } from "@/modules/browser/nativeVisibility";
 import type { BrowserTab } from "@/modules/tabs";
 import {
+  noteUserInPage,
+  noteUserLeftPage,
   noteUserUsedBrowserTab,
+  registerPageKeyboard,
   subscribeBrowserTabShown,
 } from "@/modules/tabs/lib/browserTabShow";
 import { invoke } from "@tauri-apps/api/core";
@@ -456,6 +459,24 @@ function subscribeAnboFocus(listener: () => void) {
   };
 }
 
+/** Hands the user's keyboard to the page the dock shows (`focus`), then has
+ * the watch say whether the page took it: Windows can refuse the hand-over,
+ * and the dock can be gone by then. A page that did not take it is none the
+ * user is in (`left`). */
+export function givePageKeyboard(
+  focus: () => Promise<unknown>,
+  front: { ask: () => Promise<unknown>; onPage: () => boolean },
+  left: () => void,
+): () => void {
+  return () => {
+    void focus()
+      .then(() => front.ask())
+      .then(() => {
+        if (!front.onPage()) left();
+      }, left);
+  };
+}
+
 type DockReleased = { tabId: number; dockId: string; takenOver?: boolean };
 type DockState = {
   tabId: number;
@@ -639,12 +660,18 @@ export function useBrowserDock(tab: BrowserTab, visible: boolean) {
   // A tab an agent drove is left out: Anbo itself puts the input into such a
   // page when it shows it for the agent's click, and that is no word of the
   // user's about any page.
+  //
+  // Whose tab it is makes no difference to where the keyboard is: the watch
+  // says "page" only for the user's own input (an agent's click and fill on
+  // a docked page leave the foreground with Anbo, measured in round 157), so
+  // every page says that the user is in it (`noteUserInPage`).
   const liveRef = useRef(live);
   liveRef.current = live;
   useEffect(() => {
     const onPage = () => {
-      if (liveRef.current && !browserTabEverDriven(tab.id))
-        noteUserUsedBrowserTab(tab.id);
+      if (!liveRef.current) return;
+      if (!browserTabEverDriven(tab.id)) noteUserUsedBrowserTab(tab.id);
+      noteUserInPage(tab.id);
     };
     pageListeners.add(onPage);
     return () => {
@@ -655,9 +682,33 @@ export function useBrowserDock(tab: BrowserTab, visible: boolean) {
   // in the dock's page already: a tab their own click there opened. Nothing
   // changes in front of Windows then, so the watch has no news of it.
   useEffect(() => {
-    if (live && windowFront.onPage() && !browserTabEverDriven(tab.id))
-      noteUserUsedBrowserTab(tab.id);
+    if (!live || !windowFront.onPage()) return;
+    if (!browserTabEverDriven(tab.id)) noteUserUsedBrowserTab(tab.id);
+    noteUserInPage(tab.id);
   }, [live, tab.id]);
+  // While the dock shows the page, the page can take the keyboard back: an
+  // answer to an ask pressed from it brought Anbo's own window in front
+  // (diffTabPlan.ts). A page the dock no longer shows is none the user is in.
+  useEffect(() => {
+    if (!live) return;
+    return registerPageKeyboard(
+      tab.id,
+      givePageKeyboard(
+        () => call("focus", dockId),
+        windowFront,
+        () => noteUserLeftPage(tab.id),
+      ),
+    );
+  }, [call, dockId, live, tab.id]);
+  useEffect(() => {
+    if (!live) return;
+    return () => noteUserLeftPage(tab.id);
+  }, [live, tab.id]);
+  // Nor is a page they left for another program: the press that brings them
+  // back into Anbo's own window is no answer in passing from that page.
+  useEffect(() => {
+    if (!focused) noteUserLeftPage(tab.id);
+  }, [focused, tab.id]);
 
   const measure = useCallback(() => {
     const rect = surface.current?.getBoundingClientRect();

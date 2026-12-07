@@ -68,20 +68,64 @@ export function subscribeUserUsedBrowserTab(
   };
 }
 
-const inPageListeners = new Set<() => void>();
+const inPageListeners = new Set<(tabId: number) => void>();
 
-/** The keyboard went into a web page of the embedded browser, as WebView2
- * says when the user goes into one. An agent's click or fill does not say it,
- * and nothing of the page's keys or presses reaches the shell's document. */
-export function noteUserInPage(): void {
-  for (const listener of inPageListeners) listener();
+/** The keyboard went into a tab's web page: a page of the embedded browser,
+ * as WebView2 says when the user goes into one, or the page a docked Chrome
+ * or Edge shows, as the dock's foreground watch says. An agent's click or
+ * fill says neither, and nothing of the page's keys or presses reaches the
+ * shell's document. */
+export function noteUserInPage(tabId: number): void {
+  for (const listener of inPageListeners) listener(tabId);
 }
 
-export function subscribeUserInPage(listener: () => void): () => void {
+export function subscribeUserInPage(
+  listener: (tabId: number) => void,
+): () => void {
   inPageListeners.add(listener);
   return () => {
     inPageListeners.delete(listener);
   };
+}
+
+const leftPageListeners = new Set<(tabId: number) => void>();
+
+/** The tab's page is none the user can be in any more: it went out of view,
+ * or they went on from a docked page into another program. */
+export function noteUserLeftPage(tabId: number): void {
+  for (const listener of leftPageListeners) listener(tabId);
+}
+
+export function subscribeUserLeftPage(
+  listener: (tabId: number) => void,
+): () => void {
+  leftPageListeners.add(listener);
+  return () => {
+    leftPageListeners.delete(listener);
+  };
+}
+
+const pageKeyboards = new Map<number, () => void>();
+
+/** The pane that shows a tab's page says how the keyboard gets back into it,
+ * for as long as it shows the page. */
+export function registerPageKeyboard(
+  tabId: number,
+  give: () => void,
+): () => void {
+  pageKeyboards.set(tabId, give);
+  return () => {
+    if (pageKeyboards.get(tabId) === give) pageKeyboards.delete(tabId);
+  };
+}
+
+/** Gives the keyboard back to the page the user was in. False when no pane
+ * shows that page any more: the keyboard stays where it is. */
+export function returnKeyboardToPage(tabId: number): boolean {
+  const give = pageKeyboards.get(tabId);
+  if (!give) return false;
+  give();
+  return true;
 }
 
 let shower: { spaceId: string; show: Show } | null = null;

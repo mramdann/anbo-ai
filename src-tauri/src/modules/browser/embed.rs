@@ -2523,6 +2523,37 @@ pub async fn browser_embed_url(
         .map_err(|error| error.to_string())
 }
 
+/// Puts the keyboard into the tab's page, for a user who answered an ask from
+/// it: their press on the answer took the keyboard into the shell's document
+/// (round 157). WebView2 then says that the page took the focus, as it does
+/// for their own click into it. False when the page is not this pane's.
+#[tauri::command]
+pub async fn browser_embed_focus(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    tab_id: i64,
+    instance_id: String,
+    owner_id: String,
+) -> Result<bool, String> {
+    ensure_main_window(&window)?;
+    validate_tab_id(tab_id)?;
+    validate_token(&instance_id)?;
+    validate_token(&owner_id)?;
+    let webview = {
+        let _lifecycle = LIFECYCLE_LOCK.lock().await;
+        ensure_current_instance(&instance_id)?;
+        if !is_active(tab_id, &instance_id, Some(&owner_id)) {
+            return Ok(false);
+        }
+        app.get_webview(&embed_label(tab_id))
+    };
+    let Some(webview) = webview else {
+        return Ok(false);
+    };
+    webview.set_focus().map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn browser_embed_insert_text(
     app: tauri::AppHandle,

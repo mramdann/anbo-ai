@@ -355,6 +355,20 @@ export async function browserEmbedUrl(
   });
 }
 
+/** Puts the keyboard into the tab's page. False when the page is not this
+ * pane's to show. */
+export async function browserEmbedFocus(
+  tabId: number,
+  ownerId: string,
+): Promise<boolean> {
+  await ensureBrowserSession();
+  return invoke<boolean>("browser_embed_focus", {
+    tabId,
+    instanceId: BROWSER_INSTANCE_ID,
+    ownerId,
+  });
+}
+
 export async function browserEmbedInsertText(
   tabId: number,
   ownerId: string,
