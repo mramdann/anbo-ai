@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.44.2](https://github.com/mramdann/anbo-ai/compare/v0.44.1...v0.44.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ai:** when you answer an approval with the mouse while you work in a web page (Approve or Deny on the card, Accept or Reject in the diff tab), the keyboard goes back to that page, and the next approval's diff tab still opens behind it. An approval's diff tab now also waits behind a page of a docked Chrome or Edge you type in. Before, your next keys went into the agent's typing box, and the diff tab took the docked page's place ([1b2c6fb](https://github.com/mramdann/anbo-ai/commit/1b2c6fbb08044e232573b690c423e54db378a8fc))
+* **browser:** Anbo no longer leaves its own panel on "Opening the page" under a docked Chrome or Edge page that is already on the screen. Before, about one docking in thirty ended that way, and Anbo then did not treat the page as shown ([b123f2c](https://github.com/mramdann/anbo-ai/commit/b123f2c8b125587dd4d7717242505950349c592c))
+
 ## [0.44.1](https://github.com/mramdann/anbo-ai/compare/v0.44.0...v0.44.1) (2026-12-02)
 
 
