@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.44.2](https://github.com/mramdann/anbo-ai/compare/v0.44.1...v0.44.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ai:** an answer pressed from a web page gives the keyboard back to the page ([1b2c6fb](https://github.com/mramdann/anbo-ai/commit/1b2c6fbb08044e232573b690c423e54db378a8fc))
+* **browser:** a docked page's panel is not left on "Opening the page" by a late answer ([b123f2c](https://github.com/mramdann/anbo-ai/commit/b123f2c8b125587dd4d7717242505950349c592c))
+
 ## [0.44.1](https://github.com/mramdann/anbo-ai/compare/v0.44.0...v0.44.1) (2026-12-02)
 
 
