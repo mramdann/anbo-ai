@@ -4,6 +4,8 @@
     "windows": [
       {
         "label": "main",
+        "minWidth": 420,
+        "minHeight": 280,
         "decorations": false,
         "transparent": true
       }
