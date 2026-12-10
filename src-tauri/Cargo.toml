@@ -148,8 +148,8 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
 
-# tao 0.37.1 with one change: its Windows event loop runner is shared through an
-# Arc, not an Rc (vendor/tao/PATCH.md). Drop this once tao does the same.
+# tao 0.38.0 with one change: its Windows event loop runner is shared through an
+# Arc, not an Rc. vendor/tao/PATCH.md says when this can go.
 [patch.crates-io]
 tao = { path = "vendor/tao" }
 
