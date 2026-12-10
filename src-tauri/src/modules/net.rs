@@ -34,7 +34,13 @@ const MAX_REDIRECTS: usize = 10;
 /// wins, and the other finds it in place.
 pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // rustls 0.23.48 deprecates ring's provider because it has no
+        // post-quantum key exchange. The other provider, aws-lc-rs, needs a C
+        // toolchain in every build, and tauri-plugin-updater installs ring's
+        // as well, so ring stays until the updater moves.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
     }
     reqwest::Client::builder()
 }
