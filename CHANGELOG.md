@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.44.3](https://github.com/mramdann/anbo-ai/compare/v0.44.2...v0.44.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** move to Tauri 2.13.0, with tao 0.38.0 vendored ([72b0cad](https://github.com/mramdann/anbo-ai/commit/72b0cadb87d6c2253d14aacfaf293cf1846fd385))
+* **deps:** take the Dependabot updates of Dec 10, all but Tauri 2.13 ([273f703](https://github.com/mramdann/anbo-ai/commit/273f703a671f85395c6731fe4e18efa33b801acf))
+* **window:** the main window is named Anbo from its start on Linux ([79a1330](https://github.com/mramdann/anbo-ai/commit/79a1330a20bb274704e7080a0aabd2f35a50379e))
+* **window:** the main window keeps its smallest size on Windows and Linux ([7e21a06](https://github.com/mramdann/anbo-ai/commit/7e21a0601c67c3dc2262c2ee4dae7835ece766c7))
+
 ## [0.44.2](https://github.com/mramdann/anbo-ai/compare/v0.44.1...v0.44.2) (2026-12-08)
 
 
