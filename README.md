@@ -2,12 +2,12 @@
   <img src="public/logo.svg" width="144" height="144" alt="Anbo" />
   <h1>Anbo</h1>
 
-  <p><strong>Lightweight Terminal-first AI-native dev workspace.</strong></p>
+  <p><strong>A lightweight, terminal-first workspace for AI coding agents.</strong></p>
 
   <p>
     <img src="https://img.shields.io/github/v/release/mramdann/anbo-ai?label=version&color=blue" alt="version" />
-    <img src="https://img.shields.io/github/downloads/mramdann/anbo-ai/total?label=downloads&color=blue" alt="downloads" />
-    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="platform" />
+    <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="license: Apache-2.0" />
+    <img src="https://img.shields.io/badge/installers-Windows%20x64-lightgrey" alt="installers: Windows x64" />
   </p>
 
   <p>
@@ -25,26 +25,11 @@
 
 ---
 
-> ### 🍴 Anbo is a fork of [Terax](https://github.com/crynta/terax-ai)
-> Anbo is built on top of the excellent [Terax](https://github.com/crynta/terax-ai) project by [crynta](https://github.com/crynta). All credit for the core architecture, terminal, editor, and AI foundations goes to the original Terax maintainers. Anbo is a personal fork that diverges with its own tweaks, branding, and experiments. If you're looking for the upstream project, please visit [Terax](https://github.com/crynta/terax-ai).
+Anbo is an open-source desktop workspace where AI coding agents work next to you. Run Claude Code, Codex and other agent CLIs side by side in real terminal tabs, give them a browser, shared terminals and each other through a local MCP server, and see at a glance which one is working and which one needs you. Around them sit a code editor, file explorer, source control with a git graph, a built-in AI panel that runs on your own keys or fully local models, and AnboVoice, which types what you say into any app.
 
-Anbo is a lightweight open-source terminal (ADE) built on Tauri 2 + Rust and React 19. A native PTY backend with a WebGL renderer, an agentic AI side-panel that runs against your own keys or fully local models, plus a code editor, file explorer, source control with a git graph, and a built-in browser pane. CLI agents run in workspace tabs and drive the browser, shared terminals and each other through a local MCP server, and AnboVoice types what you say into any app. On Windows the installer is about 5 MB and the app about 12 MB on disk. No telemetry. No account.
+It is built on Tauri 2, Rust and React 19, with a native PTY backend and a WebGL terminal renderer. On Windows the installer is about 6 MB and the app about 13 MB on disk, using the WebView2 runtime that ships with Windows. No telemetry. No account.
 
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/terminal.png" alt="Terminal" /><br/><sub>Multi-tab terminal with WebGL rendering</sub></td>
-    <td align="center"><img src="docs/themes.png" alt="Themes and background image" /><br/><sub>Custom themes, presets, and background images</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/web-preview.png" alt="Browser" /><br/><sub>Built-in browser for dev servers and the web</sub></td>
-    <td align="center"><img src="docs/source-control.png" alt="Source control and git graph" /><br/><sub>Source control panel with git graph in history</sub></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/ai-workflow.png" alt="AI window" /><br/><sub>Agentic AI workflow with edit diffs in the code editor</sub></td>
-  </tr>
-</table>
+> **Built on [Terax](https://github.com/crynta/terax-ai).** Anbo started in August 2026 as a fork of Terax by [crynta](https://github.com/crynta) and is now maintained as its own project with its own releases. The terminal, code editor, file explorer, source control, themes and the AI side panel come from Terax, and the credit for them goes to its maintainers. The agent workspace, the local MCP server with its browser, terminal and agent tools, the Chrome and Edge connection, and AnboVoice were built in Anbo. Upstream changes are reviewed and ported by hand. If you are looking for the original project, visit [Terax](https://github.com/crynta/terax-ai).
 
 ## Features
 
@@ -89,7 +74,7 @@ Anbo is a lightweight open-source terminal (ADE) built on Tauri 2 + Rust and Rea
 
 ### CLI agents
 
-- Launch Claude, Codex, OpenCode, Antigravity, and Kimi in independent workspace-scoped terminal tabs, or add your own launchers
+- Launch Claude Code, Codex, Antigravity, Pi, OpenCode, Kimi and Grok in independent workspace-scoped terminal tabs, or add your own launchers
 - Resume supported CLI sessions while preserving tab identity and multi-pane layouts
 - Assign readable per-workspace callsigns such as `spica-codex:21`
 - See whether each agent is working or waiting, with an alert when one needs you
@@ -123,23 +108,25 @@ Anbo is a lightweight open-source terminal (ADE) built on Tauri 2 + Rust and Rea
 
 ## Install
 
-Latest installers are on the [Releases](https://github.com/mramdann/anbo-ai/releases/latest) page.
+The Windows installer (x64) is on the [Releases](https://github.com/mramdann/anbo-ai/releases/latest) page. Installed copies update themselves from there.
+
+macOS and Linux have no release builds yet. The Rust side is built and tested in CI on Linux, macOS and Windows, but the app itself is used and tested day to day on Windows; to try it elsewhere, [build from source](#build-from-source).
 
 ### Windows notes
 
-- The release pipeline is prepared to Authenticode-sign Windows installers through SignPath and refuses to publish when trusted signing is unavailable. Until SignPath Foundation finishes provisioning the GitHub.com trusted build system for Anbo, available installers remain historical unsigned builds and may show a SmartScreen warning.
+- The installer is not Authenticode-signed yet, so Windows may show `Publisher: Unknown` or a SmartScreen warning. Signing through SignPath Foundation is prepared in the release pipeline and turns on once their setup for Anbo is finished. Every update is still checked against Tauri's updater signature.
 - Default shell detection: `pwsh.exe` (PowerShell 7+) -> `powershell.exe` (Windows PowerShell 5.1) -> `cmd.exe`.
 - WSL is a first-class workspace environment, not a wrapped subprocess.
 
 ### Linux notes
 
-- **AppImage:** needs FUSE. Without it: `./Anbo_*.AppImage --appimage-extract-and-run`. On Wayland with rendering glitches, try `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Otherwise the `.deb` / `.rpm` packages link against the system GTK stack and tend to be smoother.
-- **Upstream packages:** community packages for the original Terax project (Arch AUR `terax-bin`, NixOS flake) track Terax, not Anbo. For Anbo, prefer the build-from-source instructions below or the release bundles above.
+- **AppImage (from a source build):** needs FUSE. Without it: `./Anbo_*.AppImage --appimage-extract-and-run`. On Wayland with rendering glitches, try `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The `.deb` / `.rpm` bundles link against the system GTK stack and tend to be smoother.
+- **Upstream packages:** community packages for the original Terax project (Arch AUR `terax-bin`, NixOS flake) track Terax, not Anbo.
 
 ## Release integrity
 
-- Official Windows binaries are built only from this repository by GitHub Actions after the exact release commit passes CI.
-- The release pipeline refuses to publish a Windows installer unless Windows validates its trusted Authenticode signature. See the [code signing policy](CODE_SIGNING_POLICY.md).
+- Official Windows installers are built only from this repository by GitHub Actions, after the exact release commit passes CI.
+- With SignPath signing on, the release pipeline refuses to publish an installer whose Authenticode signature Windows does not validate. Until then installers are published unsigned, and each release's notes say so. See the [code signing policy](CODE_SIGNING_POLICY.md).
 - Updater packages are signed with Tauri's updater key. Anbo verifies that signature before installing an update.
 - Anbo's data and network behavior is documented in the [privacy policy](PRIVACY.md). Anbo has no telemetry and sends project or prompt data only to services explicitly selected by the user; update checks retrieve release metadata from this GitHub repository.
 
@@ -172,7 +159,7 @@ If another program holds port 7331 when Anbo starts, the endpoint listens on 173
 
 **Prerequisites**
 - Rust (stable), https://rustup.rs
-- Node 20+ and [pnpm](https://pnpm.io)
+- Node 22+ and [pnpm](https://pnpm.io)
 - Tauri prerequisites for your platform, https://tauri.app/start/prerequisites/
 
 **Run**
@@ -197,12 +184,12 @@ Tauri 2, Rust, `portable-pty`, React 19, TypeScript, Vite, xterm.js, CodeMirror 
 
 ## Contributing
 
-Issues and PRs are welcome! Feel free to open issues, suggest features, or submit pull requests against this fork. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [architecture docs](docs/README.md) for more details.
+Issues and pull requests are welcome: report a bug, suggest a feature, or send a fix. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [architecture docs](docs/README.md) for more details.
 
 ## Acknowledgements
 
-Anbo would not exist without [Terax](https://github.com/crynta/terax-ai) and its contributors. This fork keeps the original Apache-2.0 license and inherits the upstream's design and engineering. 🙏
+Anbo would not exist without [Terax](https://github.com/crynta/terax-ai) and its contributors. Anbo keeps Terax's Apache-2.0 license and builds on its design and engineering. 🙏
 
 ## License
 
-Anbo is licensed under the Apache-2.0 License. For more information on our dependencies, see [Apache License 2.0](LICENSE).
+Anbo is licensed under the [Apache License 2.0](LICENSE), like Terax. See [NOTICE.md](NOTICE.md) for attributions.
