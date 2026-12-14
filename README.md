@@ -31,6 +31,23 @@ It is built on Tauri 2, Rust and React 19, with a native PTY backend and a WebGL
 
 > **Built on [Terax](https://github.com/crynta/terax-ai).** Anbo started in August 2026 as a fork of Terax by [crynta](https://github.com/crynta) and is now maintained as its own project with its own releases. The terminal, code editor, file explorer, source control, themes and the AI side panel come from Terax, and the credit for them goes to its maintainers. The agent workspace, the local MCP server with its browser, terminal and agent tools, the Chrome and Edge connection, and AnboVoice were built in Anbo. Upstream changes are reviewed and ported by hand. If you are looking for the original project, visit [Terax](https://github.com/crynta/terax-ai).
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/agents.png" alt="Claude Code and Codex side by side in one Anbo workspace, with a GitHub page open in Anbo's browser" />
+  <br/><sub>Claude Code and Codex side by side. Claude read this repository's page in Anbo's built-in browser through Anbo's MCP tools.</sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/launch.png" alt="A workspace's start page with a row of agent CLIs to launch" /><br/><sub>Launch any agent CLI into a workspace</sub></td>
+    <td align="center"><img src="docs/screenshots/editor-git.png" alt="The code editor next to the git history" /><br/><sub>Code editor and git history</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/ai-approval.png" alt="The AI panel asking to approve an edit, with the diff open beside it" /><br/><sub>The built-in AI panel asks before it edits: review the diff, then approve or deny</sub></td>
+  </tr>
+</table>
+
 ## Features
 
 ### Terminal
