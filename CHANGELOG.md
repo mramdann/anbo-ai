@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.44.3](https://github.com/mramdann/anbo-ai/compare/v0.44.2...v0.44.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **window:** the main window can no longer be made smaller than 420 x 280 on Windows and Linux. Before, dragging its edges inwards could squeeze it down to about 152 x 102, too small to use ([7e21a06](https://github.com/mramdann/anbo-ai/commit/7e21a0601c67c3dc2262c2ee4dae7835ece766c7))
+* **window:** on Linux the main window is called Anbo from the moment it opens. Before, it was called "Tauri App" until its page had loaded ([79a1330](https://github.com/mramdann/anbo-ai/commit/79a1330a20bb274704e7080a0aabd2f35a50379e))
+* **deps:** Anbo is built on Tauri 2.13.0, the framework under its windows, and its installer comes from Tauri's new installer template. The fix Anbo carries for a crash under heavy load stays in place. This release also takes the library updates of December 10, among them the AI SDK, the code editor and the network libraries ([72b0cad](https://github.com/mramdann/anbo-ai/commit/72b0cadb87d6c2253d14aacfaf293cf1846fd385), [273f703](https://github.com/mramdann/anbo-ai/commit/273f703a671f85395c6731fe4e18efa33b801acf))
+
 ## [0.44.2](https://github.com/mramdann/anbo-ai/compare/v0.44.1...v0.44.2) (2026-12-08)
 
 
