@@ -11,6 +11,7 @@ import {
   getLaunchDir,
   hasExplicitLaunchDir,
 } from "@/lib/launchDir";
+import { IS_WINDOWS } from "@/lib/platform";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { replyToAnbo } from "@/lib/uiReply";
 import { usePresence } from "@/lib/usePresence";
@@ -40,6 +41,7 @@ import {
   shouldWarmAgentTabOnReopen,
   spawnedAgentCommand,
   validateAgentLaunchCommand,
+  withAgentAccount,
   withAgentMcpRuntime,
 } from "@/modules/agents";
 import { setAgentRequestHandler } from "@/modules/agents/lib/agentAutomationBridge";
@@ -51,6 +53,7 @@ import {
   type TerminalAutomationMethod,
 } from "@/modules/agents/lib/agentAutomationProtocol";
 import { agentIdFor } from "@/modules/agents/lib/agentIdentity";
+import { claudeStatuslineSettings } from "@/modules/agents/lib/claudeStatusline";
 import { admitAgentResume } from "@/modules/agents/lib/resumeAdmission";
 import { AgentSessionDiscoveryQueue } from "@/modules/agents/lib/sessionDiscoveryQueue";
 import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
@@ -159,8 +162,16 @@ import {
   useSpaces,
   useSpacesBoot,
 } from "@/modules/spaces";
+import {
+  newlyColdBrowserTabs,
+  newlyColdLeaves,
+  type SpacePauseWork,
+  spacePauseWorkLines,
+  warmBrowserTabIds,
+  warmTerminalLeaves,
+} from "@/modules/spaces/lib/pauseSpace";
+import { isSerializableTab } from "@/modules/spaces/lib/serialize";
 import { StatusBar } from "@/modules/statusbar";
-import { UsageDialog } from "@/modules/usage";
 import {
   flushWorkspaceLayoutNow,
   labelFor,
@@ -172,15 +183,6 @@ import {
   useWorkspaceCwd,
   WorkspaceDockview,
 } from "@/modules/tabs";
-import {
-  newlyColdBrowserTabs,
-  newlyColdLeaves,
-  type SpacePauseWork,
-  spacePauseWorkLines,
-  warmBrowserTabIds,
-  warmTerminalLeaves,
-} from "@/modules/spaces/lib/pauseSpace";
-import { isSerializableTab } from "@/modules/spaces/lib/serialize";
 import { createAutomationTabSelection } from "@/modules/tabs/lib/automationTabPlacement";
 import { showBrowserTabForInput } from "@/modules/tabs/lib/browserTabShow";
 import {
@@ -191,13 +193,13 @@ import {
 } from "@/modules/tabs/lib/dockContentArea";
 import { runtimeTabIdAllocator } from "@/modules/tabs/lib/runtimeId";
 import { savedBackgroundAreas } from "@/modules/tabs/lib/savedDockArea";
+import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { readWorkspaceDockviewLayout } from "@/modules/tabs/lib/workspaceDockviewPersistence";
 import { workspaceLayoutStorage } from "@/modules/tabs/lib/workspaceLayoutStore";
 import {
   browserPanelSide,
   type WorkspaceLayoutMode,
 } from "@/modules/tabs/lib/workspaceTidyLayout";
-import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import {
   clearFocusedTerminal,
   collectRetainedTerminalLeafIds,
@@ -233,6 +235,7 @@ import {
   writeToSession,
 } from "@/modules/terminal";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
+import { UsageDialog } from "@/modules/usage";
 import {
   AnboVoice,
   captureDomVoiceTarget,
@@ -266,8 +269,8 @@ import {
 import { toast } from "sonner";
 import { CloseDialogs } from "./components/CloseDialogs";
 import {
-  type PendingSpacePause,
   PauseSpaceDialog,
+  type PendingSpacePause,
 } from "./components/PauseSpaceDialog";
 import { WorkspaceInputBar } from "./components/WorkspaceInputBar";
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
@@ -282,6 +285,9 @@ import {
 // startup bundle and arrive the moment a screen actually calls for them.
 const LandingPage = lazy(() =>
   import("./components/LandingPage").then((m) => ({ default: m.LandingPage })),
+);
+const AgentUsageHistoryDialog = lazy(
+  () => import("@/modules/agents/components/AgentUsageHistoryDialog"),
 );
 const WorkspaceWelcome = lazy(() =>
   import("./components/WorkspaceWelcome").then((m) => ({
@@ -301,6 +307,7 @@ async function discoverAgentSession({
   claimed,
   workspace,
   ptyId,
+  accountDir,
   isCurrent,
 }: {
   agent: string;
@@ -309,6 +316,7 @@ async function discoverAgentSession({
   claimed: ReadonlySet<string>;
   workspace: WorkspaceEnv;
   ptyId: number;
+  accountDir: string | undefined;
   isCurrent: () => boolean;
 }): Promise<string | null> {
   return pollCodexSession(
@@ -320,6 +328,7 @@ async function discoverAgentSession({
         claimed: [...claimed],
         workspace,
         ptyId,
+        accountDir: accountDir ?? null,
       }),
     { isCurrent },
   );
@@ -857,6 +866,8 @@ export default function App() {
 
   const [newEditorOpen, setNewEditorOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  // Loaded on first opening; stays mounted after so it closes with its motion.
+  const [agentUsageOpen, setAgentUsageOpen] = useState<boolean | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [paletteInitialMode, setPaletteInitialMode] = useState<
     "commands" | "content"
@@ -1462,14 +1473,31 @@ export default function App() {
             return;
           }
           if (admission.attempts > 1) toast.dismiss(pauseToast);
-          const resumeCommand = mcpConfigured
-            ? withAgentMcpRuntime(
-                leaf.resume.agent,
-                baseResumeCommand,
-                targetRoot ?? "",
-                targetWorkspace.kind === "local",
-              )
-            : baseResumeCommand;
+          const accountDir =
+            targetWorkspace.kind === "local"
+              ? leaf.resume.accountDir
+              : undefined;
+          const claudeSettings =
+            mcpConfigured &&
+            leaf.resume.agent === "claude" &&
+            targetRoot &&
+            targetWorkspace.kind === "local"
+              ? await claudeStatuslineSettings(targetRoot, accountDir)
+              : null;
+          const resumeCommand = withAgentAccount(
+            leaf.resume.agent,
+            mcpConfigured
+              ? withAgentMcpRuntime(
+                  leaf.resume.agent,
+                  baseResumeCommand,
+                  targetRoot ?? "",
+                  targetWorkspace.kind === "local",
+                  claudeSettings,
+                )
+              : baseResumeCommand,
+            accountDir,
+            IS_WINDOWS,
+          );
           if (pausedSince()) return;
           if (!(await writeToReadySession(leaf.id, `${resumeCommand}\r`))) {
             if (pausedSince()) return;
@@ -1543,6 +1571,7 @@ export default function App() {
             claimed,
             workspace,
             ptyId,
+            accountDir: leaf.resume.accountDir,
             isCurrent,
           });
           if (sessionId && isCurrent()) {
@@ -1594,6 +1623,12 @@ export default function App() {
       // A custom launcher resumes as the CLI its icon names, with its own
       // command, so its flags (another account's settings, say) come back too.
       const resumeAgent = launcherResumeAgent(launcher);
+      // Another account of the same CLI, kept in its own folder (local only).
+      const accountDir =
+        target.workspace.kind === "local"
+          ? customCliAgents.find((agent) => agent.id === request.agent)
+              ?.accountDir
+          : undefined;
       const agentResumes =
         resumeAgent === "opencode" && target.workspace.kind !== "local"
           ? Array.from({ length: request.instances }, () => undefined)
@@ -1601,6 +1636,7 @@ export default function App() {
               resumeAgent,
               command.command,
               request.instances,
+              accountDir,
             );
       const placement =
         target.activate === "if-empty"
@@ -1658,21 +1694,33 @@ export default function App() {
 
       const launch = async () => {
         const mcpConfigured = await mcpReady;
+        const claudeSettings =
+          mcpConfigured &&
+          mcpFlavour === "claude" &&
+          target.root &&
+          targetWorkspace.kind === "local"
+            ? await claudeStatuslineSettings(target.root, accountDir)
+            : null;
         const launchOne = async (leafId: number, index: number) => {
           const resume = agentResumes[index];
           const baseLaunchCommand = buildAgentLaunchCommand(
             resume,
             command.command,
           );
-          const launchCommand =
+          const launchCommand = withAgentAccount(
+            resumeAgent,
             mcpConfigured && mcpFlavour && target.root
               ? withAgentMcpRuntime(
                   mcpFlavour,
                   baseLaunchCommand,
                   target.root,
                   targetWorkspace.kind === "local",
+                  claudeSettings,
                 )
-              : baseLaunchCommand;
+              : baseLaunchCommand,
+            accountDir,
+            IS_WINDOWS,
+          );
           if (!(await writeToReadySession(leafId, `${launchCommand}\r`))) {
             console.error(
               `[anbo] agent terminal ${leafId} closed before launch`,
@@ -3098,6 +3146,7 @@ export default function App() {
             activeSpaceId,
             openSpacesOverview: () => setSwitcherOpen(true),
             openUsage: () => setUsageOpen(true),
+            openAgentUsage: () => setAgentUsageOpen(true),
             newSpace: () => void handleNewSpace(),
             switchSpace: (id) => useSpaces.getState().setActive(id),
             layoutMode: activeSpaceLayout,
@@ -3588,6 +3637,12 @@ export default function App() {
                     activeTab?.kind === "terminal" && activeTab.private === true
                   }
                   onOpenUsage={() => setUsageOpen(true)}
+                  agentLeafId={
+                    activeTab?.kind === "terminal"
+                      ? activeTab.activeLeafId
+                      : null
+                  }
+                  onOpenAgentUsage={() => setAgentUsageOpen(true)}
                 />
               )}
 
@@ -3675,6 +3730,14 @@ export default function App() {
                 onCancelAppClose={cancelAppClose}
                 onConfirmAppClose={confirmAppClose}
               />
+              {agentUsageOpen !== null ? (
+                <Suspense fallback={null}>
+                  <AgentUsageHistoryDialog
+                    open={agentUsageOpen}
+                    onOpenChange={setAgentUsageOpen}
+                  />
+                </Suspense>
+              ) : null}
               <UsageDialog
                 open={usageOpen}
                 onOpenChange={setUsageOpen}

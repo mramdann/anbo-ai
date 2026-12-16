@@ -91,6 +91,7 @@ impl PtyState {
     pub(super) fn take(&self, id: u32) -> Option<Arc<Session>> {
         let session = self.sessions.write().unwrap().remove(&id);
         crate::modules::anbo::codex_turn::stop_pty(id);
+        crate::modules::anbo::transcript::stop_pty(id);
         session
     }
 }

@@ -125,8 +125,97 @@ fn read_descriptor() -> Result<InstanceDescriptor, (i32, String)> {
         .map_err(|e| (3, format!("invalid descriptor format: {e}")))
 }
 
+/// `anbo-browser statusline-tap --out <dir> [--pass]`: Claude Code runs it as
+/// the statusline of a session Anbo started. It records the plan limits in
+/// the statusline input under `<dir>/<session id>.json`, and with `--pass`
+/// hands that input on unchanged to the user's own statusline after the pipe.
+/// It never fails the statusline: every error only skips the record.
+fn statusline_tap(args: &[String]) {
+    use std::io::{Read, Write};
+    let mut out = None;
+    let mut pass = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--out" => {
+                out = args.get(index + 1).map(PathBuf::from);
+                index += 1;
+            }
+            "--pass" => pass = true,
+            _ => {}
+        }
+        index += 1;
+    }
+    let mut input = Vec::new();
+    let _ = std::io::stdin().take(1024 * 1024).read_to_end(&mut input);
+    if pass {
+        let mut stdout = std::io::stdout();
+        let _ = stdout.write_all(&input);
+        let _ = stdout.flush();
+    }
+    if let Some(dir) = out {
+        let _ = record_claude_limits(&dir, &input);
+    }
+}
+
+fn record_claude_limits(dir: &std::path::Path, input: &[u8]) -> Option<()> {
+    let value: Value = serde_json::from_slice(input).ok()?;
+    let session = value["session_id"].as_str()?;
+    if session.is_empty()
+        || session.len() > 64
+        || !session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return None;
+    }
+    let number = |value: &Value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+    };
+    let mut limits = Vec::new();
+    for (key, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
+        let entry = &value["rate_limits"][key];
+        if let Some(used) = number(&entry["used_percentage"]) {
+            limits.push(json!({
+                "windowMinutes": minutes,
+                "usedPercent": used,
+                "resetsAt": number(&entry["resets_at"]).map(|at| at as i64),
+            }));
+        }
+    }
+    if limits.is_empty() {
+        return None;
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as u64;
+    fs::create_dir_all(dir).ok()?;
+    let target = dir.join(format!("{session}.json"));
+    let temporary = dir.join(format!("{session}.json.{}.tmp", std::process::id()));
+    fs::write(
+        &temporary,
+        json!({ "limits": limits, "at": at }).to_string(),
+    )
+    .ok()?;
+    if fs::rename(&temporary, &target).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return None;
+    }
+    Some(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args
+        .get(1)
+        .is_some_and(|argument| argument == "statusline-tap")
+    {
+        statusline_tap(&args[2..]);
+        return;
+    }
     if args
         .get(1)
         .is_some_and(|argument| argument == "--native-host-version")

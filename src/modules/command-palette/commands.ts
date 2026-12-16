@@ -9,6 +9,7 @@ import { leafIds } from "@/modules/terminal";
 import {
   Activity01Icon,
   Cancel01Icon,
+  Coins01Icon,
   DashboardSquare01Icon,
   FileEditIcon,
   FileSearchIcon,
@@ -65,6 +66,7 @@ export type CommandPaletteActionContext = {
   activeSpaceId: string | null;
   openSpacesOverview: () => void;
   openUsage: () => void;
+  openAgentUsage: () => void;
   newSpace: () => void;
   switchSpace: (id: string) => void;
   layoutMode: WorkspaceLayoutMode;
@@ -144,6 +146,23 @@ export function createCommandItems(
       icon: Activity01Icon,
       shortcutId: "usage.open",
       run: ctx.openUsage,
+    },
+    {
+      id: "agentUsage.open",
+      title: "Agent usage: tokens and cost by day",
+      group: "View",
+      keywords: [
+        "usage",
+        "tokens",
+        "cost",
+        "quota",
+        "limits",
+        "claude",
+        "codex",
+        "billing",
+      ],
+      icon: Coins01Icon,
+      run: ctx.openAgentUsage,
     },
     {
       id: "spaces.new",

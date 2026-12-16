@@ -20,6 +20,7 @@ import {
 import { prepareAttentionSound } from "../lib/attentionSound";
 import { BrowserTurnObserver } from "../lib/browserTurnObserver";
 import { codexTurnEvidence } from "../lib/codexTurnEvidence";
+import type { AgentUsageWatch } from "../lib/agentUsageWatch";
 import type { CodexTurnWatch } from "../lib/codexTurnWatch";
 import { displayAgentInstance, formatAgentDuration } from "../lib/format";
 import { maybeTriggerManagedReview } from "../lib/review";
@@ -211,6 +212,7 @@ export function AgentNotificationsBridge({
   );
   const browserRef = useRef(new BrowserTurnObserver());
   const codexRef = useRef<CodexTurnWatch | null>(null);
+  const usageRef = useRef<AgentUsageWatch | null>(null);
   const ctxRef = useRef<Ctx>({
     tabs,
     spaces,
@@ -253,8 +255,30 @@ export function AgentNotificationsBridge({
       alive = false;
     };
   }, [tabs]);
+  // Usage meters: one transcript watch per Claude or Codex leaf whose
+  // session is known. The module loads with the first such agent.
+  useEffect(() => {
+    let alive = true;
+    if (usageRef.current) usageRef.current.sync(tabs);
+    else if (
+      isTauri() &&
+      Object.values(useAgentStore.getState().sessions).some(
+        (s) => s.agent === "claude" || s.agent === "codex",
+      )
+    ) {
+      void import("../lib/agentUsageWatch").then(({ AgentUsageWatch }) => {
+        if (!alive) return;
+        usageRef.current ??= new AgentUsageWatch();
+        usageRef.current.sync(ctxRef.current.tabs);
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [tabs]);
   useEffect(
     () => () => {
+      usageRef.current?.dispose();
       codexRef.current?.dispose();
       codexTurnEvidence.clear();
     },

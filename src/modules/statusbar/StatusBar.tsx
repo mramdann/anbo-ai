@@ -11,6 +11,7 @@ import { useShortcutLabel } from "@/modules/shortcuts";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { Activity01Icon, IncognitoIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { AgentUsageMeter } from "./AgentUsageMeter";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";
 import { WorkspaceEnvSelector } from "./WorkspaceEnvSelector";
@@ -26,6 +27,10 @@ type Props = {
   privateActive: boolean;
   /** Opens the usage view (memory and CPU by workspace). */
   onOpenUsage: () => void;
+  /** The focused terminal pane, whose agent's usage the meter shows. */
+  agentLeafId: number | null;
+  /** Opens the agent usage history (tokens and cost by day). */
+  onOpenAgentUsage: () => void;
 };
 
 /** The Task Manager's button. It reads nothing itself: the view reads while open. */
@@ -57,6 +62,8 @@ export function StatusBar({
   onToggleAi,
   privateActive,
   onOpenUsage,
+  agentLeafId,
+  onOpenAgentUsage,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
@@ -87,6 +94,7 @@ export function StatusBar({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
+        <AgentUsageMeter leafId={agentLeafId} onOpen={onOpenAgentUsage} />
         <AgentStatusPill onClick={openPanel} />
         <UsageButton onOpen={onOpenUsage} />
         <AiOpenButton open={panelOpen} onToggle={onToggleAi} />

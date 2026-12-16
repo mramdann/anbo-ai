@@ -11,3 +11,5 @@
 mod antigravity_session;
 pub mod codex_turn;
 pub mod resume;
+pub mod transcript;
+pub mod usage_history;

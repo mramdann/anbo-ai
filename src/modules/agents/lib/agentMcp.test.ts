@@ -4,6 +4,7 @@ import {
   DEFAULT_AGENT_MCP_ENABLED,
   normalizeAgentMcpEnabled,
   resumeMcpFlavour,
+  withAgentAccount,
   withAgentMcpRuntime,
 } from "./agentMcp";
 
@@ -78,6 +79,20 @@ describe("agent MCP runtime wiring", () => {
         true,
       ),
     ).toBe("claude --model sonnet --mcp-config .claude/anbo-mcp.json");
+  });
+
+  it("adds the statusline settings for plan limits, unless the launcher has its own", () => {
+    const settings =
+      "C:\\Users\\a\\AppData\\Local\\com.anbo.desktop\\runtime\\s.json";
+    expect(
+      withAgentMcpRuntime("claude", "claude", "C:\\work\\demo", true, settings),
+    ).toBe(
+      `claude --mcp-config .claude/anbo-mcp.json --settings '${settings}'`,
+    );
+    const own = "claude --settings glm.json";
+    expect(
+      withAgentMcpRuntime("claude", own, "C:\\work\\demo", true, settings),
+    ).toBe(`${own} --mcp-config .claude/anbo-mcp.json`);
   });
 
   it("does not override a custom Claude MCP config", () => {
@@ -174,5 +189,21 @@ describe("which MCP wiring a launch gets", () => {
     ).toBeNull();
     // A CLI Anbo has no wiring for stays off whatever the toggles say.
     expect(agentMcpFlavour("grok", enabled, [])).toBeNull();
+  });
+});
+
+describe("agent account folder", () => {
+  it("starts the CLI with its account variable, after the MCP wiring", () => {
+    const wired = withAgentMcpRuntime("claude", "claude", "C:\\w", true);
+    expect(
+      withAgentAccount("claude", wired, "C:\\Users\\a\\.claude-work", true),
+    ).toBe(`$env:CLAUDE_CONFIG_DIR='C:\\Users\\a\\.claude-work'; ${wired}`);
+    expect(withAgentAccount("codex", "codex", "/home/a/.codex 2", false)).toBe(
+      "CODEX_HOME='/home/a/.codex 2' codex",
+    );
+    expect(withAgentAccount("claude", "claude", undefined, true)).toBe(
+      "claude",
+    );
+    expect(withAgentAccount("kimi", "kimi", "C:\\x", true)).toBe("kimi");
   });
 });

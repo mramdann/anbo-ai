@@ -3,6 +3,8 @@ import {
   AGENT_LAUNCHERS,
   type AgentInstanceCount,
   type AgentLauncherId,
+  accountDirVariable,
+  validateAccountDir,
 } from "./launcher";
 
 export type ResumableAgentId =
@@ -19,6 +21,8 @@ export type PersistedAgentResume = {
   sessionId?: string;
   sessionBinding?: "process-v1" | "explicit";
   relaunchOnRestore?: boolean;
+  /** The launcher's account folder: its sessions are found and resumed there. */
+  accountDir?: string;
 };
 
 export type AgentResumeState = PersistedAgentResume & {
@@ -133,16 +137,19 @@ export function createAgentResumeStates(
   agent: AgentLauncherId,
   command: string,
   instances: AgentInstanceCount,
+  accountDir?: string,
 ): Array<AgentResumeState | undefined> {
   if (!isResumableAgentId(agent) || !canAttachSession(agent, command)) {
     return Array.from({ length: instances }, () => undefined);
   }
+  const account = accountDirVariable(agent) ? accountDir : undefined;
   return Array.from({ length: instances }, () => ({
     agent,
     armed: false,
     command,
     discoveryStartedAt: Date.now(),
     relaunchOnRestore: true,
+    ...(account && { accountDir: account }),
   }));
 }
 
@@ -249,12 +256,16 @@ export function normalizePersistedAgentResume(
       candidate.sessionBinding === "explicit")
       ? candidate.sessionBinding
       : undefined;
+  const account = validateAccountDir(candidate.accountDir);
+  const accountDir =
+    account.ok && accountDirVariable(candidate.agent) ? account.dir : undefined;
   return {
     agent: candidate.agent,
     command,
     ...(sessionId && { sessionId }),
     ...(sessionBinding && { sessionBinding }),
     ...(relaunchOnRestore && { relaunchOnRestore: true }),
+    ...(accountDir && { accountDir }),
   };
 }
 

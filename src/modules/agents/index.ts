@@ -3,6 +3,7 @@ export { NotificationBell } from "./components/NotificationBell";
 export {
   agentMcpFlavour,
   resumeMcpFlavour,
+  withAgentAccount,
   withAgentMcpRuntime,
 } from "./lib/agentMcp";
 export { sameAgentFamily } from "./lib/agentTabName";

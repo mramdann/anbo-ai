@@ -120,11 +120,13 @@ pub async fn anbo_watch_codex_turn(
     pty_id: u32,
     cwd: String,
     session_id: String,
+    account_dir: Option<String>,
     on_change: Channel<Option<Turn>>,
 ) -> Result<(), String> {
     if key.is_empty() || key.len() > 128 {
         return Err("invalid subscription key".into());
     }
+    let account = super::resume::resolve_account_dir(account_dir.as_deref())?;
     let cwd = authorize_existing_path(
         &app.state::<WorkspaceRegistry>(),
         &cwd,
@@ -134,8 +136,12 @@ pub async fn anbo_watch_codex_turn(
         if !app.state::<PtyState>().is_live(pty_id) {
             return Err("PTY is closed".into());
         }
-        let path = super::resume::exact_codex_rollout(&cwd.to_string_lossy(), &session_id)
-            .ok_or("exact workspace session not found")?;
+        let path = super::resume::exact_codex_rollout_in(
+            &super::resume::codex_sessions_in(account.as_deref()),
+            &cwd.to_string_lossy(),
+            &session_id,
+        )
+        .ok_or("exact workspace session not found")?;
         let reader = Arc::new(Mutex::new(Reader::default()));
         let callback_reader = Arc::clone(&reader);
         let callback_path = path.clone();

@@ -1,6 +1,7 @@
 import { quoteShellArg } from "@/lib/shellQuote";
 import {
   type AgentLauncherId,
+  accountDirVariable,
   type CustomCliAgent,
   isBuiltInAgentLauncherId,
 } from "./launcher";
@@ -104,18 +105,44 @@ function workspaceFile(root: string, ...parts: string[]): string {
  * is loaded through a CLI option/environment variable. The persisted start
  * command remains untouched so resume metadata never accumulates injections.
  */
+/**
+ * Starts the CLI with its account folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
+ * Runs after withAgentMcpRuntime, which leaves a compound command alone.
+ */
+export function withAgentAccount(
+  agent: string,
+  command: string,
+  accountDir: string | undefined,
+  localWindows: boolean,
+): string {
+  const variable = accountDirVariable(agent);
+  if (!variable || !accountDir) return command;
+  const quoted = quoteShellArg(accountDir, localWindows);
+  return localWindows
+    ? `$env:${variable}=${quoted}; ${command}`
+    : `${variable}=${quoted} ${command}`;
+}
+
 export function withAgentMcpRuntime(
   agent: AgentLauncherId,
   command: string,
   workspaceRoot: string,
   localWindows: boolean,
+  /** Claude only: the settings file whose statusline also reports the plan
+   *  limits to Anbo (`anbo_claude_statusline`). */
+  claudeSettings?: string | null,
 ): string {
   // A compound custom command may hand control to a wrapper or a second
   // executable. Appending CLI options would change its meaning.
   if (/&&|\|\||[;&|><`]/.test(command)) return command;
   if (agent === "claude") {
-    if (/(?:^|\s)--mcp-config(?:\s|=|$)/i.test(command)) return command;
-    return `${command} --mcp-config .claude/anbo-mcp.json`;
+    let wired = /(?:^|\s)--mcp-config(?:\s|=|$)/i.test(command)
+      ? command
+      : `${command} --mcp-config .claude/anbo-mcp.json`;
+    // A launcher that brings its own settings keeps them as they are.
+    if (claudeSettings && !/(?:^|\s)--settings(?:\s|=|$)/i.test(command))
+      wired += ` --settings ${quoteShellArg(claudeSettings, localWindows)}`;
+    return wired;
   }
   if (agent === "opencode") {
     if (/(?:^|\s)(?:\$env:|export\s+)?OPENCODE_CONFIG\s*=/i.test(command)) {

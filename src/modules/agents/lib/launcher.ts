@@ -87,6 +87,12 @@ export type CustomCliAgent = {
    * command, and picking its icon has already said which one.
    */
   mcp?: boolean;
+  /**
+   * Claude or Codex only: the folder this launcher's CLI keeps its sign-in and
+   * sessions in (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so a second account runs
+   * beside the default one without signing it out. Local workspaces only.
+   */
+  accountDir?: string;
 };
 
 export type AgentLauncher = {
@@ -127,6 +133,42 @@ const MAX_AGENT_COMMAND_LENGTH = 256;
 const MAX_CUSTOM_AGENT_NAME_LENGTH = 64;
 const MAX_CUSTOM_CLI_AGENTS = 32;
 const CUSTOM_AGENT_ID = /^custom:[a-z0-9][a-z0-9-]{0,63}$/;
+const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/;
+const MAX_ACCOUNT_DIR_LENGTH = 260;
+
+/** The variable that points a CLI at another account's folder, if it has one. */
+export function accountDirVariable(
+  agent: string,
+): "CLAUDE_CONFIG_DIR" | "CODEX_HOME" | null {
+  if (agent === "claude") return "CLAUDE_CONFIG_DIR";
+  if (agent === "codex") return "CODEX_HOME";
+  return null;
+}
+
+export function validateAccountDir(
+  value: unknown,
+): { ok: true; dir: string | undefined } | { ok: false; error: string } {
+  if (value === undefined || value === null)
+    return { ok: true, dir: undefined };
+  if (typeof value !== "string")
+    return { ok: false, error: "Account folder must be text" };
+  const dir = value.trim();
+  if (!dir) return { ok: true, dir: undefined };
+  if (dir.length > MAX_ACCOUNT_DIR_LENGTH)
+    return { ok: false, error: "Account folder path is too long" };
+  if (CONTROL_CHARACTERS.test(dir))
+    return {
+      ok: false,
+      error: "Account folder cannot contain control characters",
+    };
+  if (!ABSOLUTE_PATH.test(dir))
+    return {
+      ok: false,
+      error:
+        "Account folder must be a full path, like C:\\Users\\you\\.claude-work",
+    };
+  return { ok: true, dir };
+}
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 function normalizeCustomCliAgentIcon(
@@ -250,12 +292,18 @@ export function normalizeCustomCliAgents(value: unknown): CustomCliAgent[] {
     ids.add(stored.id);
     const icon = normalizeCustomCliAgentIcon(stored.icon);
     const mcp = stored.mcp === true;
+    const account = validateAccountDir(stored.accountDir);
+    const accountDir =
+      account.ok && accountDirVariable(icon ?? "robot")
+        ? account.dir
+        : undefined;
     result.push({
       id: stored.id as CustomCliAgentId,
       icon: icon ?? "robot",
       name: name.name,
       command: command.command,
       ...(mcp ? { mcp } : {}),
+      ...(accountDir ? { accountDir } : {}),
     });
   }
   return result;

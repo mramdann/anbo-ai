@@ -497,7 +497,10 @@ describe("shouldWarmAgentTabOnReopen (lazy resume on reopen)", () => {
 
   it("keeps a cold agent tab in a background workspace cold", () => {
     expect(
-      shouldWarmAgentTabOnReopen(reopenedTab({ spaceId: "space-B" }), "space-A"),
+      shouldWarmAgentTabOnReopen(
+        reopenedTab({ spaceId: "space-B" }),
+        "space-A",
+      ),
     ).toBe(false);
   });
 
@@ -546,5 +549,32 @@ describe("shouldWarmAgentTabOnReopen (lazy resume on reopen)", () => {
     expect(
       shouldWarmAgentTabOnReopen(reopenedTab({ paneTree: split }), "space-A"),
     ).toBe(true);
+  });
+});
+
+describe("agent account folder", () => {
+  it("is kept by the resume record for Claude and Codex", () => {
+    const [state] = createAgentResumeStates(
+      "codex",
+      "codex",
+      1,
+      "C:\\Users\\a\\.codex-2",
+    );
+    expect(state?.accountDir).toBe("C:\\Users\\a\\.codex-2");
+    expect(
+      normalizePersistedAgentResume({
+        agent: "claude",
+        command: "claude",
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        accountDir: "C:\\Users\\a\\.claude-work",
+      })?.accountDir,
+    ).toBe("C:\\Users\\a\\.claude-work");
+    expect(
+      normalizePersistedAgentResume({
+        agent: "claude",
+        command: "claude",
+        accountDir: "relative",
+      })?.accountDir,
+    ).toBeUndefined();
   });
 });

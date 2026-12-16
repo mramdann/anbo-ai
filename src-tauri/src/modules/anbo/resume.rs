@@ -32,9 +32,41 @@ pub fn claude_projects_dir() -> std::path::PathBuf {
         log::warn!("ANBOAI_CLAUDE_PROJECTS is deprecated; rename it to ANBO_CLAUDE_PROJECTS");
         return std::path::PathBuf::from(p);
     }
+    if let Some(config) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(config).join("projects");
+    }
     dirs::home_dir()
         .map(|h| h.join(".claude").join("projects"))
         .unwrap_or_else(|| std::path::PathBuf::from(".claude/projects"))
+}
+
+/// The folder a launcher keeps its CLI's sign-in and sessions in when it is not
+/// the CLI's default (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). `Err` when one was
+/// named but is no absolute folder that exists: the caller then finds nothing,
+/// never another account's sessions in the default folder.
+pub(crate) fn resolve_account_dir(raw: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err("the account folder is not an absolute path".into());
+    }
+    let real = std::fs::canonicalize(path).map_err(|_| "the account folder does not exist")?;
+    if !real.is_dir() {
+        return Err("the account folder is not a folder".into());
+    }
+    Ok(Some(real))
+}
+
+/// Claude's session folder for an account folder, or the default one.
+pub(crate) fn claude_projects_in(account: Option<&Path>) -> PathBuf {
+    account.map_or_else(claude_projects_dir, |dir| dir.join("projects"))
+}
+
+/// Codex's session folder for an account folder, or the default one.
+pub(crate) fn codex_sessions_in(account: Option<&Path>) -> PathBuf {
+    account.map_or_else(codex_sessions_dir, |dir| dir.join("sessions"))
 }
 
 fn codex_sessions_dir() -> PathBuf {
@@ -118,8 +150,18 @@ pub(super) fn is_uuid(s: &str) -> bool {
 /// (port findClaudeSession opencode-discover.ts:72). Sumber: file `<uuid>.jsonl` di
 /// folder project claude (birthtime = saat sesi dibuat). Return UUID TERBARU yang
 /// cocok, atau None (→ pemanggil fallback `--continue`, never-worse).
+#[cfg(test)]
 pub fn find_claude_session(cwd: &str, since_ts: u64, claimed: &HashSet<String>) -> Option<String> {
-    let dir = claude_projects_dir().join(encode_claude_cwd(cwd));
+    find_claude_session_in(&claude_projects_dir(), cwd, since_ts, claimed)
+}
+
+pub fn find_claude_session_in(
+    projects: &Path,
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+) -> Option<String> {
+    let dir = projects.join(encode_claude_cwd(cwd));
     let entries = std::fs::read_dir(&dir).ok()?;
     let mut best: Option<(String, u64)> = None;
     for entry in entries.flatten() {
@@ -211,11 +253,20 @@ fn codex_session_meta(path: &Path) -> Option<(String, String)> {
     is_uuid(id).then(|| (id.to_string(), cwd.to_string()))
 }
 
+#[cfg(test)]
 pub(super) fn exact_codex_rollout(cwd: &str, session_id: &str) -> Option<PathBuf> {
+    exact_codex_rollout_in(&codex_sessions_dir(), cwd, session_id)
+}
+
+pub(super) fn exact_codex_rollout_in(
+    sessions: &Path,
+    cwd: &str,
+    session_id: &str,
+) -> Option<PathBuf> {
     if !is_uuid(session_id) {
         return None;
     }
-    let root = std::fs::canonicalize(codex_sessions_dir()).ok()?;
+    let root = std::fs::canonicalize(sessions).ok()?;
     let cwd = normalized_cwd(cwd);
     let mut matches = codex_session_files(&root).into_iter().filter(|path| {
         path.file_name().is_some_and(|name| {
@@ -229,7 +280,7 @@ pub(super) fn exact_codex_rollout(cwd: &str, session_id: &str) -> Option<PathBuf
     matches.next().is_none().then_some(path)
 }
 
-fn codex_session_files(root: &Path) -> Vec<PathBuf> {
+pub(super) fn codex_session_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     let mut inspected = 0usize;
@@ -264,11 +315,21 @@ fn codex_session_files(root: &Path) -> Vec<PathBuf> {
 /// Find the newest unclaimed Codex session created in `cwd` after `since_ts`.
 /// Codex writes the canonical session UUID and cwd into the first `session_meta`
 /// record of each rollout, so resume identity does not depend on terminal hooks.
+#[cfg(test)]
 pub fn find_codex_session(cwd: &str, since_ts: u64, claimed: &HashSet<String>) -> Option<String> {
+    find_codex_session_in(&codex_sessions_dir(), cwd, since_ts, claimed)
+}
+
+pub fn find_codex_session_in(
+    sessions: &Path,
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+) -> Option<String> {
     let expected_cwd = normalized_cwd(cwd);
     let mut best: Option<(String, u64)> = None;
 
-    for path in codex_session_files(&codex_sessions_dir()) {
+    for path in codex_session_files(sessions) {
         let Some(created_ms) = session_activity_ms(&path) else {
             continue;
         };
@@ -321,7 +382,7 @@ fn plain_log_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.get(start..)?.split_whitespace().next()
 }
 
-fn rfc3339_utc_ms(value: &str) -> Option<u64> {
+pub(super) fn rfc3339_utc_ms(value: &str) -> Option<u64> {
     let bytes = value.as_bytes();
     if bytes.len() < 20
         || bytes[4] != b'-'
@@ -606,6 +667,7 @@ pub async fn anbo_find_agent_session(
     claimed: Vec<String>,
     pty_id: Option<u32>,
     workspace: Option<WorkspaceEnv>,
+    account_dir: Option<String>,
     registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<Option<String>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
@@ -615,9 +677,24 @@ pub async fn anbo_find_agent_session(
     let cwd = authorize_existing_path(&registry, &cwd, &workspace)?;
     let cwd = cwd.to_string_lossy().into_owned();
     let claimed: HashSet<String> = claimed.into_iter().collect();
+    // A launcher signed in elsewhere keeps its sessions there; until that
+    // folder exists there is no session of it to find.
+    let Ok(account) = resolve_account_dir(account_dir.as_deref()) else {
+        return Ok(None);
+    };
     tauri::async_runtime::spawn_blocking(move || match agent.as_str() {
-        "claude" => find_claude_session(&cwd, since_ts, &claimed),
-        "codex" => find_codex_session(&cwd, since_ts, &claimed),
+        "claude" => find_claude_session_in(
+            &claude_projects_in(account.as_deref()),
+            &cwd,
+            since_ts,
+            &claimed,
+        ),
+        "codex" => find_codex_session_in(
+            &codex_sessions_in(account.as_deref()),
+            &cwd,
+            since_ts,
+            &claimed,
+        ),
         "antigravity" => pty_id.and_then(|id| {
             super::antigravity_session::find(
                 &app.state::<crate::modules::pty::PtyState>(),
@@ -637,6 +714,22 @@ pub async fn anbo_find_agent_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_folder_must_be_an_absolute_existing_folder() {
+        assert_eq!(resolve_account_dir(None), Ok(None));
+        assert_eq!(resolve_account_dir(Some("  ")), Ok(None));
+        assert!(resolve_account_dir(Some("relative/dir")).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        assert!(resolve_account_dir(Some(&missing.to_string_lossy())).is_err());
+        let found = resolve_account_dir(Some(&dir.path().to_string_lossy()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found, std::fs::canonicalize(dir.path()).unwrap());
+        assert_eq!(claude_projects_in(Some(&found)), found.join("projects"));
+        assert_eq!(codex_sessions_in(Some(&found)), found.join("sessions"));
+    }
 
     #[test]
     fn kimi_is_asked_about_the_path_shape_its_own_cli_produces() {

@@ -18,10 +18,12 @@ import { isMcpAgentId, mcpFlavourForIcon } from "@/modules/agents/lib/agentMcp";
 import {
   AGENT_LAUNCHERS,
   type AgentLaunchCommands,
+  accountDirVariable,
   type CustomCliAgent,
   type CustomCliAgentIcon,
   DEFAULT_AGENT_LAUNCH_COMMANDS,
   newCustomCliAgentId,
+  validateAccountDir,
   validateAgentLaunchCommand,
   validateCustomCliAgentName,
 } from "@/modules/agents/lib/launcher";
@@ -285,23 +287,32 @@ function CustomCliAgentRow({
   // The icon has already said which CLI this is, so the switch only has to ask
   // whether to wire it up -- never which wiring to use.
   const mcpFlavour = mcpFlavourForIcon(draft.icon);
+  // Claude and Codex can keep a second account in a folder of its own.
+  const accountVariable = accountDirVariable(draft.icon);
   const name = validateCustomCliAgentName(draft.name, existing, draft.id);
   const command = validateAgentLaunchCommand(draft.command);
+  const account = validateAccountDir(draft.accountDir);
   const changed =
     draft.icon !== agent.icon ||
     draft.name !== agent.name ||
     draft.command !== agent.command ||
-    Boolean(draft.mcp) !== Boolean(agent.mcp);
+    Boolean(draft.mcp) !== Boolean(agent.mcp) ||
+    (draft.accountDir ?? "").trim() !== (agent.accountDir ?? "");
   const commit = (next: CustomCliAgent) => {
     const nextName = validateCustomCliAgentName(next.name, existing, next.id);
     const nextCommand = validateAgentLaunchCommand(next.command);
-    if (!nextName.ok || !nextCommand.ok) return;
+    const nextAccount = validateAccountDir(next.accountDir);
+    if (!nextName.ok || !nextCommand.ok || !nextAccount.ok) return;
+    const accountDir = accountDirVariable(next.icon)
+      ? nextAccount.dir
+      : undefined;
     onSave({
       id: next.id,
       icon: next.icon,
       name: nextName.name,
       command: nextCommand.command,
       ...(next.mcp && mcpFlavourForIcon(next.icon) ? { mcp: true } : {}),
+      ...(accountDir ? { accountDir } : {}),
     });
   };
   const save = () => commit(draft);
@@ -412,7 +423,12 @@ function CustomCliAgentRow({
           size="icon"
           variant="ghost"
           className="size-7 text-muted-foreground"
-          disabled={!name.ok || !command.ok || (!isNew && !changed)}
+          disabled={
+            !name.ok ||
+            !command.ok ||
+            (accountVariable !== null && !account.ok) ||
+            (!isNew && !changed)
+          }
           title={isNew ? "Add agent" : "Save agent"}
           onClick={save}
         >
@@ -429,6 +445,36 @@ function CustomCliAgentRow({
           <HugeiconsIcon icon={Delete02Icon} size={12} strokeWidth={1.75} />
         </Button>
       </div>
+      {accountVariable ? (
+        <Input
+          value={draft.accountDir ?? ""}
+          aria-label={`${draft.name || "Custom agent"} account folder`}
+          aria-invalid={!account.ok}
+          placeholder={`Account folder (optional), e.g. C:\\Users\\you\\.${draft.icon}-work`}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          onChange={(event) =>
+            setDraft((current) => ({
+              ...current,
+              accountDir: event.target.value,
+            }))
+          }
+          onKeyDown={(event) => {
+            if (event.key === "Enter") save();
+            if (event.key === "Escape") {
+              if (isNew) onDelete();
+              else setDraft(agent);
+            }
+          }}
+          className="col-span-full h-7 min-w-0 rounded-md bg-muted/25 px-2 font-mono text-[11px]"
+          title={
+            account.ok
+              ? `Starts this agent with ${accountVariable} set to this folder, so it signs in and keeps its sessions apart from your default account. Local workspaces only.`
+              : account.error
+          }
+        />
+      ) : null}
     </div>
   );
 }

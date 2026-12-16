@@ -1,6 +1,6 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Tab } from "@/modules/tabs";
 import { ptyIdForLeaf } from "@/modules/terminal";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { useAgentStore } from "../store/agentStore";
 import { codexTurnEvidence } from "./codexTurnEvidence";
 import { collectAgentResumeLeaves } from "./resume";
@@ -26,7 +26,7 @@ export class CodexTurnWatch {
         )
           continue;
         retained.add(leaf.id);
-        const identity = `${ptyId}:${session.startedAt}:${leaf.resume.sessionId}:${cwd}`;
+        const identity = `${ptyId}:${session.startedAt}:${leaf.resume.sessionId}:${cwd}:${leaf.resume.accountDir ?? ""}`;
         if (this.entries.get(leaf.id)?.identity === identity) continue;
         if (this.entries.has(leaf.id)) this.stop(leaf.id);
         const key = crypto.randomUUID();
@@ -42,6 +42,7 @@ export class CodexTurnWatch {
           ptyId,
           cwd,
           sessionId: leaf.resume.sessionId,
+          accountDir: leaf.resume.accountDir ?? null,
           onChange: channel,
         })
           .then(() => {

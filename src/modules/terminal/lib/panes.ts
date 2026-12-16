@@ -81,6 +81,9 @@ export function pinLeafAgentResumeSession(
         sessionId,
         ...(n.agentResume.agent === "antigravity" &&
           sessionBinding && { sessionBinding }),
+        ...(n.agentResume.accountDir && {
+          accountDir: n.agentResume.accountDir,
+        }),
       },
     };
   }
@@ -107,6 +110,9 @@ export function deactivateLeafAgentResume(n: PaneNode, id: PaneId): PaneNode {
         agent: n.agentResume.agent,
         command: n.agentResume.command,
         armed: false,
+        ...(n.agentResume.accountDir && {
+          accountDir: n.agentResume.accountDir,
+        }),
       },
     };
   }
@@ -137,6 +143,9 @@ export function rearmLeafAgentResume(
         armed: false,
         relaunchOnRestore: true,
         discoveryStartedAt,
+        ...(n.agentResume.accountDir && {
+          accountDir: n.agentResume.accountDir,
+        }),
       },
     };
   }

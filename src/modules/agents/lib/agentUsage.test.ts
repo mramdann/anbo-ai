@@ -1,0 +1,141 @@
+import type { Tab } from "@/modules/tabs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  calls: [] as { name: string; args: Record<string, unknown> }[],
+  channels: [] as { onmessage: (v: unknown) => void }[],
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {
+    onmessage = (_v: unknown) => {};
+    constructor() {
+      state.channels.push(this);
+    }
+  },
+  invoke: (name: string, args: Record<string, unknown>) => {
+    state.calls.push({ name, args });
+    return Promise.resolve();
+  },
+}));
+vi.mock("@/modules/terminal", () => ({ ptyIdForLeaf: () => 4 }));
+
+import {
+  type AgentUsage,
+  formatTokens,
+  limitWindowLabel,
+  usageCost,
+  useAgentUsageStore,
+} from "./agentUsage";
+import { AgentUsageWatch } from "./agentUsageWatch";
+
+function usage(
+  model: string,
+  tokens: Partial<AgentUsage["models"][0]["tokens"]>,
+): AgentUsage {
+  return {
+    models: [
+      {
+        model,
+        requests: 1,
+        tokens: {
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWriteLong: 0,
+          output: 0,
+          ...tokens,
+        },
+      },
+    ],
+    model,
+    contextTokens: 0,
+    contextWindow: null,
+    limits: [],
+    plan: null,
+    limitsAt: null,
+  };
+}
+
+const tab = (agent: string, sessionId?: string) =>
+  [
+    {
+      kind: "terminal",
+      cwd: "D:/qa",
+      paneTree: {
+        kind: "leaf",
+        id: 11,
+        agentResume: { agent, sessionId, command: agent },
+      },
+    },
+  ] as unknown as Tab[];
+
+beforeEach(() => {
+  state.calls.length = 0;
+  state.channels.length = 0;
+  useAgentUsageStore.setState({ byLeaf: {} });
+});
+
+describe("agent usage cost", () => {
+  it("prices cache writes by how long they are kept", () => {
+    const cost = usageCost(
+      usage("claude-opus-5-5", {
+        input: 1_000_000,
+        cacheRead: 1_000_000,
+        cacheWrite: 2_000_000,
+        cacheWriteLong: 1_000_000,
+        output: 1_000_000,
+      }),
+    );
+    // 4 input + 0.2 cached + 4 × 1.25 + 4 × 2 + 20 output
+    expect(cost.usd).toBeCloseTo(37.2);
+    expect(cost.complete).toBe(true);
+  });
+
+  it("gives no price for a model it does not know", () => {
+    const cost = usageCost(usage("gpt-unknown", { input: 5 }));
+    expect(cost).toEqual({ usd: 0, complete: false });
+  });
+
+  it("labels counts and windows briefly", () => {
+    expect(formatTokens(182_400)).toBe("182K");
+    expect(formatTokens(1_250_000)).toBe("1.3M");
+    expect(limitWindowLabel(300)).toBe("5h");
+    expect(limitWindowLabel(10080)).toBe("7d");
+  });
+});
+
+describe("agent usage watch", () => {
+  it("watches a Claude or Codex leaf once and clears it when it goes", async () => {
+    const watch = new AgentUsageWatch();
+    watch.sync(tab("claude", "s1"));
+    watch.sync([...tab("claude", "s1")]);
+    const starts = state.calls.filter(
+      (c) => c.name === "anbo_watch_agent_usage",
+    );
+    expect(starts).toHaveLength(1);
+    expect(starts[0].args).toMatchObject({ agent: "claude", sessionId: "s1" });
+    state.channels[0].onmessage(usage("claude-opus-5-5", { output: 3 }));
+    expect(useAgentUsageStore.getState().byLeaf[11]).toBeDefined();
+    watch.sync([]);
+    expect(useAgentUsageStore.getState().byLeaf[11]).toBeUndefined();
+    expect(state.calls.some((c) => c.name === "anbo_unwatch_agent_usage")).toBe(
+      true,
+    );
+  });
+
+  it("waits for a session id and skips CLIs it cannot read", () => {
+    const watch = new AgentUsageWatch();
+    watch.sync(tab("claude"));
+    watch.sync(tab("kimi", "k1"));
+    expect(state.calls).toHaveLength(0);
+  });
+
+  it("ignores a late message from a watch it replaced", () => {
+    const watch = new AgentUsageWatch();
+    watch.sync(tab("codex", "a"));
+    watch.sync(tab("codex", "b"));
+    state.channels[0].onmessage(usage("gpt-6.2-sol", { output: 3 }));
+    expect(useAgentUsageStore.getState().byLeaf[11]).toBeUndefined();
+    watch.dispose();
+  });
+});

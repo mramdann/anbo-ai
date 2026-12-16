@@ -47,6 +47,7 @@ function baseContext(
     openKeyboardShortcuts: noop,
     openSpacesOverview: noop,
     openUsage: noop,
+    openAgentUsage: noop,
     newSpace: noop,
     switchSpace: noop,
     layoutMode: "free",

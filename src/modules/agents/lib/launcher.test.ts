@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AGENT_LAUNCHERS,
+  accountDirVariable,
   canLaunchAgentRequest,
   configuredAgentLaunchCommand,
   configuredAgentLaunchRequest,
@@ -13,6 +14,7 @@ import {
   normalizeAgentLaunchCommands,
   normalizeCustomCliAgents,
   spawnedAgentCommand,
+  validateAccountDir,
   validateAgentLaunchCommand,
   validateCustomCliAgentName,
 } from "./launcher";
@@ -335,5 +337,47 @@ describe("launcher resume", () => {
     expect(launcherResumeAgent({ id: "custom:tool", icon: "robot" })).toBe(
       "custom:tool",
     );
+  });
+});
+
+describe("custom agent account folder", () => {
+  it("keeps a full path for Claude and Codex only", () => {
+    const [claude, codex, robot] = normalizeCustomCliAgents([
+      {
+        id: "custom:work",
+        icon: "claude",
+        name: "Claude Work",
+        command: "claude",
+        accountDir: "  C:\\Users\\a\\.claude-work ",
+      },
+      {
+        id: "custom:codex2",
+        icon: "codex",
+        name: "Codex 2",
+        command: "codex",
+        accountDir: "/home/a/.codex-2",
+      },
+      {
+        id: "custom:other",
+        icon: "robot",
+        name: "Other",
+        command: "other",
+        accountDir: "C:\\x",
+      },
+    ]);
+    expect(claude.accountDir).toBe("C:\\Users\\a\\.claude-work");
+    expect(codex.accountDir).toBe("/home/a/.codex-2");
+    expect(robot.accountDir).toBeUndefined();
+  });
+
+  it("drops a relative, oversized or control-character path", () => {
+    expect(accountDirVariable("claude")).toBe("CLAUDE_CONFIG_DIR");
+    expect(accountDirVariable("codex")).toBe("CODEX_HOME");
+    expect(accountDirVariable("kimi")).toBeNull();
+    expect(validateAccountDir("relative\\dir").ok).toBe(false);
+    expect(validateAccountDir(`C:\\${"a".repeat(300)}`).ok).toBe(false);
+    expect(validateAccountDir("C:\\a\nb").ok).toBe(false);
+    expect(validateAccountDir("")).toEqual({ ok: true, dir: undefined });
+    expect(validateAccountDir("\\\\server\\share\\a").ok).toBe(true);
   });
 });
