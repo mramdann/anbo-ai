@@ -129,7 +129,7 @@
     "@rolldown/plugin-babel": "^0.3.2",
     "@size-limit/file": "^14.3.0",
     "@tailwindcss/vite": "^4.3.5",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
