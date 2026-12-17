@@ -32,6 +32,7 @@ import {
   type PaneDirection,
   type PaneNode,
   pinLeafAgentResumeSession,
+  armLeafAgentResume,
   rearmLeafAgentResume,
   removeLeaf,
   replaceLeafAgentResume,
@@ -1204,6 +1205,18 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     );
   }, []);
 
+  const armAgentResume = useCallback((leafId: number, sessionId: string) => {
+    setTabs((current) =>
+      current.map((tab) => {
+        if (tab.kind !== "terminal" || !hasLeaf(tab.paneTree, leafId)) {
+          return tab;
+        }
+        const paneTree = armLeafAgentResume(tab.paneTree, leafId, sessionId);
+        return paneTree === tab.paneTree ? tab : { ...tab, paneTree };
+      }),
+    );
+  }, []);
+
   const rearmAgentResume = useCallback(
     (leafId: number, agent: string, discoveryStartedAt: number) => {
       setTabs((current) =>
@@ -1366,7 +1379,11 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     if (aiDiffTabInView(tabsRef.current, approvalId, activeIdRef.current)) {
       tabShownUnasked();
     }
-    const back = takeReturnTab(cameOverRef.current, tabsRef.current, approvalId);
+    const back = takeReturnTab(
+      cameOverRef.current,
+      tabsRef.current,
+      approvalId,
+    );
     setTabs((curr) => {
       const plan = planAiDiffClose(curr, approvalId, back);
       if (!plan) return curr;
@@ -1378,7 +1395,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   }, []);
 
   const newBrowserTab = useCallback(
-    (url: string, activate = true, spaceId = activeSpaceIdRef.current, external?: ExternalBrowser, after?: number) => {
+    (
+      url: string,
+      activate = true,
+      spaceId = activeSpaceIdRef.current,
+      external?: ExternalBrowser,
+      after?: number,
+    ) => {
       const id = nextIdRef.current++;
       setTabs((t) =>
         insertTabAfter(
@@ -1774,6 +1797,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     newAgentTabs,
     pinAgentResumeSession,
     deactivateAgentResume,
+    armAgentResume,
     rearmAgentResume,
     adoptAgentResume,
     replaceAgentResume,

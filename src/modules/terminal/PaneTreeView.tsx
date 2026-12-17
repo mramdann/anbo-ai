@@ -101,7 +101,8 @@ function PaneLeaf(props: Props) {
             leafId={node.id}
             spaceId={spaceId}
             agent={resume.agent}
-            sessionId={resume.sessionId ?? null}
+            sessionId={resume.sessionId ?? resume.pastSessionId ?? null}
+            forkedFrom={resume.forkedFrom ?? null}
             accountDir={resume.accountDir ?? null}
             cwd={node.cwd ?? tabCwd ?? null}
             className="absolute inset-0 z-10"

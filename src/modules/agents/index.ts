@@ -1,5 +1,9 @@
 export { AgentNotificationsBridge } from "./components/AgentNotificationsBridge";
-export { AgentsPanel, AgentsRailBadge } from "./components/AgentsPanel";
+export {
+  AgentsPanel,
+  AgentsRailBadge,
+  type LeafThread,
+} from "./components/AgentsPanel";
 export { NotificationBell } from "./components/NotificationBell";
 export {
   agentMcpFlavour,
@@ -21,7 +25,9 @@ export {
 } from "./lib/launcher";
 export {
   AgentExitResumeGuard,
+  buildAgentForkCommand,
   buildAgentLaunchCommand,
+  buildAgentResumeCommand,
   buildAgentRestoreCommand,
   collectAgentResumeLeaves,
   createAgentResumeStates,
@@ -30,3 +36,7 @@ export {
   shouldWarmAgentTabOnReopen,
 } from "./lib/resume";
 export { nextAttentionTarget } from "./store/agentStore";
+export {
+  registerThreadActions,
+  type PastSessionRef,
+} from "./lib/threadActions";

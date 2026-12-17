@@ -30,14 +30,17 @@ export function revealItem(root: HTMLElement | null, id: string): boolean {
  */
 export function ThreadFindBar({
   items,
+  initialQuery = "",
   onReveal,
   onClose,
 }: {
   items: ChatItem[];
+  /** What to look for at once, as a search in the thread list asked. */
+  initialQuery?: string;
   onReveal: (id: string) => void;
   onClose: () => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [at, setAt] = useState(0);
   const field = useRef<HTMLInputElement>(null);
 

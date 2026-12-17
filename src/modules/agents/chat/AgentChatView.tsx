@@ -1,4 +1,10 @@
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
 import { ptyIdForLeaf, readTerminalScreen } from "@/modules/terminal";
 import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
@@ -7,11 +13,13 @@ import {
   ComputerTerminal01Icon,
   GitBranchIcon,
   GitPullRequestIcon,
+  MoreHorizontalIcon,
   Search01Icon,
   ViewIcon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { toast } from "sonner";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -21,8 +29,19 @@ import {
   usageSummary,
   useAgentUsageStore,
 } from "../lib/agentUsage";
+import {
+  DROPDOWN_KIT,
+  ThreadMenuItems,
+  type ThreadMenuTarget,
+} from "../components/ThreadMenus";
 import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
+import {
+  FIND_IN_THREAD_EVENT,
+  RENAME_THREAD_EVENT,
+  threadActions,
+} from "../lib/threadActions";
+import { type ThreadKey, threadKey, useThreadMeta } from "../lib/threadMeta";
 import { useAgentResumeStatus } from "../store/agentResumeStatus";
 import { useAgentStore } from "../store/agentStore";
 import {
@@ -45,7 +64,11 @@ import {
 import { ThreadComposer } from "./ThreadComposer";
 import { effortLabel } from "./modelChoices";
 import { revealItem, ThreadFindBar, ThreadRail } from "./ThreadNav";
-import { ThreadTimeline, type ToolView } from "./ThreadTimeline";
+import {
+  type BranchActions,
+  ThreadTimeline,
+  type ToolView,
+} from "./ThreadTimeline";
 import {
   BackgroundLine,
   GoalRow,
@@ -78,6 +101,8 @@ type Props = {
   agent: "claude" | "codex";
   /** Unknown until the agent's first answer writes its transcript. */
   sessionId: string | null;
+  /** A fork with no session of its own yet reads the one it came from. */
+  forkedFrom?: string | null;
   accountDir: string | null;
   cwd: string | null;
   className?: string;
@@ -99,7 +124,8 @@ function useChatTranscript(
   processKey: number | undefined,
   subagent: string | null = null,
 ) {
-  const { leafId, agent, sessionId, accountDir, cwd } = props;
+  const { leafId, agent, accountDir, cwd } = props;
+  const sessionId = props.sessionId ?? props.forkedFrom ?? null;
   const [list, setList] = useState<ChatList>({ items: [], truncated: false });
   const [load, setLoad] = useState<Load>("loading");
 
@@ -358,10 +384,118 @@ const TOOL_VIEWS: { view: ToolView; label: string; next: ToolView }[] = [
   { view: "none", label: "Tool calls hidden", next: "all" },
 ];
 
+function ThreadTitle({
+  threadKeyValue,
+  autoTitle,
+}: {
+  threadKeyValue: ThreadKey;
+  autoTitle: string | null | undefined;
+}) {
+  const meta = useThreadMeta((s) => s.meta[threadKeyValue]);
+  const [renaming, setRenaming] = useState(false);
+  const title = meta?.title || autoTitle || null;
+  useEffect(() => {
+    const rename = (event: Event) => {
+      if (
+        (event as CustomEvent<{ key: string }>).detail?.key === threadKeyValue
+      )
+        setRenaming(true);
+    };
+    window.addEventListener(RENAME_THREAD_EVENT, rename);
+    return () => window.removeEventListener(RENAME_THREAD_EVENT, rename);
+  }, [threadKeyValue]);
+  if (renaming) {
+    return (
+      <input
+        // biome-ignore lint/a11y/noAutofocus: the user asked to rename it now
+        autoFocus
+        defaultValue={meta?.title ?? ""}
+        placeholder={autoTitle ?? "Thread name"}
+        aria-label="Thread name"
+        maxLength={120}
+        onFocus={(event) => event.currentTarget.select()}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === "Enter") {
+            useThreadMeta
+              .getState()
+              .rename(threadKeyValue, event.currentTarget.value);
+            setRenaming(false);
+          } else if (event.key === "Escape") setRenaming(false);
+        }}
+        onBlur={(event) => {
+          useThreadMeta
+            .getState()
+            .rename(threadKeyValue, event.currentTarget.value);
+          setRenaming(false);
+        }}
+        className="h-6 min-w-24 flex-1 rounded-md border border-primary/50 bg-background px-1.5 text-chrome text-foreground outline-none"
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      onDoubleClick={() => setRenaming(true)}
+      title={
+        title
+          ? `${title}. Double-click to rename (F2)`
+          : "Double-click to name this thread (F2)"
+      }
+      className="min-w-0 cursor-text truncate rounded px-1 text-left text-chrome text-foreground/70 hover:bg-accent/60"
+    >
+      {title ?? <span className="text-muted-foreground/60">Untitled</span>}
+    </button>
+  );
+}
+
+function ThreadMenuButton({
+  target,
+  onFind,
+}: {
+  target: ThreadMenuTarget;
+  onFind: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label="Thread actions"
+          title="Thread actions"
+          className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent"
+        >
+          <HugeiconsIcon icon={MoreHorizontalIcon} size={14} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className={cn(COMPACT_CONTENT, "[zoom:var(--app-zoom)]")}
+      >
+        <ThreadMenuItems
+          kit={DROPDOWN_KIT}
+          target={target}
+          onRename={() =>
+            window.dispatchEvent(
+              new CustomEvent(RENAME_THREAD_EVENT, {
+                detail: { key: target.key },
+              }),
+            )
+          }
+          onFind={onFind}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function ThreadHeader({
   agent,
   name,
   leafId,
+  sessionId,
+  forkPending,
+  accountDir,
   model,
   effort,
   status,
@@ -374,6 +508,10 @@ function ThreadHeader({
   agent: string;
   name: string;
   leafId: number;
+  sessionId: string | null;
+  /** A fork whose CLI has not written its own session yet. */
+  forkPending: boolean;
+  accountDir: string | null;
   model?: string;
   effort?: string;
   status: string;
@@ -389,18 +527,25 @@ function ThreadHeader({
   const usageText = usage ? usageSummary(usage).join(" · ") : null;
   const label = modelLabel(model);
   const origin = info?.derivedFrom[info.derivedFrom.length - 1];
+  const key = threadKey(agent, sessionId, leafId);
+  useEffect(() => {
+    useThreadMeta.getState().noteAutoTitle(key, info?.title);
+  }, [key, info?.title]);
+  const target: ThreadMenuTarget = {
+    key,
+    leafId,
+    session:
+      sessionId && (agent === "claude" || agent === "codex")
+        ? { agent, sessionId, accountDir }
+        : null,
+  };
   return (
     <div className="flex h-9 shrink-0 items-center gap-2 border-border/50 border-b px-3">
       <AgentIcon agent={agent} size={14} />
-      <span className="truncate text-body text-foreground">{name}</span>
-      {info?.title ? (
-        <span
-          className="min-w-0 truncate text-chrome text-foreground/70"
-          title={`Session title: ${info.title}`}
-        >
-          {info.title}
-        </span>
-      ) : null}
+      <span className="shrink-0 truncate text-body text-foreground">
+        {name}
+      </span>
+      <ThreadTitle threadKeyValue={key} autoTitle={info?.title} />
       <span className="shrink-0 text-chrome text-muted-foreground">
         {displayAgent(agent)}
         {label ? ` · ${label}` : ""}
@@ -430,7 +575,14 @@ function ThreadHeader({
           <HugeiconsIcon icon={GitPullRequestIcon} size={11} />#{pr.number}
         </a>
       ))}
-      {origin ? (
+      {forkPending ? (
+        <span
+          className="shrink-0 rounded bg-primary/15 px-1 text-note text-primary"
+          title="This fork shows the conversation it came from. Its own session starts with your next message."
+        >
+          Fork
+        </span>
+      ) : origin ? (
         <span
           className="hidden shrink-0 rounded bg-muted px-1 text-note text-muted-foreground @[40rem]/thread:inline"
           title={`This session comes from session ${origin.id.slice(0, 8)} (${origin.via || "earlier session"})`}
@@ -486,6 +638,7 @@ function ThreadHeader({
         <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
         Terminal
       </button>
+      <ThreadMenuButton target={target} onFind={onFind} />
     </div>
   );
 }
@@ -496,16 +649,30 @@ const START_GRACE_MS = 12_000;
 function NotRunning({
   name,
   onShowTerminal,
+  onResume,
 }: {
   name: string;
   onShowTerminal: () => void;
+  /** Present when the session is known: its CLI's own resume. */
+  onResume?: () => void;
 }) {
   return (
     <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-chrome text-muted-foreground">
       <span className="min-w-0 flex-1">
-        {name} is not running in this tab. Its conversation stays here; start it
-        again from the terminal, or open a new one from Launch.
+        {name} is not running in this tab. Its conversation stays here;
+        {onResume
+          ? " resume it to go on where it stopped."
+          : " start it again from the terminal, or open a new one from Launch."}
       </span>
+      {onResume ? (
+        <button
+          type="button"
+          onClick={onResume}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-primary px-2 text-chrome text-primary-foreground hover:bg-primary/90"
+        >
+          Resume session
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={onShowTerminal}
@@ -680,7 +847,15 @@ export default function AgentChatView(props: Props) {
     return () => clearTimeout(timer);
   }, [sentAt, empty]);
 
-  const allTurns = useMemo(() => buildTurns(list.items), [list.items]);
+  // Edit from here: until Claude's next prompt writes the cut, the thread
+  // leaves out the rewound prompt and what followed it.
+  const [cutAt, setCutAt] = useState<string | null>(null);
+  const shownItems = useMemo(() => {
+    if (!cutAt) return list.items;
+    const at = list.items.findIndex((item) => item.id === cutAt);
+    return at < 0 ? list.items : list.items.slice(0, at);
+  }, [list.items, cutAt]);
+  const allTurns = useMemo(() => buildTurns(shownItems), [shownItems]);
   const [shown, setShown] = useState(PAGE);
   const hidden = Math.max(0, allTurns.length - shown);
   const turns = hidden ? allTurns.slice(hidden) : allTurns;
@@ -739,12 +914,91 @@ export default function AgentChatView(props: Props) {
   const section = useRef<HTMLElement>(null);
   const [toolView, setToolView] = useState<ToolView>(lastToolView);
   const [finding, setFinding] = useState(false);
+  // A search in the thread list opens this thread on what it found.
+  const [findSeed, setFindSeed] = useState("");
+  useEffect(() => {
+    const find = (event: Event) => {
+      const detail = (event as CustomEvent<{ leafId: number; query: string }>)
+        .detail;
+      if (detail?.leafId !== leafId) return;
+      setFindSeed(detail.query);
+      setFinding(true);
+    };
+    window.addEventListener(FIND_IN_THREAD_EVENT, find);
+    return () => window.removeEventListener(FIND_IN_THREAD_EVENT, find);
+  }, [leafId]);
   const [insert, setInsert] = useState<{
     text: string;
     at: number;
     plain?: boolean;
+    replace?: boolean;
     files?: File[];
   } | null>(null);
+  const [rewinding, setRewinding] = useState(false);
+  // Edit from here and Fork from here go through Claude Code's own /rewind;
+  // Codex has no such menu to drive yet.
+  const branch = useMemo<BranchActions | undefined>(() => {
+    if (agent !== "claude") return undefined;
+    const users = (items: ChatItem[]) =>
+      items.filter(
+        (item) =>
+          item.kind === "user" && !item.text.trimStart().startsWith("/"),
+      );
+    const sameLater = (item: ChatItem) => {
+      const all = users(list.items);
+      const at = all.findIndex((entry) => entry.id === item.id);
+      const key = item.text.replace(/\s+/g, " ").trim();
+      return all
+        .slice(at + 1)
+        .filter((entry) => entry.text.replace(/\s+/g, " ").trim() === key)
+        .length;
+    };
+    return {
+      editFrom: (item) => {
+        if (rewinding) return;
+        if (!useAgentStore.getState().sessions[leafId]) {
+          toast.error(`${name} is not running`, {
+            description: "Resume the session first, then edit from here.",
+          });
+          return;
+        }
+        setRewinding(true);
+        void import("./claudeRewind")
+          .then(({ rewindClaude }) =>
+            rewindClaude(leafId, item.text, { skip: sameLater(item) }),
+          )
+          .then((result) => {
+            if (result === "ok") {
+              setCutAt(item.id);
+              setInsert({ text: item.text, at: Date.now(), replace: true });
+              return;
+            }
+            toast.error("Could not go back to that message", {
+              description:
+                result === "busy"
+                  ? `${name} is working or has text in its input. Try again when it waits for you.`
+                  : result === "not-found"
+                    ? "Claude's /rewind menu does not list that message."
+                    : "Claude's /rewind menu did not answer as expected. Its terminal shows where it stopped.",
+            });
+          })
+          .finally(() => setRewinding(false));
+      },
+      forkFrom: (item) => {
+        const items = list.items;
+        const at = items.findIndex((entry) => entry.id === item.id);
+        const next = users(items.slice(at + 1))[0];
+        threadActions()?.forkThread(
+          leafId,
+          next ? { before: next.text, skip: sameLater(next) } : undefined,
+        );
+      },
+    };
+  }, [agent, leafId, list.items, name, rewinding]);
+  // The cut shows for real once Claude writes its next prompt.
+  useEffect(() => {
+    if (cutAt && !list.items.some((item) => item.id === cutAt)) setCutAt(null);
+  }, [cutAt, list.items]);
   const [railAt, setRailAt] = useState<string | null>(null);
   const prompts = useMemo(
     () =>
@@ -1001,6 +1255,20 @@ export default function AgentChatView(props: Props) {
           stepPrompt(event.key === "PageUp" ? -1 : 1);
           return;
         }
+        if (
+          event.key === "F2" &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey
+        ) {
+          event.preventDefault();
+          window.dispatchEvent(
+            new CustomEvent(RENAME_THREAD_EVENT, {
+              detail: { key: threadKey(agent, props.sessionId, leafId) },
+            }),
+          );
+          return;
+        }
         const target = event.target as HTMLElement;
         if (
           event.key.length !== 1 ||
@@ -1055,6 +1323,9 @@ export default function AgentChatView(props: Props) {
             agent={agent}
             name={name}
             leafId={leafId}
+            sessionId={props.sessionId}
+            forkPending={!props.sessionId && !!props.forkedFrom}
+            accountDir={props.accountDir}
             model={model}
             effort={effort}
             status={status}
@@ -1069,6 +1340,8 @@ export default function AgentChatView(props: Props) {
           />
           {finding ? (
             <ThreadFindBar
+              key={findSeed}
+              initialQuery={findSeed}
               items={list.items}
               onReveal={reveal}
               onClose={() => {
@@ -1122,6 +1395,7 @@ export default function AgentChatView(props: Props) {
                   noteActions={noteActions}
                   onOpenSubagent={(item) => setSubagent(item.id)}
                   onQuote={(text) => setInsert({ text, at: Date.now() })}
+                  branch={branch}
                 />
                 <QueuedBubbles texts={queuedTexts} />
               </div>
@@ -1215,7 +1489,15 @@ export default function AgentChatView(props: Props) {
             ) : attention ? (
               <AttentionBanner name={name} onShowTerminal={showTerminal} />
             ) : offline ? (
-              <NotRunning name={name} onShowTerminal={showTerminal} />
+              <NotRunning
+                name={name}
+                onShowTerminal={showTerminal}
+                onResume={
+                  props.sessionId
+                    ? () => threadActions()?.restartThread(leafId)
+                    : undefined
+                }
+              />
             ) : null}
             <ThreadComposer
               agent={agent}

@@ -29,6 +29,9 @@ const TAIL_BYTES: u64 = 8 * 1024 * 1024;
 const KEEP_ITEMS: usize = 400;
 /// Tool calls whose result can still mark them finished.
 const KEEP_CALLS: usize = 512;
+/// Typed prompts whose parents are kept to find a rewind: a session's last
+/// prompts, far more than a rewind reaches back.
+const KEEP_PROMPT_PARENTS: usize = 2048;
 const MAX_WATCHES: usize = 32;
 const TEXT_LIMIT: usize = 64 * 1024;
 const SUMMARY_LIMIT: usize = 160;
@@ -227,6 +230,10 @@ pub(crate) struct ChatReader {
     queued: Vec<String>,
     goal: Option<Goal>,
     info_changed: bool,
+    /// Claude: the record each typed prompt followed, and where that prompt's
+    /// items began. A later prompt on the same parent means the user rewound
+    /// the conversation there.
+    prompt_parents: HashMap<String, u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -269,6 +276,7 @@ impl ChatReader {
             queued: Vec::new(),
             goal: None,
             info_changed: false,
+            prompt_parents: HashMap::new(),
         })
     }
 
@@ -549,6 +557,47 @@ impl ChatReader {
         }
         self.changed.push(seq);
         seq
+    }
+
+    /// A typed prompt that follows `parent`. Claude Code's /rewind (Esc Esc)
+    /// writes nothing until the next prompt, which then follows the same
+    /// parent as the prompt rewound: what came from that earlier prompt on is
+    /// no longer the conversation, and leaves the thread.
+    fn claude_prompt_parent(&mut self, parent: &str) {
+        if let Some(&cut) = self.prompt_parents.get(parent) {
+            self.cut_from(cut);
+        }
+        self.prompt_parents.insert(parent.to_string(), self.next);
+        if self.prompt_parents.len() > KEEP_PROMPT_PARENTS {
+            let mut seqs: Vec<u64> = self.prompt_parents.values().copied().collect();
+            seqs.sort_unstable();
+            let floor = seqs[seqs.len() - KEEP_PROMPT_PARENTS / 2];
+            self.prompt_parents.retain(|_, seq| *seq >= floor);
+        }
+    }
+
+    /// Drops the items from sequence `cut` on and sends the thread whole.
+    fn cut_from(&mut self, cut: u64) {
+        if cut >= self.next {
+            return;
+        }
+        if cut <= self.base {
+            self.items.clear();
+            self.base = cut;
+        } else {
+            self.items.truncate((cut - self.base) as usize);
+        }
+        self.next = cut;
+        self.calls.retain(|_, seq| *seq < cut);
+        let calls = &self.calls;
+        self.call_order.retain(|id| calls.contains_key(id));
+        self.prompt_parents.retain(|_, seq| *seq < cut);
+        self.changed.clear();
+        self.reset = true;
+        if !self.queued.is_empty() {
+            self.queued.clear();
+            self.info_changed = true;
+        }
     }
 
     fn push_call(&mut self, call_id: &str, item: ChatItem) {
@@ -883,6 +932,11 @@ impl ChatReader {
                 }
                 let origin = record.pointer("/origin/kind").and_then(Value::as_str);
                 let typed = origin == Some("human");
+                if typed && !self.sidechain {
+                    if let Some(parent) = record.get("parentUuid").and_then(Value::as_str) {
+                        self.claude_prompt_parent(parent);
+                    }
+                }
                 match record.pointer("/message/content") {
                     Some(Value::String(text))
                         if origin == Some("task-notification")
@@ -2475,6 +2529,67 @@ mod tests {
         assert_eq!(next.items[0].id, "t1");
         assert_eq!(next.items[0].status, Some(ToolStatus::Error));
         assert_eq!(next.items[0].detail.as_deref(), Some("file not found"));
+    }
+
+    #[test]
+    fn claude_rewind_drops_what_came_after_the_rewound_prompt() {
+        let prompt = |uuid: &str, parent: &str, text: &str| {
+            serde_json::json!({"type":"user","uuid":uuid,"parentUuid":parent,
+                "origin":{"kind":"human"},"message":{"role":"user","content":text}})
+        };
+        let answer = |uuid: &str, parent: &str, text: &str| {
+            serde_json::json!({"type":"assistant","uuid":uuid,"parentUuid":parent,
+                "message":{"content":[{"type":"text","text":text}]}})
+        };
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut reader,
+            &[
+                prompt("u1", "s0", "first"),
+                answer("a1", "u1", "one"),
+                prompt("u2", "a1", "second"),
+                serde_json::json!({"type":"assistant","uuid":"a2","parentUuid":"u2",
+                    "message":{"content":[{"type":"tool_use","id":"t9","name":"Read",
+                        "input":{"file_path":"a.txt"}}]}}),
+                answer("a3", "a2", "two"),
+            ],
+        );
+        assert_eq!(reader.take_batch().unwrap().items.len(), 5);
+
+        // /rewind to before "second", then a new prompt on the same parent.
+        feed(
+            &mut reader,
+            &[
+                prompt("u3", "a1", "second, edited"),
+                answer("a4", "u3", "two again"),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert!(batch.reset, "the thread is sent whole after a cut");
+        assert_eq!(
+            kinds(&batch),
+            vec![
+                (ChatKind::User, "first".into()),
+                (ChatKind::Assistant, "one".into()),
+                (ChatKind::User, "second, edited".into()),
+                (ChatKind::Assistant, "two again".into()),
+            ]
+        );
+        // The dropped tool call is forgotten: its late result adds nothing.
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"user","uuid":"r9","parentUuid":"a4",
+                "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t9",
+                    "content":"late"}]}}),
+            ],
+        );
+        assert!(reader.take_batch().is_none());
+
+        // A rewind further back, to before "first".
+        feed(&mut reader, &[prompt("u4", "s0", "start over")]);
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(kinds(&batch), vec![(ChatKind::User, "start over".into())]);
     }
 
     #[test]

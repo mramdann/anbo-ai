@@ -393,6 +393,11 @@ impl AgentDetector {
             "kimi" => &["--session", "-S"],
             _ => &[],
         };
+        // `--resume <id> --fork-session` starts a new session from that one:
+        // the id named is the origin, not the session this CLI will write.
+        if agent == "claude" && tokens.contains(&"--fork-session") {
+            return None;
+        }
 
         for (index, token) in tokens.iter().enumerate() {
             if agent == "codex" && *token == "resume" {
@@ -485,6 +490,28 @@ mod tests {
             assert_eq!(
                 run(&mut detector, &osc(&format!("133;C;{command}"))),
                 vec![started_session(agent, session_id)],
+            );
+        }
+    }
+
+    #[test]
+    fn a_fork_names_its_origin_not_its_own_session() {
+        let uuid = "01a02fbc-ed2d-72b3-9111-0e1395a678bb";
+        for command in [
+            format!("claude --resume {uuid} --fork-session"),
+            format!("claude --fork-session --resume={uuid}"),
+            format!("codex fork {uuid}"),
+        ] {
+            let mut detector = AgentDetector::new();
+            let agent = if command.starts_with("codex") {
+                "codex"
+            } else {
+                "claude"
+            };
+            assert_eq!(
+                run(&mut detector, &osc(&format!("133;C;{command}"))),
+                vec![started(agent)],
+                "{command}",
             );
         }
     }

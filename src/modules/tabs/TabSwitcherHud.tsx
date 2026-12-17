@@ -1,4 +1,10 @@
 import { cn } from "@/lib/utils";
+import { collectAgentResumeLeaves } from "@/modules/agents/lib/resume";
+import {
+  threadKey,
+  threadTitle,
+  useThreadMeta,
+} from "@/modules/agents/lib/threadMeta";
 import { useMemo } from "react";
 import { labelFor } from "./lib/tabLabel";
 import type { TabSwitcherState } from "./lib/useTabSwitcher";
@@ -15,6 +21,26 @@ function subtitleFor(tab: Tab): string | null {
   return null;
 }
 
+/** The name of the thread in front in an agent tab, as the thread shows it. */
+function useThreadSubtitle(): (tab: Tab) => string | null {
+  const meta = useThreadMeta((s) => s.meta);
+  const autoTitles = useThreadMeta((s) => s.autoTitles);
+  return (tab) => {
+    if (tab.kind !== "terminal") return null;
+    const leaves = collectAgentResumeLeaves(tab.paneTree);
+    const leaf =
+      leaves.find((candidate) => candidate.id === tab.activeLeafId) ??
+      leaves[0];
+    if (!leaf) return null;
+    const key = threadKey(
+      leaf.resume.agent,
+      leaf.resume.sessionId ?? leaf.resume.pastSessionId,
+      leaf.id,
+    );
+    return threadTitle(meta[key], autoTitles[key]);
+  };
+}
+
 export function TabSwitcherHud({
   tabs,
   state,
@@ -27,6 +53,7 @@ export function TabSwitcherHud({
     .map((id) => byId.get(id))
     .filter((t): t is Tab => t !== undefined);
   const selectedId = state.order[state.index];
+  const threadSubtitle = useThreadSubtitle();
 
   return (
     <div
@@ -35,7 +62,7 @@ export function TabSwitcherHud({
     >
       <div className="flex max-h-[60vh] w-72 flex-col gap-0.5 overflow-y-auto rounded-2xl border border-border bg-popover/95 p-1.5 shadow-2xl ring-1 ring-foreground/5 backdrop-blur-md">
         {rows.map((t) => {
-          const subtitle = subtitleFor(t);
+          const subtitle = threadSubtitle(t) ?? subtitleFor(t);
           return (
             <div
               key={t.id}

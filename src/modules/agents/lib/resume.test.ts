@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_LAUNCHERS } from "./launcher";
 import {
   AgentExitResumeGuard,
+  buildAgentForkCommand,
   buildAgentLaunchCommand,
   buildAgentRestoreCommand,
   buildAgentResumeCommand,
@@ -576,5 +577,79 @@ describe("agent account folder", () => {
         accountDir: "relative",
       })?.accountDir,
     ).toBeUndefined();
+  });
+});
+
+describe("thread sessions (round 174)", () => {
+  const id = "0e8022c3-0dc5-494c-b0dc-94df768e26d7";
+
+  it("forks with each CLI's own command", () => {
+    expect(buildAgentForkCommand("claude", "claude --model x", id)).toBe(
+      `claude --model x --resume ${id} --fork-session`,
+    );
+    expect(buildAgentForkCommand("codex", "codex", id)).toBe(
+      `codex fork ${id}`,
+    );
+    expect(buildAgentForkCommand("pi", "pi", id)).toBeNull();
+    expect(buildAgentForkCommand("claude", "claude", "not-an-id")).toBeNull();
+  });
+
+  it("restores a fork with no session of its own as that fork", () => {
+    expect(
+      buildAgentRestoreCommand({
+        agent: "claude",
+        command: "claude",
+        forkedFrom: id,
+        relaunchOnRestore: true,
+      }),
+    ).toBe(`claude --resume ${id} --fork-session`);
+    const own = "11111111-1111-4111-8111-111111111111";
+    expect(
+      buildAgentRestoreCommand({
+        agent: "claude",
+        command: "claude",
+        sessionId: own,
+        forkedFrom: id,
+      }),
+    ).toBe(`claude --resume ${own}`);
+    expect(
+      normalizePersistedAgentResume({
+        agent: "codex",
+        command: "codex",
+        forkedFrom: id,
+        relaunchOnRestore: true,
+      }),
+    ).toEqual({
+      agent: "codex",
+      command: "codex",
+      forkedFrom: id,
+      relaunchOnRestore: true,
+    });
+  });
+
+  it("keeps a past session across a restart, never as one to resume", () => {
+    expect(
+      normalizePersistedAgentResume({
+        agent: "claude",
+        command: "claude",
+        pastSessionId: id,
+      }),
+    ).toEqual({ agent: "claude", command: "claude", pastSessionId: id });
+    // A session to resume wins over a past one.
+    expect(
+      normalizePersistedAgentResume({
+        agent: "codex",
+        command: "codex",
+        sessionId: id,
+        pastSessionId: id,
+      }),
+    ).toEqual({ agent: "codex", command: "codex", sessionId: id });
+    expect(
+      normalizePersistedAgentResume({
+        agent: "claude",
+        command: "claude",
+        pastSessionId: "../../etc",
+      }),
+    ).toEqual({ agent: "claude", command: "claude" });
   });
 });

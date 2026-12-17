@@ -125,6 +125,8 @@ export function ThreadComposer({
     text: string;
     at: number;
     plain?: boolean;
+    /** The draft becomes the text: a message taken back to edit. */
+    replace?: boolean;
     /** Files pasted elsewhere in the thread. */
     files?: File[];
   } | null;
@@ -181,7 +183,9 @@ export function ThreadComposer({
       return;
     }
     if (!insert?.text) return;
-    if (insert.plain) {
+    if (insert.replace) {
+      setText(insert.text);
+    } else if (insert.plain) {
       setText((draft) => draft + insert.text);
     } else {
       const quote = insert.text

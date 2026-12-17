@@ -196,7 +196,7 @@ pub fn find_claude_session_in(
     })
 }
 
-fn normalized_cwd(path: &str) -> String {
+pub(super) fn normalized_cwd(path: &str) -> String {
     let resolved = std::fs::canonicalize(path)
         .unwrap_or_else(|_| PathBuf::from(path))
         .to_string_lossy()
@@ -236,7 +236,7 @@ fn session_activity_ms(path: &Path) -> Option<u64> {
     metadata_activity_ms(&metadata)
 }
 
-fn codex_session_meta(path: &Path) -> Option<(String, String)> {
+pub(super) fn codex_session_meta(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
     let mut input = String::new();
     file.take(CODEX_SESSION_META_MAX_BYTES)

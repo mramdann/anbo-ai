@@ -8,6 +8,7 @@
 //! Modul diisolasi (file sendiri di bawah `modules/anbo/`) supaya diff upstream
 //! Anbo minim — kita jarang menyentuh file core Anbo.
 
+pub mod agent_sessions;
 mod antigravity_session;
 pub mod chat;
 pub mod claude_models;

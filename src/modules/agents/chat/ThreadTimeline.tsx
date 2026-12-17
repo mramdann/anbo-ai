@@ -4,23 +4,25 @@ import { cn } from "@/lib/utils";
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  BrowserIcon,
+  BubbleChatQuestionIcon,
   Cancel01Icon,
   CommandLineIcon,
   Copy01Icon,
   FileEditIcon,
   FileViewIcon,
+  FloppyDiskIcon,
+  GitForkIcon,
   Globe02Icon,
   Loading03Icon,
   McpServerIcon,
+  NoteIcon,
+  PencilEdit02Icon,
+  QuoteDownIcon,
   Robot01Icon,
   Search01Icon,
   SparklesIcon,
   Tick02Icon,
-  BubbleChatQuestionIcon,
-  BrowserIcon,
-  FloppyDiskIcon,
-  NoteIcon,
-  QuoteDownIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { currentWorkspaceEnv } from "@/modules/workspace/env";
@@ -136,14 +138,24 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+/** Actions on a message that go back in the conversation (round 174). */
+export type BranchActions = {
+  /** Rewinds to before this prompt; its text comes back to the composer. */
+  editFrom?: (item: ChatItem) => void;
+  /** A new thread with the conversation up to this answer. */
+  forkFrom?: (item: ChatItem) => void;
+};
+
 function MessageActions({
   item,
   align,
   onQuote,
+  branch,
 }: {
   item: ChatItem;
   align: "start" | "end";
   onQuote?: (text: string) => void;
+  branch?: BranchActions;
 }) {
   return (
     <div
@@ -171,13 +183,41 @@ function MessageActions({
           <HugeiconsIcon icon={QuoteDownIcon} size={12} />
         </button>
       ) : null}
+      {align === "end" && branch?.editFrom ? (
+        <button
+          type="button"
+          aria-label="Edit from here"
+          title="Edit from here: the conversation goes back to before this message, and the message comes back to the box below"
+          onClick={() => branch.editFrom?.(item)}
+          className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
+        >
+          <HugeiconsIcon icon={PencilEdit02Icon} size={12} />
+        </button>
+      ) : null}
+      {align === "start" && branch?.forkFrom ? (
+        <button
+          type="button"
+          aria-label="Fork from here"
+          title="Fork from here: a new thread with the conversation up to this answer"
+          onClick={() => branch.forkFrom?.(item)}
+          className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
+        >
+          <HugeiconsIcon icon={GitForkIcon} size={12} />
+        </button>
+      ) : null}
     </div>
   );
 }
 
 const LONG_MESSAGE = 900;
 
-const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
+const UserMessage = memo(function UserMessage({
+  item,
+  branch,
+}: {
+  item: ChatItem;
+  branch?: BranchActions;
+}) {
   const { text, files } = splitAttachments(item.text);
   const images = files.filter((file) => mediaKindOf(file.path) === "image");
   const players = files.filter((file) => {
@@ -233,7 +273,7 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
           ) : null}
         </div>
       ) : null}
-      <MessageActions item={item} align="end" />
+      <MessageActions item={item} align="end" branch={branch} />
     </div>
   );
 });
@@ -242,10 +282,12 @@ const AssistantText = memo(function AssistantText({
   item,
   quiet,
   onQuote,
+  branch,
 }: {
   item: ChatItem;
   quiet?: boolean;
   onQuote?: (text: string) => void;
+  branch?: BranchActions;
 }) {
   return (
     <div data-thread-item={item.id} className="group/message min-w-0">
@@ -265,7 +307,12 @@ const AssistantText = memo(function AssistantText({
         </MessageResponse>
       </div>
       {quiet ? null : (
-        <MessageActions item={item} align="start" onQuote={onQuote} />
+        <MessageActions
+          item={item}
+          align="start"
+          onQuote={onQuote}
+          branch={branch}
+        />
       )}
     </div>
   );
@@ -677,6 +724,7 @@ const TurnView = memo(function TurnView({
   liveTail,
   onOpenSubagent,
   onQuote,
+  branch,
 }: {
   turn: Extract<Turn, { kind: "turn" }>;
   cwd: string | null;
@@ -686,6 +734,7 @@ const TurnView = memo(function TurnView({
   liveTail?: { status: string | null; lines: string[] } | null;
   onOpenSubagent: (item: ChatItem) => void;
   onQuote?: (text: string) => void;
+  branch?: BranchActions;
 }) {
   const busy = live
     ? turn.work.filter(
@@ -727,7 +776,9 @@ const TurnView = memo(function TurnView({
   return (
     <ThreadCwd.Provider value={cwd}>
       <div className="flex flex-col gap-2">
-        {turn.user ? <UserMessage item={turn.user} /> : null}
+        {turn.user ? (
+          <UserMessage item={turn.user} branch={live ? undefined : branch} />
+        ) : null}
         {toolView === "none" && !live ? (
           pinned.length ? (
             <WorkList
@@ -797,7 +848,12 @@ const TurnView = memo(function TurnView({
           </div>
         ) : null}
         {turn.answer.map((item) => (
-          <AssistantText key={item.id} item={item} onQuote={onQuote} />
+          <AssistantText
+            key={item.id}
+            item={item}
+            onQuote={onQuote}
+            branch={live ? undefined : branch}
+          />
         ))}
       </div>
     </ThreadCwd.Provider>
@@ -823,6 +879,7 @@ export function ThreadTimeline({
   noteActions,
   onOpenSubagent,
   onQuote,
+  branch,
 }: {
   turns: Turn[];
   cwd: string | null;
@@ -833,6 +890,7 @@ export function ThreadTimeline({
   noteActions?: NoteActions;
   onOpenSubagent: (item: ChatItem) => void;
   onQuote?: (text: string) => void;
+  branch?: BranchActions;
 }) {
   let day = "";
   let lastTurn = -1;
@@ -879,6 +937,7 @@ export function ThreadTimeline({
             liveTail={last ? liveTail : null}
             onOpenSubagent={onOpenSubagent}
             onQuote={onQuote}
+            branch={branch}
           />,
         ];
       })}

@@ -23,6 +23,17 @@ export type PersistedAgentResume = {
   relaunchOnRestore?: boolean;
   /** The launcher's account folder: its sessions are found and resumed there. */
   accountDir?: string;
+  /**
+   * The session this pane ran before its CLI quit (round 174): never resumed
+   * on its own, but its thread stays readable and can be resumed by hand.
+   */
+  pastSessionId?: string;
+  /**
+   * The session this pane's thread was forked from (round 174). The CLI writes
+   * the fork's own session at its first message; until then the thread reads
+   * the conversation it came from.
+   */
+  forkedFrom?: string;
 };
 
 export type AgentResumeState = PersistedAgentResume & {
@@ -259,10 +270,27 @@ export function normalizePersistedAgentResume(
   const account = validateAccountDir(candidate.accountDir);
   const accountDir =
     account.ok && accountDirVariable(candidate.agent) ? account.dir : undefined;
+  const pastSessionId =
+    !sessionId &&
+    (candidate.agent === "claude" || candidate.agent === "codex") &&
+    typeof candidate.pastSessionId === "string" &&
+    UUID.test(candidate.pastSessionId)
+      ? candidate.pastSessionId
+      : undefined;
+  const forkedFrom =
+    !sessionId &&
+    !pastSessionId &&
+    (candidate.agent === "claude" || candidate.agent === "codex") &&
+    typeof candidate.forkedFrom === "string" &&
+    UUID.test(candidate.forkedFrom)
+      ? candidate.forkedFrom
+      : undefined;
   return {
     agent: candidate.agent,
     command,
     ...(sessionId && { sessionId }),
+    ...(pastSessionId && { pastSessionId }),
+    ...(forkedFrom && { forkedFrom }),
     ...(sessionBinding && { sessionBinding }),
     ...(relaunchOnRestore && { relaunchOnRestore: true }),
     ...(accountDir && { accountDir }),
@@ -308,12 +336,33 @@ export function buildAgentResumeCommand(
   }
 }
 
+/**
+ * The CLI's own fork of `sessionId` (round 174): a new session that starts
+ * with that one's conversation. Claude Code and Codex only.
+ */
+export function buildAgentForkCommand(
+  agent: ResumableAgentId,
+  command: string,
+  sessionId: string,
+): string | null {
+  if (!UUID.test(sessionId)) return null;
+  if (agent === "claude")
+    return `${command} --resume ${sessionId} --fork-session`;
+  if (agent === "codex") return `${command} fork ${sessionId}`;
+  return null;
+}
+
 export function buildAgentRestoreCommand(
   resume: PersistedAgentResume,
 ): string | null {
   if (isUnverifiedAgentResume(resume)) return null;
   return (
     buildAgentResumeCommand(resume) ??
+    // A fork whose own session was never found starts as that fork again,
+    // not as a new conversation that could take another pane's session.
+    (resume.forkedFrom && !resume.sessionId
+      ? buildAgentForkCommand(resume.agent, resume.command, resume.forkedFrom)
+      : null) ??
     (resume.relaunchOnRestore ? resume.command : null)
   );
 }

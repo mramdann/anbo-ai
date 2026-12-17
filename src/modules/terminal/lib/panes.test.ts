@@ -1,5 +1,6 @@
 import {
   adoptLeafAgentResume,
+  armLeafAgentResume,
   deactivateLeafAgentResume,
   firstLeafSlotId,
   leafIds,
@@ -134,7 +135,7 @@ describe("pinLeafAgentResumeSession", () => {
     });
   });
 
-  it("keeps a dormant descriptor but drops the stale session on exit", () => {
+  it("keeps a dormant descriptor; the session it ran is only remembered", () => {
     const tree: PaneNode = {
       kind: "leaf",
       id: 1,
@@ -156,8 +157,68 @@ describe("pinLeafAgentResumeSession", () => {
         agent: "claude",
         command: "claude",
         armed: false,
+        pastSessionId: "session-id",
       },
     });
+  });
+
+  it("remembers no past session for an agent without a thread", () => {
+    const tree: PaneNode = {
+      kind: "leaf",
+      id: 1,
+      agentResume: {
+        agent: "opencode",
+        armed: true,
+        command: "opencode",
+        sessionId: "ses_abc",
+      },
+    };
+    expect(deactivateLeafAgentResume(tree, 1)).toEqual({
+      kind: "leaf",
+      id: 1,
+      agentResume: { agent: "opencode", command: "opencode", armed: false },
+    });
+  });
+
+  it("arms a pane to resume a session now", () => {
+    const tree: PaneNode = {
+      kind: "split",
+      id: 9,
+      dir: "row",
+      children: [
+        { kind: "leaf", id: 1 },
+        {
+          kind: "leaf",
+          id: 2,
+          agentResume: {
+            agent: "codex",
+            command: "codex",
+            armed: false,
+            pastSessionId: "11111111-1111-4111-8111-111111111111",
+            accountDir: "D:/acct",
+          },
+        },
+      ],
+    };
+    const armed = armLeafAgentResume(
+      tree,
+      2,
+      "11111111-1111-4111-8111-111111111111",
+    );
+    expect(armed.kind === "split" && armed.children[1]).toEqual({
+      kind: "leaf",
+      id: 2,
+      agentResume: {
+        agent: "codex",
+        command: "codex",
+        armed: true,
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        relaunchOnRestore: true,
+        resumeOnStart: true,
+        accountDir: "D:/acct",
+      },
+    });
+    expect(armLeafAgentResume(tree, 1, "x")).toBe(tree);
   });
 
   it("rearms discovery when the same agent is launched manually", () => {

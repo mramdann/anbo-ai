@@ -104,6 +104,12 @@ export function pinLeafAgentResumeSession(
 export function deactivateLeafAgentResume(n: PaneNode, id: PaneId): PaneNode {
   if (isLeaf(n)) {
     if (n.id !== id || !n.agentResume) return n;
+    // The session it ran stays known, so its thread can still be read and
+    // resumed by hand; it is never resumed on its own.
+    const past = n.agentResume.sessionId ?? n.agentResume.pastSessionId;
+    const keepsPast =
+      past !== undefined &&
+      (n.agentResume.agent === "claude" || n.agentResume.agent === "codex");
     return {
       ...n,
       agentResume: {
@@ -113,12 +119,48 @@ export function deactivateLeafAgentResume(n: PaneNode, id: PaneId): PaneNode {
         ...(n.agentResume.accountDir && {
           accountDir: n.agentResume.accountDir,
         }),
+        ...(keepsPast && { pastSessionId: past }),
       },
     };
   }
   let changed = false;
   const children = n.children.map((child) => {
     const next = deactivateLeafAgentResume(child, id);
+    if (next !== child) changed = true;
+    return next;
+  });
+  return changed ? { ...n, children } : n;
+}
+
+/**
+ * Sets a pane to resume `sessionId` now (round 174: Restart session, Resume):
+ * the resume effect then starts its CLI on that session, wired as on reopen.
+ */
+export function armLeafAgentResume(
+  n: PaneNode,
+  id: PaneId,
+  sessionId: string,
+): PaneNode {
+  if (isLeaf(n)) {
+    if (n.id !== id || !n.agentResume) return n;
+    return {
+      ...n,
+      agentResume: {
+        agent: n.agentResume.agent,
+        command: n.agentResume.command,
+        armed: true,
+        sessionId,
+        relaunchOnRestore: true,
+        resumeOnStart: true,
+        ...(n.agentResume.accountDir && {
+          accountDir: n.agentResume.accountDir,
+        }),
+      },
+    };
+  }
+  let changed = false;
+  const children = n.children.map((child) => {
+    const next = armLeafAgentResume(child, id, sessionId);
     if (next !== child) changed = true;
     return next;
   });
@@ -145,6 +187,11 @@ export function rearmLeafAgentResume(
         discoveryStartedAt,
         ...(n.agentResume.accountDir && {
           accountDir: n.agentResume.accountDir,
+        }),
+        // A fork's CLI starting: its thread reads where it came from until
+        // its own session is found.
+        ...(n.agentResume.forkedFrom && {
+          forkedFrom: n.agentResume.forkedFrom,
         }),
       },
     };

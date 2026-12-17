@@ -24,8 +24,13 @@ import {
   AgentNotificationsBridge,
   AgentsPanel,
   AgentsRailBadge,
+  type LeafThread,
+  type PastSessionRef,
+  registerThreadActions,
   agentMcpFlavour,
+  buildAgentForkCommand,
   buildAgentLaunchCommand,
+  buildAgentResumeCommand,
   buildAgentRestoreCommand,
   canLaunchAgentRequest,
   collectAgentResumeLeaves,
@@ -60,6 +65,7 @@ import { admitAgentResume } from "@/modules/agents/lib/resumeAdmission";
 import { AgentSessionDiscoveryQueue } from "@/modules/agents/lib/sessionDiscoveryQueue";
 import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
+import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
 import {
   AgentRunBridge,
   AiPanelDock,
@@ -379,6 +385,7 @@ export default function App() {
     newAgentTabs,
     pinAgentResumeSession,
     deactivateAgentResume,
+    armAgentResume,
     rearmAgentResume,
     adoptAgentResume,
     replaceAgentResume,
@@ -1639,7 +1646,18 @@ export default function App() {
           ? customCliAgents.find((agent) => agent.id === request.agent)
               ?.accountDir
           : undefined;
-      const agentResumes =
+      const resumeSessionId =
+        (resumeAgent === "claude" || resumeAgent === "codex") &&
+        request.resumeSessionId
+          ? request.resumeSessionId
+          : undefined;
+      const forkedFrom =
+        (resumeAgent === "claude" || resumeAgent === "codex") &&
+        !resumeSessionId &&
+        request.forkSessionId
+          ? request.forkSessionId
+          : undefined;
+      const agentResumes = (
         resumeAgent === "opencode" && target.workspace.kind !== "local"
           ? Array.from({ length: request.instances }, () => undefined)
           : createAgentResumeStates(
@@ -1647,7 +1665,23 @@ export default function App() {
               command.command,
               request.instances,
               accountDir,
-            );
+            )
+      ).map((state) =>
+        // An earlier session opened again keeps its id from the start, as a
+        // resume on reopen does, so no search guesses another one.
+        state && resumeSessionId
+          ? {
+              agent: state.agent,
+              command: state.command,
+              armed: true,
+              sessionId: resumeSessionId,
+              relaunchOnRestore: true,
+              ...(state.accountDir && { accountDir: state.accountDir }),
+            }
+          : state && forkedFrom
+            ? { ...state, forkedFrom }
+            : state,
+      );
       const placement =
         target.activate === "if-empty"
           ? automationTabSelection.placement(
@@ -1713,10 +1747,21 @@ export default function App() {
             : null;
         const launchOne = async (leafId: number, index: number) => {
           const resume = agentResumes[index];
-          const baseLaunchCommand = buildAgentLaunchCommand(
-            resume,
-            command.command,
-          );
+          const threadCli =
+            resumeAgent === "claude" || resumeAgent === "codex"
+              ? resumeAgent
+              : null;
+          if (resume?.sessionId) resumedAgentLeavesRef.current.add(leafId);
+          const baseLaunchCommand =
+            (resume?.sessionId && buildAgentResumeCommand(resume)) ||
+            (threadCli && request.forkSessionId
+              ? buildAgentForkCommand(
+                  threadCli,
+                  command.command,
+                  request.forkSessionId,
+                )
+              : null) ||
+            buildAgentLaunchCommand(resume, command.command);
           const launchCommand = withAgentAccount(
             resumeAgent,
             mcpConfigured && mcpFlavour && target.root
@@ -2578,6 +2623,303 @@ export default function App() {
       focusAgentTerminal(leafId);
     },
   );
+
+  // Thread actions (round 174): open an earlier session, fork, restart,
+  // archive. Each goes through the CLI's own resume or fork, wired as a launch
+  // from the launcher is (MCP, statusline, account folder).
+  const threadLeaf = useStableCallback((leafId: number) => {
+    for (const tab of tabsRef.current) {
+      if (tab.kind !== "terminal") continue;
+      const leaf = collectAgentResumeLeaves(tab.paneTree).find(
+        (candidate) => candidate.id === leafId,
+      );
+      if (!leaf) continue;
+      const agent = leaf.resume.agent;
+      if (agent !== "claude" && agent !== "codex") return null;
+      const sessionId = leaf.resume.sessionId ?? leaf.resume.pastSessionId;
+      return { tab, leaf, agent, sessionId } as const;
+    }
+    return null;
+  });
+  const resumeThreadLeaf = useStableCallback((leafId: number) => {
+    const found = threadLeaf(leafId);
+    if (!found?.sessionId) return false;
+    agentExitResumeGuardRef.current.cancel(leafId);
+    resumedAgentLeavesRef.current.delete(leafId);
+    armAgentResume(leafId, found.sessionId);
+    return true;
+  });
+  const openThreadSession = useStableCallback(
+    (session: PastSessionRef, options?: { fork?: boolean }) => {
+      if (!options?.fork) {
+        // Already open: go to it; open but its CLI quit: resume it there.
+        for (const tab of tabsRef.current) {
+          if (tab.kind !== "terminal") continue;
+          for (const leaf of collectAgentResumeLeaves(tab.paneTree)) {
+            if (leaf.resume.agent !== session.agent) continue;
+            if (leaf.resume.sessionId === session.sessionId) {
+              activateAgentTarget(tab.id, leaf.id);
+              return;
+            }
+            if (
+              leaf.resume.pastSessionId === session.sessionId &&
+              !useAgentStore.getState().sessions[leaf.id]
+            ) {
+              activateAgentTarget(tab.id, leaf.id);
+              resumeThreadLeaf(leaf.id);
+              return;
+            }
+          }
+        }
+      }
+      const preferences = usePreferencesStore.getState();
+      // A session kept in another account's folder opens with the launcher
+      // of that account.
+      const launcherId = session.accountDir
+        ? preferences.customCliAgents.find(
+            (agent) =>
+              agent.accountDir === session.accountDir &&
+              launcherResumeAgent(agent) === session.agent,
+          )?.id
+        : session.agent;
+      const request = launcherId
+        ? configuredAgentLaunchRequest(
+            launcherId,
+            preferences.agentLaunchCommands,
+            preferences.customCliAgents,
+          )
+        : null;
+      if (!request) {
+        toast.error("No launcher for this session", {
+          description: session.accountDir
+            ? "Add a launcher for that account folder in Settings first."
+            : `Anbo has no ${session.agent} launcher.`,
+        });
+        return;
+      }
+      const spaceId = activeSpaceId ?? DEFAULT_SPACE_ID;
+      void launchAgentGroupAt(
+        {
+          ...request,
+          instances: 1,
+          ...(options?.fork
+            ? { forkSessionId: session.sessionId }
+            : { resumeSessionId: session.sessionId }),
+        },
+        {
+          spaceId,
+          root: activeSpaceRoot,
+          cwd: activeSpaceRoot ?? inheritedCwdForNewTab(),
+          workspace: workspaceForSpace(spaceId),
+          activate: true,
+        },
+      ).catch(() => {});
+    },
+  );
+  const forkThread = useStableCallback(
+    async (leafId: number, options?: { before?: string; skip?: number }) => {
+      const found = threadLeaf(leafId);
+      // A fork that has not written its own session yet forks its origin.
+      const sessionId = found?.sessionId ?? found?.leaf.resume.forkedFrom;
+      if (!found || !sessionId) {
+        toast.error("Nothing to fork yet", {
+          description: "This thread has no saved conversation yet.",
+        });
+        return;
+      }
+      const { tab, leaf } = found;
+      const spaceId = tab.spaceId ?? DEFAULT_SPACE_ID;
+      const space = spaceEnvironments.find(
+        (candidate) => candidate.id === spaceId,
+      );
+      const launched = await launchAgentGroupAt(
+        {
+          agent: tab.agent?.launcherId ?? found.agent,
+          command: leaf.resume.command,
+          instances: 1,
+          forkSessionId: sessionId,
+        },
+        {
+          spaceId,
+          root: space?.root ?? null,
+          cwd: leaf.cwd ?? tab.cwd ?? space?.root ?? undefined,
+          workspace: workspaceForSpace(spaceId),
+          activate: true,
+        },
+      ).catch(() => null);
+      const forkLeaf = launched?.leafIds[0];
+      if (
+        !options?.before ||
+        found.agent !== "claude" ||
+        forkLeaf === undefined
+      )
+        return;
+      // Fork from an earlier answer: once the fork's Claude waits for input,
+      // its own /rewind takes it back to before the prompt after that answer.
+      const { inputText, rewindClaude } = await import(
+        "@/modules/agents/chat/claudeRewind"
+      );
+      const readyBy = Date.now() + 45_000;
+      while (Date.now() < readyBy) {
+        const session = useAgentStore.getState().sessions[forkLeaf];
+        const screen = (readTerminalScreen(forkLeaf, 80) ?? "").split("\n");
+        if (session && session.status !== "working" && inputText(screen) === "")
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      const rewoundAt = Date.now();
+      const result = await rewindClaude(forkLeaf, options.before, {
+        skip: options.skip ?? 0,
+      });
+      if (result === "ok") {
+        // The rewind writes the fork's own session: look for it now, among
+        // files written since, before another new pane in this folder can.
+        rearmAgentResume(forkLeaf, "claude", rewoundAt - 1_000);
+        handleAgentSettled(forkLeaf);
+      } else {
+        toast.error("The fork holds the whole conversation", {
+          description:
+            "Claude's /rewind did not reach that answer. Use /rewind in the fork's terminal to go back.",
+        });
+      }
+    },
+  );
+  const restartThread = useStableCallback(async (leafId: number) => {
+    const found = threadLeaf(leafId);
+    if (!found?.sessionId) {
+      toast.error("Nothing to restart yet", {
+        description: "This thread has no saved conversation yet.",
+      });
+      return;
+    }
+    const cli = found.agent === "codex" ? "Codex" : "Claude";
+    const running = useAgentStore.getState().sessions[leafId];
+    if (running) {
+      // Loaded here: the thread's input helpers stay out of the first bundle.
+      const { interruptAgent, sendThreadMessage } = await import(
+        "@/modules/agents/chat/threadInput"
+      );
+      if (running.status === "working") {
+        interruptAgent(leafId);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      }
+      try {
+        await sendThreadMessage(
+          found.tab.spaceId ?? DEFAULT_SPACE_ID,
+          leafId,
+          found.agent === "codex" ? "/quit" : "/exit",
+        );
+      } catch (error) {
+        toast.error(`Could not ask ${cli} to quit`, {
+          description: String(error),
+        });
+        return;
+      }
+      const quitBy = Date.now() + 15_000;
+      while (useAgentStore.getState().sessions[leafId]) {
+        if (Date.now() > quitBy) {
+          toast.error(`${cli} did not quit`, {
+            description:
+              "Stop it in its terminal, then choose Restart session again.",
+          });
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      // The shell prints its prompt again before the resume is typed.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    resumeThreadLeaf(leafId);
+  });
+  // An archived thread is marked once its tab is really gone: a close the
+  // user called off leaves it as it was.
+  const archivingRef = useRef(
+    new Map<number, { session: PastSessionRef; at: number }>(),
+  );
+  const archiveThread = useStableCallback((leafId: number) => {
+    const found = threadLeaf(leafId);
+    if (!found) return;
+    // A fork with no session of its own has nothing to list: it just closes.
+    if (!found.sessionId) {
+      handleClose(found.tab.id);
+      return;
+    }
+    archivingRef.current.set(found.tab.id, {
+      session: {
+        agent: found.agent,
+        sessionId: found.sessionId,
+        accountDir: found.leaf.resume.accountDir ?? null,
+      },
+      at: Date.now(),
+    });
+    handleClose(found.tab.id);
+  });
+  useEffect(() => {
+    const live = new Set(tabs.map((tab) => tab.id));
+    for (const [tabId, entry] of archivingRef.current) {
+      if (live.has(tabId)) {
+        if (Date.now() - entry.at > 120_000) archivingRef.current.delete(tabId);
+        continue;
+      }
+      archivingRef.current.delete(tabId);
+      const { session } = entry;
+      const key = `${session.agent}:${session.sessionId}`;
+      useThreadMeta.getState().setArchived(key, true);
+      toast("Thread archived", {
+        description: "It lists under Past sessions in the Agents view.",
+        action: {
+          label: "Undo",
+          onClick: () => {
+            useThreadMeta.getState().setArchived(key, false);
+            openThreadSession(session);
+          },
+        },
+      });
+    }
+  }, [tabs, openThreadSession]);
+  useEffect(() => {
+    registerThreadActions({
+      openSession: openThreadSession,
+      forkThread: (leafId, options) => void forkThread(leafId, options),
+      restartThread: (leafId) => void restartThread(leafId),
+      archiveThread,
+    });
+    return () => registerThreadActions(null);
+  }, [openThreadSession, forkThread, restartThread, archiveThread]);
+  const spaceThreads = useMemo<LeafThread[]>(
+    () =>
+      spaceTabs.flatMap((tab) => {
+        if (tab.kind !== "terminal" || tab.private) return [];
+        return collectAgentResumeLeaves(tab.paneTree).flatMap((leaf) => {
+          const agent = leaf.resume.agent;
+          if (agent !== "claude" && agent !== "codex") return [];
+          return [
+            {
+              leafId: leaf.id,
+              tabId: tab.id,
+              agent,
+              name: tab.customTitle ?? tab.agent?.name ?? agent,
+              sessionId:
+                leaf.resume.sessionId ?? leaf.resume.pastSessionId ?? null,
+              accountDir: leaf.resume.accountDir ?? null,
+            },
+          ];
+        });
+      }),
+    [spaceTabs],
+  );
+  const threadAccountDirs = useMemo(
+    () =>
+      customCliAgents.flatMap((agent) =>
+        agent.accountDir ? [agent.accountDir] : [],
+      ),
+    [customCliAgents],
+  );
+  const threadRoot =
+    activeSpaceRoot &&
+    workspaceForSpace(activeSpaceId ?? DEFAULT_SPACE_ID).kind === "local"
+      ? activeSpaceRoot
+      : null;
 
   // Alt+Enter in a thread: after sending, the next agent of this workspace
   // that waits for the user, else the one after it.
@@ -3494,6 +3836,9 @@ export default function App() {
                         {sidebarView === "agents" ? (
                           <AgentsPanel
                             tabIds={spaceTabIds}
+                            threads={spaceThreads}
+                            root={threadRoot}
+                            accountDirs={threadAccountDirs}
                             activeLeafId={
                               activeTab?.kind === "terminal"
                                 ? activeTab.activeLeafId

@@ -109,6 +109,10 @@ export type AgentLaunchRequest = {
   agent: AgentLauncherId;
   command: string;
   instances: AgentInstanceCount;
+  /** Opens this earlier session again with the CLI's own resume (round 174). */
+  resumeSessionId?: string;
+  /** Starts a new session that goes on from this one: the CLI's own fork. */
+  forkSessionId?: string;
 };
 
 export const MAX_PARALLEL_OPENCODE_AGENTS = 2;
