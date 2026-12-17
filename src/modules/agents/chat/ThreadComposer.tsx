@@ -8,7 +8,9 @@ import {
   File01Icon,
   Image01Icon,
   Loading03Icon,
+  MusicNote01Icon,
   StopIcon,
+  Video01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
@@ -28,6 +30,8 @@ import {
   useUnsentDrafts,
 } from "./threadDrafts";
 import { PermissionPicker } from "./PermissionPicker";
+import { mediaKindOf, openFileRef } from "./threadFiles";
+import { AttachmentThumb } from "./threadMedia";
 import type { ClaudeMode } from "./terminalPrompt";
 import {
   type Attachment,
@@ -774,33 +778,63 @@ export function ThreadComposer({
       ) : null}
       <div className="flex flex-col gap-1.5 rounded-2xl border border-border/70 bg-card px-3 pt-2.5 pb-2 shadow-sm focus-within:border-ring/70">
         {attachments.length ? (
-          <div className="flex flex-wrap gap-1.5">
-            {attachments.map((file) => (
-              <span
-                key={file.path}
-                title={file.path}
-                className="inline-flex max-w-56 items-center gap-1 rounded-md border border-border/60 bg-muted/50 py-0.5 pr-0.5 pl-1.5 text-note text-foreground"
-              >
-                <HugeiconsIcon
-                  icon={file.image ? Image01Icon : File01Icon}
-                  size={12}
-                  className="shrink-0 text-muted-foreground"
-                />
-                <span className="min-w-0 truncate">{file.name}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${file.name}`}
-                  onClick={() =>
-                    setAttachments((list) =>
-                      list.filter((other) => other.path !== file.path),
-                    )
-                  }
-                  className="grid size-4 shrink-0 place-items-center rounded hover:bg-accent"
+          <div className="flex flex-wrap items-end gap-1.5">
+            {attachments.map((file) => {
+              const kind = mediaKindOf(file.path);
+              const remove = () =>
+                setAttachments((list) =>
+                  list.filter((other) => other.path !== file.path),
+                );
+              const chip = (
+                <span
+                  key={file.path}
+                  className="inline-flex max-w-56 items-center gap-1 rounded-md border border-border/60 bg-muted/50 py-0.5 pr-0.5 pl-1.5 text-note text-foreground"
                 >
-                  <HugeiconsIcon icon={Cancel01Icon} size={10} />
-                </button>
-              </span>
-            ))}
+                  <button
+                    type="button"
+                    title={`Open ${file.path}`}
+                    onClick={() =>
+                      void openFileRef({ path: file.path, line: null })
+                    }
+                    className="inline-flex min-w-0 items-center gap-1 hover:underline"
+                  >
+                    <HugeiconsIcon
+                      icon={
+                        kind === "image"
+                          ? Image01Icon
+                          : kind === "video"
+                            ? Video01Icon
+                            : kind === "audio"
+                              ? MusicNote01Icon
+                              : File01Icon
+                      }
+                      size={12}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                    <span className="min-w-0 truncate">{file.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${file.name}`}
+                    onClick={remove}
+                    className="grid size-4 shrink-0 place-items-center rounded hover:bg-accent"
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} size={10} />
+                  </button>
+                </span>
+              );
+              return kind === "image" ? (
+                <AttachmentThumb
+                  key={file.path}
+                  path={file.path}
+                  name={file.name}
+                  onRemove={remove}
+                  fallback={chip}
+                />
+              ) : (
+                chip
+              );
+            })}
           </div>
         ) : null}
         <textarea

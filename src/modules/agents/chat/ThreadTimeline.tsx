@@ -7,8 +7,6 @@ import {
   Cancel01Icon,
   CommandLineIcon,
   Copy01Icon,
-  File01Icon,
-  Image01Icon,
   FileEditIcon,
   FileViewIcon,
   Globe02Icon,
@@ -25,8 +23,6 @@ import {
   QuoteDownIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { emitTo } from "@tauri-apps/api/event";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentWorkspaceEnv } from "@/modules/workspace/env";
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useState } from "react";
@@ -45,9 +41,17 @@ import {
   type WorkEntry,
   workSummary,
 } from "./chatItems";
+import { mediaKindOf, openFileRef } from "./threadFiles";
 import { splitAttachments } from "./threadInput";
 import {
+  ThreadCwd,
+  threadComponents,
+  threadRehypePlugins,
+} from "./threadMarkdown";
+import { FileChip, LocalMedia } from "./threadMedia";
+import {
   ImageStrip,
+  localImage,
   LiveTail,
   type NoteActions,
   NoteRow,
@@ -175,6 +179,12 @@ const LONG_MESSAGE = 900;
 
 const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
   const { text, files } = splitAttachments(item.text);
+  const images = files.filter((file) => mediaKindOf(file.path) === "image");
+  const players = files.filter((file) => {
+    const kind = mediaKindOf(file.path);
+    return kind === "video" || kind === "audio";
+  });
+  const others = files.filter((file) => !mediaKindOf(file.path));
   const long = text.length > LONG_MESSAGE;
   const [open, setOpen] = useState(false);
   return (
@@ -183,22 +193,24 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
       data-thread-user=""
       className="group/message flex flex-col items-end gap-1"
     >
-      {files.length ? (
+      {images.length ? (
+        <div className="max-w-[80%]">
+          <ImageStrip
+            ids={images.map((file) => localImage(file.path))}
+            size={96}
+            align="end"
+          />
+        </div>
+      ) : null}
+      {players.map((file) => (
+        <div key={file.path} className="flex max-w-[80%] justify-end">
+          <LocalMedia path={file.path} name={file.name} small />
+        </div>
+      ))}
+      {others.length ? (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1">
-          {files.map((file) => (
-            <button
-              type="button"
-              key={file.path}
-              title={`Open ${file.path}`}
-              onClick={() => openFile(file.path)}
-              className="inline-flex max-w-56 items-center gap-1 rounded-md border border-border/60 bg-card/50 px-1.5 py-0.5 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <HugeiconsIcon
-                icon={file.image ? Image01Icon : File01Icon}
-                size={12}
-              />
-              <span className="truncate">{file.name}</span>
-            </button>
+          {others.map((file) => (
+            <FileChip key={file.path} path={file.path} name={file.name} />
           ))}
         </div>
       ) : null}
@@ -245,7 +257,12 @@ const AssistantText = memo(function AssistantText({
             : "text-main text-foreground",
         )}
       >
-        <MessageResponse>{item.text}</MessageResponse>
+        <MessageResponse
+          components={threadComponents}
+          rehypePlugins={threadRehypePlugins}
+        >
+          {item.text}
+        </MessageResponse>
       </div>
       {quiet ? null : (
         <MessageActions item={item} align="start" onQuote={onQuote} />
@@ -260,9 +277,7 @@ function absolutePath(file: string, cwd: string | null): string {
 }
 
 function openFile(path: string) {
-  void emitTo(getCurrentWebviewWindow().label, "anbo:open-file", [path]).catch(
-    () => {},
-  );
+  void openFileRef({ path, line: null });
 }
 
 function DiffLines({ meta, cwd }: { meta: EditMeta; cwd: string | null }) {
@@ -587,7 +602,12 @@ function PlanCard({ item, cwd }: { item: ChatItem; cwd: string | null }) {
       </div>
       {open ? (
         <div className="thread-md max-h-[28rem] overflow-y-auto border-border/60 border-t px-3 py-2 text-body text-foreground panel-scrollbar">
-          <MessageResponse>{plan}</MessageResponse>
+          <MessageResponse
+            components={threadComponents}
+            rehypePlugins={threadRehypePlugins}
+          >
+            {plan}
+          </MessageResponse>
         </div>
       ) : null}
       {saved ? (
@@ -705,76 +725,82 @@ const TurnView = memo(function TurnView({
         ? "Stopped"
         : `${stopped ? "Stopped after" : "Worked for"} ${span !== undefined ? formatDuration(span) : "a while"}`;
   return (
-    <div className="flex flex-col gap-2">
-      {turn.user ? <UserMessage item={turn.user} /> : null}
-      {toolView === "none" && !live ? (
-        pinned.length ? (
-          <WorkList
-            work={pinned}
-            cwd={cwd}
-            live={false}
-            onOpenSubagent={onOpenSubagent}
-          />
-        ) : null
-      ) : toolView === "failed" && !live ? (
-        failedWork.length ? (
-          <WorkList
-            work={failedWork}
-            cwd={cwd}
-            live={false}
-            onOpenSubagent={onOpenSubagent}
-          />
-        ) : null
-      ) : hasWork || live || stopped ? (
-        <div className="flex flex-col gap-1">
-          <button
-            type="button"
-            onClick={() => setOpen((value) => !value)}
-            aria-expanded={live || open}
-            disabled={live || !hasWork}
-            className={cn(
-              "flex w-fit items-center gap-1.5 rounded px-1 py-0.5 text-chrome text-muted-foreground",
-              !live && hasWork && "hover:bg-accent/60 hover:text-foreground",
-            )}
-          >
-            {live ? <Shimmer as="span">{label}</Shimmer> : <span>{label}</span>}
-            {facts.length && !live ? (
-              <span className="text-muted-foreground/70">
-                · {facts.join(" · ")}
-              </span>
-            ) : null}
-            {!live && hasWork ? (
-              <HugeiconsIcon
-                icon={open ? ArrowDown01Icon : ArrowRight01Icon}
-                size={11}
-              />
-            ) : null}
-          </button>
-          {live || open ? (
-            <WorkList
-              work={turn.work}
-              cwd={cwd}
-              live={live}
-              onOpenSubagent={onOpenSubagent}
-            />
-          ) : null}
-          {live && liveTail ? (
-            <LiveTail status={liveTail.status} lines={liveTail.lines} />
-          ) : null}
-          {live || open ? null : pinned.length ? (
+    <ThreadCwd.Provider value={cwd}>
+      <div className="flex flex-col gap-2">
+        {turn.user ? <UserMessage item={turn.user} /> : null}
+        {toolView === "none" && !live ? (
+          pinned.length ? (
             <WorkList
               work={pinned}
               cwd={cwd}
               live={false}
               onOpenSubagent={onOpenSubagent}
             />
-          ) : null}
-        </div>
-      ) : null}
-      {turn.answer.map((item) => (
-        <AssistantText key={item.id} item={item} onQuote={onQuote} />
-      ))}
-    </div>
+          ) : null
+        ) : toolView === "failed" && !live ? (
+          failedWork.length ? (
+            <WorkList
+              work={failedWork}
+              cwd={cwd}
+              live={false}
+              onOpenSubagent={onOpenSubagent}
+            />
+          ) : null
+        ) : hasWork || live || stopped ? (
+          <div className="flex flex-col gap-1">
+            <button
+              type="button"
+              onClick={() => setOpen((value) => !value)}
+              aria-expanded={live || open}
+              disabled={live || !hasWork}
+              className={cn(
+                "flex w-fit items-center gap-1.5 rounded px-1 py-0.5 text-chrome text-muted-foreground",
+                !live && hasWork && "hover:bg-accent/60 hover:text-foreground",
+              )}
+            >
+              {live ? (
+                <Shimmer as="span">{label}</Shimmer>
+              ) : (
+                <span>{label}</span>
+              )}
+              {facts.length && !live ? (
+                <span className="text-muted-foreground/70">
+                  · {facts.join(" · ")}
+                </span>
+              ) : null}
+              {!live && hasWork ? (
+                <HugeiconsIcon
+                  icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+                  size={11}
+                />
+              ) : null}
+            </button>
+            {live || open ? (
+              <WorkList
+                work={turn.work}
+                cwd={cwd}
+                live={live}
+                onOpenSubagent={onOpenSubagent}
+              />
+            ) : null}
+            {live && liveTail ? (
+              <LiveTail status={liveTail.status} lines={liveTail.lines} />
+            ) : null}
+            {live || open ? null : pinned.length ? (
+              <WorkList
+                work={pinned}
+                cwd={cwd}
+                live={false}
+                onOpenSubagent={onOpenSubagent}
+              />
+            ) : null}
+          </div>
+        ) : null}
+        {turn.answer.map((item) => (
+          <AssistantText key={item.id} item={item} onQuote={onQuote} />
+        ))}
+      </div>
+    </ThreadCwd.Provider>
   );
 });
 

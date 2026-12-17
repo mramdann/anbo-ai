@@ -193,6 +193,7 @@ import {
   groupContentStyle,
   useDockContentArea,
 } from "@/modules/tabs/lib/dockContentArea";
+import { openNextBeside } from "@/modules/tabs/lib/openBeside";
 import { runtimeTabIdAllocator } from "@/modules/tabs/lib/runtimeId";
 import { savedBackgroundAreas } from "@/modules/tabs/lib/savedDockArea";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
@@ -3238,6 +3239,34 @@ export default function App() {
     if (h) h.gotoLine(line);
     else pendingGotoLine.current.set(id, line);
   });
+
+  // A file a thread names opens beside the thread, at its line when the
+  // reply named one ("src/app.ts:42").
+  useEffect(() => {
+    if (!spacesHydrated) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listen<{ path: string; line: number | null; leaf: number | null }>(
+      "anbo:open-thread-file",
+      (e) => {
+        const { path, line, leaf } = e.payload;
+        if (typeof path !== "string" || !path) return;
+        openNextBeside(path, typeof leaf === "number" ? leaf : null);
+        if (typeof line === "number" && Number.isInteger(line) && line > 0) {
+          openContentHit(path, line);
+        } else {
+          handleOpenFile(path, true);
+        }
+      },
+    ).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [handleOpenFile, openContentHit, spacesHydrated]);
 
   useEffect(() => {
     setLspNavigator({ openFile: openContentHit });

@@ -85,6 +85,7 @@ import {
 } from "./lib/browserTabShow";
 import { BROWSER_PANEL_ATTRIBUTE } from "./lib/dockContentArea";
 import { restoreDockviewLayout } from "./lib/dockviewRestore";
+import { takeOpenBeside } from "./lib/openBeside";
 import { labelFor } from "./lib/tabLabel";
 import { countClippedTabs, formatClippedTabCount } from "./lib/tabOverflow";
 import type { EditorTab, Tab } from "./lib/useTabs";
@@ -1004,6 +1005,9 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
   const [browserGroupId, setBrowserGroupId] = useState<string | null>(null);
   const browserGroupIdRef = useRef<string | null>(null);
   const lastWorkGroupIdRef = useRef<string | null>(null);
+  // Where files a thread opens go: the group made beside the thread for the
+  // first one, used again while it lasts.
+  const threadFilesGroupIdRef = useRef<string | null>(null);
   // The layout each space was last arranged for. A space seen for the first
   // time keeps the layout it was saved with.
   const arrangedLayoutRef = useRef(new Map<string, WorkspaceLayoutMode>());
@@ -1781,23 +1785,66 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
               neighborGroupId: neighbor?.api.group.id ?? null,
               browserGroupId: browserGroupIdRef.current,
             }));
+        const tabPath = (tab as { path?: unknown }).path;
+        const ask =
+          typeof tabPath === "string" && !restoredTabIdsRef.current.has(tab.id)
+            ? takeOpenBeside(tabPath)
+            : null;
+        // The asking thread's own group, found by its pane; the group in use
+        // when that pane is not found.
+        const askingPane =
+          ask?.leaf != null
+            ? document.querySelector(`[data-pane-leaf="${ask.leaf}"]`)
+            : null;
+        const threadGroup = ask
+          ? (api.groups.find(
+              (group) => !!askingPane && group.element.contains(askingPane),
+            ) ?? api.activeGroup)
+          : undefined;
+        const keptFilesGroup = threadFilesGroupIdRef.current
+          ? api.getGroup(threadFilesGroupIdRef.current)
+          : undefined;
+        const filesGroup =
+          threadGroup &&
+          keptFilesGroup &&
+          keptFilesGroup.id !== threadGroup.id &&
+          keptFilesGroup.id !== browserGroupIdRef.current
+            ? keptFilesGroup
+            : undefined;
         const tidyGroup =
-          side && !besideNeighbor ? tidyPosition(api, tab, side) : null;
+          side && !besideNeighbor && !threadGroup
+            ? tidyPosition(api, tab, side)
+            : null;
         const added = api.addPanel({
           id,
           component: WORKSPACE_DOCKVIEW_COMPONENT,
           title: labelFor(tab),
           params: { tabId: tab.id },
           inactive: true,
-          position: tidyGroup
-            ? { referenceGroup: tidyGroup.id, index: tidyGroup.panels.length }
-            : workspaceDockviewInsertionPosition(
-                api.activeGroup,
-                neighbor,
-                neighborIndex,
-                besideNeighbor,
-              ),
+          position: filesGroup
+            ? { referenceGroup: filesGroup.id, index: filesGroup.panels.length }
+            : threadGroup
+              ? { referenceGroup: threadGroup.id, direction: "right" }
+              : tidyGroup
+                ? {
+                    referenceGroup: tidyGroup.id,
+                    index: tidyGroup.panels.length,
+                  }
+                : workspaceDockviewInsertionPosition(
+                    api.activeGroup,
+                    neighbor,
+                    neighborIndex,
+                    besideNeighbor,
+                  ),
         });
+        if (threadGroup) {
+          threadFilesGroupIdRef.current = added.api.group.id;
+          if (added.api.group.panels.length === 1) {
+            added.api.group.model.openPanel(added, {
+              skipSetGroupActive: true,
+            });
+          }
+        }
         // A panel added inactive to an empty group leaves it showing nothing;
         // show it there without making that group the one in use.
         if (tidyGroup && tidyGroup.panels.length === 1) {

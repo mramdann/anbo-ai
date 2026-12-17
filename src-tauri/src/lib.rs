@@ -692,6 +692,7 @@ pub fn run() {
             anbo::chat::anbo_unwatch_agent_chat,
             anbo::chat::anbo_watch_agent_subchat,
             anbo::chat::anbo_chat_save_attachment,
+            anbo::chat::anbo_chat_file,
             anbo::chat::anbo_chat_image,
             anbo::claude_models::anbo_claude_models,
             anbo::keep_awake::anbo_keep_awake,

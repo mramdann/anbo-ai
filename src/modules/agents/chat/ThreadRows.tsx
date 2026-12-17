@@ -5,6 +5,7 @@ import {
   ArrowRight01Icon,
   Cancel01Icon,
   ComputerTerminal01Icon,
+  FileEditIcon,
   GitBranchIcon,
   Loading03Icon,
   PauseIcon,
@@ -17,6 +18,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { type ChatItem, relativeSummary } from "./chatItems";
+import { fileName, joinPath, mediaUrl, openFileRef } from "./threadFiles";
 import {
   exitCodeOf,
   isSignInError,
@@ -29,10 +31,24 @@ import {
 
 const imageCache = new Map<string, Promise<string>>();
 
+// An image the strip and the lightbox show is either one a transcript held,
+// by its id, or a file on disk, by this prefix and its path.
+const LOCAL = "file:";
+
+/** The strip's name for an image file on disk. */
+export function localImage(path: string): string {
+  return LOCAL + path;
+}
+
+function localPathOf(ref: string): string | null {
+  return ref.startsWith(LOCAL) ? ref.slice(LOCAL.length) : null;
+}
+
 function loadImage(id: string): Promise<string> {
   let image = imageCache.get(id);
   if (!image) {
-    image = invoke<string>("anbo_chat_image", { id });
+    const path = localPathOf(id);
+    image = path ? mediaUrl(path) : invoke<string>("anbo_chat_image", { id });
     image.catch(() => imageCache.delete(id));
     imageCache.set(id, image);
     if (imageCache.size > 200) {
@@ -68,11 +84,12 @@ function Thumbnail({
   onOpen: () => void;
 }) {
   const url = useImage(id);
+  const path = localPathOf(id);
   return (
     <button
       type="button"
       onClick={onOpen}
-      title="Open the image"
+      title={path ? `Open ${fileName(path)}` : "Open the image"}
       style={{ width: size, height: size }}
       className="shrink-0 overflow-hidden rounded-md border border-border/60 bg-muted/40 hover:border-border"
     >
@@ -81,7 +98,7 @@ function Thumbnail({
   );
 }
 
-function Lightbox({
+export function Lightbox({
   ids,
   at,
   onAt,
@@ -93,6 +110,7 @@ function Lightbox({
   onClose: () => void;
 }) {
   const url = useImage(ids[at]);
+  const path = localPathOf(ids[at]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -120,6 +138,21 @@ function Lightbox({
           onClick={(event) => event.stopPropagation()}
           className="max-h-full max-w-full rounded-md shadow-2xl"
         />
+      ) : null}
+      {path ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose();
+            void openFileRef({ path, line: null });
+          }}
+          title={`Open ${path} in the editor`}
+          className="absolute top-4 right-4 inline-flex items-center gap-1.5 rounded-full bg-popover px-3 py-1 text-chrome text-muted-foreground hover:text-foreground"
+        >
+          <HugeiconsIcon icon={FileEditIcon} size={12} />
+          {fileName(path)}
+        </button>
       ) : null}
       {ids.length > 1 ? (
         <div className="-translate-x-1/2 absolute bottom-4 left-1/2 flex items-center gap-2 rounded-full bg-popover px-3 py-1 text-chrome text-muted-foreground">
@@ -196,18 +229,7 @@ export function ImageStrip({
 // ----------------------------------------------------------- tool details
 
 function openPath(path: string, cwd: string | null) {
-  const full =
-    /^([A-Za-z]:[\\/]|[\\/])/.test(path) || !cwd
-      ? path
-      : `${cwd.replace(/[\\/]+$/, "")}/${path}`;
-  void import("@tauri-apps/api/event").then(({ emitTo }) =>
-    import("@tauri-apps/api/webviewWindow").then(
-      ({ getCurrentWebviewWindow }) =>
-        emitTo(getCurrentWebviewWindow().label, "anbo:open-file", [full]).catch(
-          () => {},
-        ),
-    ),
-  );
+  void openFileRef({ path: joinPath(cwd, path), line: null });
 }
 
 const PRE =

@@ -264,8 +264,11 @@ export const EditorPane = memo(
     const statusRef = useRef(doc.status);
     statusRef.current = doc.status;
 
-    const applyPendingGoto = useCallback(() => {
-      const view = cmRef.current?.view;
+    // `created`: the view CodeMirror has just made. A tab that opens at a
+    // line asks before that view exists, and the ref holds it only after the
+    // next render, so the ask waits for this.
+    const applyPendingGoto = useCallback((created?: EditorView) => {
+      const view = created ?? cmRef.current?.view;
       const line = pendingLineRef.current;
       if (!view || line == null || statusRef.current !== "ready") return;
       const target = Math.max(1, Math.min(line, view.state.doc.lines));
@@ -632,6 +635,7 @@ export const EditorPane = memo(
           ref={cmRef}
           value={doc.content}
           onChange={onChange}
+          onCreateEditor={(view) => applyPendingGoto(view)}
           theme={themeExt}
           extensions={extensions}
           height="100%"

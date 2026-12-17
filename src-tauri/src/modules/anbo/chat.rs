@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -2206,6 +2206,85 @@ fn remove_old_attachments(folder: &Path) {
     }
 }
 
+/// Media the thread shows in place, and the editor previews.
+const SHOWABLE: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif", "mp4", "webm", "mov", "m4v",
+    "ogv", "mp3", "wav", "ogg", "oga", "flac", "aac", "m4a", "opus",
+];
+
+/// A file a thread names (an attachment, or a link or image in a reply), made
+/// ready for the page. It has to exist inside a folder Anbo has open, or among
+/// the chat's saved attachments. A media file, or a file that starts as a PDF,
+/// is also let through the asset protocol, so the thread can show it and the
+/// editor can preview it. Returns the file's path in its plain form.
+#[tauri::command]
+pub fn anbo_chat_file(
+    path: String,
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, WorkspaceRegistry>,
+) -> Result<String, String> {
+    let file = chat_file(&path, &app, &registry)?;
+    if showable(&file) {
+        app.asset_protocol_scope()
+            .allow_file(&file)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(crate::modules::fs::to_canon(&file))
+}
+
+fn chat_file(
+    path: &str,
+    app: &tauri::AppHandle,
+    registry: &WorkspaceRegistry,
+) -> Result<PathBuf, String> {
+    let home_relative = path
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']));
+    let expanded = match home_relative {
+        Some(rest) => dirs::home_dir()
+            .ok_or("there is no home folder")?
+            .join(rest.trim_start_matches(['/', '\\'])),
+        None => PathBuf::from(path),
+    };
+    let canonical = std::fs::canonicalize(&expanded).map_err(|_| format!("No file at {path}"))?;
+    if !canonical.is_file() {
+        return Err(format!("{path} is not a file"));
+    }
+    let attachments = app
+        .path()
+        .app_local_data_dir()
+        .ok()
+        .and_then(|dir| std::fs::canonicalize(dir.join("attachments")).ok());
+    if registry.is_authorized(&canonical)
+        || attachments.is_some_and(|dir| canonical.starts_with(dir))
+    {
+        Ok(canonical)
+    } else {
+        Err(format!("{path} is outside the folders Anbo has open"))
+    }
+}
+
+fn showable(file: &Path) -> bool {
+    let ext = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if SHOWABLE.contains(&ext.as_str()) {
+        return true;
+    }
+    // A PDF goes into a frame, where a web page saved as ".pdf" would run.
+    ext == "pdf" && starts_as_pdf(file)
+}
+
+fn starts_as_pdf(file: &Path) -> bool {
+    let mut head = [0u8; 5];
+    std::fs::File::open(file)
+        .and_then(|mut opened| opened.read_exact(&mut head))
+        .is_ok()
+        && &head == b"%PDF-"
+}
+
 /// The transcript of the subagent a main transcript's tool call started:
 /// Claude Code keeps it as `<session>/subagents/agent-<id>.jsonl` beside a
 /// `.meta.json` that names the call.
@@ -2312,6 +2391,23 @@ fn watch_transcript(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_media_and_real_pdfs_are_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, body: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        assert!(super::showable(&write("shot.PNG", b"x")));
+        assert!(super::showable(&write("demo.mp4", b"x")));
+        assert!(super::showable(&write("note.m4a", b"x")));
+        assert!(super::showable(&write("paper.pdf", b"%PDF-1.7 ...")));
+        assert!(!super::showable(&write("page.pdf", b"<html><script>")));
+        assert!(!super::showable(&write("notes.md", b"# x")));
+        assert!(!super::showable(&write("index.html", b"<html>")));
+    }
+
     use super::*;
 
     fn feed(reader: &mut ChatReader, lines: &[Value]) {
