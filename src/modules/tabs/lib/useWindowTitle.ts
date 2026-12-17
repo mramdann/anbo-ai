@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { basename } from "@/lib/path";
 import { findLeafCwd } from "@/modules/terminal/lib/panes";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "./useTabs";
 
 const APP_NAME = "Anbo";
@@ -54,13 +56,24 @@ export function useWindowTitle(
 ): void {
   const project = explorerRoot ? basename(explorerRoot, "/") : "";
   const label = tabLabel(activeTab);
+  // In Threads, the thread in front puts its agent's state first, as T3 does.
+  const threads = usePreferencesStore((s) => s.agentView === "threads");
+  const leafId = activeTab?.kind === "terminal" ? activeTab.activeLeafId : null;
+  const agentState = useAgentStore((s) => {
+    const session = leafId === null ? undefined : s.sessions[leafId];
+    if (!session) return null;
+    if (session.phase === "attention") return "Needs you";
+    return session.status === "working" ? "Working" : null;
+  });
+  const state = threads ? agentState : null;
 
   useEffect(() => {
     let title: string;
     if (project && label && label !== project) title = `${project} — ${label}`;
     else title = project || label || APP_NAME;
+    if (state) title = `${state} · ${title}`;
 
     document.title = title;
     void applyWindowTitle(title);
-  }, [project, label]);
+  }, [project, label, state]);
 }

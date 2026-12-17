@@ -96,13 +96,19 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * through agent_send, which waits for the CLI to show what was typed before
  * pressing Enter. More lines go as one bracketed paste, which Claude Code and
  * Codex both take as a single message, then Enter.
+ *
+ * A steer, sent while the agent works, goes as a paste too: agent_send waits
+ * for a quiet screen, and a working CLI's spinner never stops, so the steer
+ * would only land once the turn had ended. The CLI queues what is pasted and
+ * reads it at its next step.
  */
 export async function sendThreadMessage(
   spaceId: string,
   leafId: number,
   message: string,
+  { steer = false }: { steer?: boolean } = {},
 ): Promise<void> {
-  if (!message.includes("\n")) {
+  if (!steer && !message.includes("\n")) {
     const response = await requestTerminalAutomation("agent_send", {
       workspace: spaceId,
       agentId: `agent:${encodeURIComponent(spaceId)}:${leafId}`,

@@ -1,4 +1,5 @@
 import { labelFor, type Tab } from "@/modules/tabs";
+import { useKeepAwake } from "../lib/useKeepAwake";
 import {
   clearAgentActivity,
   hasLeaf,
@@ -218,6 +219,7 @@ export function AgentNotificationsBridge({
   onSettled: Settled;
   onExit: Exit;
 }) {
+  useKeepAwake();
   const focused = useWindowFocus();
   const observerRef = useRef(new AgentScreenObserver({ note: noteAgentTurn }));
   const browserRef = useRef(new BrowserTurnObserver());

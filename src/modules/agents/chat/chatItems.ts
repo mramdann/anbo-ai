@@ -45,13 +45,39 @@ export type PlanMeta = { kind: "plan"; plan: string };
 /** A note that only marks its turn: the user stopped it. */
 export type StoppedMeta = { kind: "stopped" };
 
+/** A message typed while the agent worked, read before its turn ended. */
+export type SteerMeta = { kind: "steer" };
+
+/** Claude Code's own message about a failed request. */
+export type ErrorMeta = {
+  kind: "error";
+  error: string;
+  status?: number | null;
+};
+
+/** The session moved to another git branch. */
+export type BranchMeta = { kind: "branch"; from: string; to: string };
+
+/** A command started in the background: it runs until its notification. */
+/** A command left running in the background; moved: Claude Code moved it
+ * there to read a message the user sent while it ran. */
+export type BackgroundMeta = { kind: "background"; moved?: boolean };
+
+/** A /goal a check found met. */
+export type GoalMeta = { kind: "goal"; condition: string; reason?: string };
+
 export type ChatMeta =
   | EditMeta
   | SubagentMeta
   | TodoMeta
   | QuestionMeta
   | PlanMeta
-  | StoppedMeta;
+  | StoppedMeta
+  | SteerMeta
+  | ErrorMeta
+  | BranchMeta
+  | BackgroundMeta
+  | GoalMeta;
 
 /** One entry of an agent's chat, as the Rust transcript reader sends it. */
 export type ChatItem = {
@@ -64,6 +90,27 @@ export type ChatItem = {
   detail?: string;
   at?: number;
   meta?: ChatMeta;
+  /** Images a tool call returned or the user pasted, for `anbo_chat_image`. */
+  images?: string[];
+  /** An MCP tool's arguments, as indented JSON. */
+  input?: string;
+};
+
+/** What the transcript says about the session as a whole. */
+export type ThreadInfo = {
+  title?: string;
+  branch?: string;
+  prs: { number: number; url: string }[];
+  derivedFrom: { id: string; via: string }[];
+  /** Messages typed while Claude worked that it has not read yet. */
+  queued: string[];
+  /** The session's /goal as its last check left it. */
+  goal?: {
+    condition: string;
+    met: boolean;
+    reason?: string;
+    iterations?: number;
+  };
 };
 
 export type ChatBatch = {
@@ -73,6 +120,7 @@ export type ChatBatch = {
   model?: string;
   effort?: string;
   mode?: string;
+  info?: ThreadInfo;
 };
 
 export type ChatList = {
@@ -85,6 +133,7 @@ export type ChatList = {
   effort?: string;
   /** What the agent may do without asking, as its transcript last said. */
   mode?: string;
+  info?: ThreadInfo;
 };
 
 /** Items the view holds at most; the oldest go first. */
@@ -99,6 +148,7 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
   const model = batch.model ?? (batch.reset ? undefined : list.model);
   const effort = batch.effort ?? (batch.reset ? undefined : list.effort);
   const mode = batch.mode ?? (batch.reset ? undefined : list.mode);
+  const info = batch.info ?? (batch.reset ? undefined : list.info);
   if (batch.reset) {
     const items = batch.items.slice(-CHAT_KEEP);
     return {
@@ -107,12 +157,16 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
       model,
       effort,
       mode,
+      info,
     };
   }
   if (batch.items.length === 0) {
-    return model === list.model && effort === list.effort && mode === list.mode
+    return model === list.model &&
+      effort === list.effort &&
+      mode === list.mode &&
+      info === list.info
       ? list
-      : { ...list, model, effort, mode };
+      : { ...list, model, effort, mode, info };
   }
   const items = list.items.slice();
   const index = new Map(items.map((item, at) => [item.id, at]));
@@ -132,6 +186,7 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
     model,
     effort,
     mode,
+    info,
   };
 }
 
@@ -223,6 +278,7 @@ export type WorkEntry =
   | { kind: "group"; id: string; tool: ToolKind; items: ChatItem[] }
   | { kind: "subagent"; item: ChatItem }
   | { kind: "plan"; item: ChatItem }
+  | { kind: "steer"; item: ChatItem }
   | { kind: "text"; item: ChatItem };
 
 /** A prompt and what came of it. Notes stand alone. */
@@ -243,12 +299,18 @@ export type Turn =
       failed: number;
       /** The user stopped it. */
       stopped: boolean;
+      /** Stopped, and the user's next message came right after. */
+      cutOff?: boolean;
     }
   | { kind: "note"; item: ChatItem };
 
 function groupWork(items: ChatItem[]): WorkEntry[] {
   const entries: WorkEntry[] = [];
   for (const item of items) {
+    if (item.kind === "user") {
+      entries.push({ kind: "steer", item });
+      continue;
+    }
     if (item.kind !== "tool") {
       entries.push({ kind: "text", item });
       continue;
@@ -283,11 +345,16 @@ export function buildTurns(items: ChatItem[]): Turn[] {
   let body: ChatItem[] = [];
   let started = false;
   let stopped = false;
+  let later: ChatItem[] = [];
   const close = () => {
-    if (!started) return;
+    if (!started) {
+      for (const item of later) turns.push({ kind: "note", item });
+      later = [];
+      return;
+    }
     let lastTool = -1;
     for (let at = body.length - 1; at >= 0; at -= 1) {
-      if (body[at].kind === "tool") {
+      if (body[at].kind === "tool" || body[at].kind === "user") {
         lastTool = at;
         break;
       }
@@ -312,6 +379,8 @@ export function buildTurns(items: ChatItem[]): Turn[] {
       stopped,
     });
     stopped = false;
+    for (const item of later) turns.push({ kind: "note", item });
+    later = [];
   };
   for (const item of items) {
     if (item.meta?.kind === "stopped") {
@@ -324,12 +393,21 @@ export function buildTurns(items: ChatItem[]): Turn[] {
       }
       continue;
     }
+    if (item.kind === "note" && item.meta?.kind === "branch" && started) {
+      later.push(item);
+      continue;
+    }
     if (item.kind === "note") {
       close();
       started = false;
       user = null;
       body = [];
       turns.push({ kind: "note", item });
+      continue;
+    }
+    // A steer read in the middle of a turn belongs to that turn.
+    if (item.kind === "user" && item.meta?.kind === "steer" && started) {
+      body.push(item);
       continue;
     }
     if (item.kind === "user") {
@@ -343,8 +421,25 @@ export function buildTurns(items: ChatItem[]): Turn[] {
     body.push(item);
   }
   close();
+  // A stop followed at once by the user's next message: the message cut it off.
+  for (let at = 0; at < turns.length - 1; at += 1) {
+    const turn = turns[at];
+    const next = turns[at + 1];
+    if (
+      turn.kind === "turn" &&
+      turn.stopped &&
+      next.kind === "turn" &&
+      next.user?.at !== undefined &&
+      turn.endedAt !== undefined &&
+      next.user.at - turn.endedAt < CUT_OFF_MS
+    )
+      turn.cutOff = true;
+  }
   return turns;
 }
+
+/** How soon after a stop a new message counts as cutting the turn off. */
+const CUT_OFF_MS = 20_000;
 
 const GROUP_WORDS: Record<ToolKind, [string, string, string]> = {
   read: ["Read", "file", "files"],

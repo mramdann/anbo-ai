@@ -14,6 +14,7 @@ import { displayAgent, displayAgentInstance } from "../lib/format";
 import type { AgentLaunchRequest } from "../lib/launcher";
 import type { AgentSession } from "../lib/types";
 import { useAgentStore } from "../store/agentStore";
+import { discardDraft, useUnsentDrafts } from "../chat/threadDrafts";
 import { AgentLauncherPanel } from "./AgentLauncherPanel";
 
 type Props = {
@@ -82,41 +83,58 @@ function AgentRow({
       ? Math.max(0, now - session.turnStartedAt)
       : null;
   const name = displayAgentInstance(session.agent, session.name);
+  const draft = useUnsentDrafts((s) => s.previews[session.leafId]);
   return (
-    <button
-      type="button"
-      aria-current={current ? "true" : undefined}
-      onClick={() => onActivate(session.tabId, session.leafId)}
-      className={cn(
-        "grid w-full cursor-pointer grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors duration-[var(--dur-fast)]",
-        "focus-visible:ring-2 focus-visible:ring-primary/40",
-        current ? "bg-foreground/[0.07]" : "hover:bg-foreground/[0.04]",
-      )}
-    >
-      <StatusDot session={session} />
-      <span className="truncate text-body font-medium text-foreground">
-        {name}
-      </span>
-      <span className="flex items-center gap-1 text-note text-muted-foreground">
-        <AgentIcon agent={session.agent} size={12} className="shrink-0" />
-        {displayAgent(session.agent)}
-      </span>
-      <span
+    <div className="flex flex-col">
+      <button
+        type="button"
+        aria-current={current ? "true" : undefined}
+        onClick={() => onActivate(session.tabId, session.leafId)}
         className={cn(
-          "col-span-2 col-start-2 truncate text-chrome tabular-nums",
-          session.phase === "attention"
-            ? "font-medium text-primary"
-            : "text-muted-foreground",
+          "grid w-full cursor-pointer grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors duration-[var(--dur-fast)]",
+          "focus-visible:ring-2 focus-visible:ring-primary/40",
+          current ? "bg-foreground/[0.07]" : "hover:bg-foreground/[0.04]",
         )}
       >
-        {sentence(agentStatusLabel(session, workingForMs))}
-      </span>
-      {summary.length > 0 ? (
-        <span className="col-span-2 col-start-2 truncate text-note tabular-nums text-muted-foreground/80">
-          {summary.join(" · ")}
+        <StatusDot session={session} />
+        <span className="truncate text-body font-medium text-foreground">
+          {name}
         </span>
+        <span className="flex items-center gap-1 text-note text-muted-foreground">
+          <AgentIcon agent={session.agent} size={12} className="shrink-0" />
+          {displayAgent(session.agent)}
+        </span>
+        <span
+          className={cn(
+            "col-span-2 col-start-2 truncate text-chrome tabular-nums",
+            session.phase === "attention"
+              ? "font-medium text-primary"
+              : "text-muted-foreground",
+          )}
+        >
+          {sentence(agentStatusLabel(session, workingForMs))}
+        </span>
+        {summary.length > 0 ? (
+          <span className="col-span-2 col-start-2 truncate text-note tabular-nums text-muted-foreground/80">
+            {summary.join(" · ")}
+          </span>
+        ) : null}
+      </button>
+      {draft ? (
+        <div className="flex min-w-0 items-center gap-1 pr-1 pl-6 text-note text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate" title={draft}>
+            Unsent draft: {draft}
+          </span>
+          <button
+            type="button"
+            onClick={() => discardDraft(session.leafId)}
+            className="shrink-0 rounded px-1 hover:bg-accent hover:text-foreground"
+          >
+            Discard
+          </button>
+        </div>
       ) : null}
-    </button>
+    </div>
   );
 }
 

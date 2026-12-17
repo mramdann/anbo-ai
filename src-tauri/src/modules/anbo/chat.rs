@@ -42,6 +42,14 @@ const PATCH_LINE_CHARS: usize = 240;
 const QUESTIONS_KEPT: usize = 4;
 const OPTIONS_KEPT: usize = 8;
 const TODOS_KEPT: usize = 40;
+/// An MCP tool's arguments kept for its row.
+const INPUT_LIMIT: usize = 2 * 1024;
+/// Images held for the view, by the bytes of their base64 text.
+const IMAGE_CACHE_BYTES: usize = 48 * 1024 * 1024;
+/// A single image larger than this is left out.
+const IMAGE_LIMIT: usize = 12 * 1024 * 1024;
+/// Messages waiting in Claude's queue that the view shows.
+const QUEUED_KEPT: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +89,13 @@ pub struct ChatItem {
     /// subagent, a task list or the questions asked. Its `kind` names which.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
+    /// Images a tool call returned or the user pasted, as ids for
+    /// `anbo_chat_image`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+    /// An MCP tool's arguments, as indented JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
 }
 
 impl ChatItem {
@@ -94,8 +109,58 @@ impl ChatItem {
             detail: None,
             at,
             meta: None,
+            images: Vec::new(),
+            input: None,
         }
     }
+}
+
+/// A pull request Claude Code linked to the session.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrLink {
+    pub number: u64,
+    pub url: String,
+}
+
+/// A session this one came from, and how: "compact", "fork" or "branch".
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedFrom {
+    pub id: String,
+    pub via: String,
+}
+
+/// What the transcript says about the session as a whole.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadInfo {
+    /// The title the user gave the session (`/rename`), else Claude's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The git branch the last message was sent on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub prs: Vec<PrLink>,
+    pub derived_from: Vec<DerivedFrom>,
+    /// Messages typed while Claude worked that it has not read yet.
+    pub queued: Vec<String>,
+    /// The session's `/goal`, as its last check left it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+}
+
+/// A `/goal`: the condition Claude works toward and whether a check found it
+/// met.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Goal {
+    pub condition: String,
+    pub met: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -118,6 +183,10 @@ pub struct ChatBatch {
     /// Codex's ("read-only", "auto", "full-access").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The session's title, branch, pull requests, origin and queue, whole,
+    /// whenever one of them changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<ThreadInfo>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +219,14 @@ pub(crate) struct ChatReader {
     sidechain: bool,
     /// Claude Code's task list as its TaskCreate and TaskUpdate calls left it.
     tasks: Vec<TaskRow>,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    branch: Option<String>,
+    prs: Vec<PrLink>,
+    derived: Vec<DerivedFrom>,
+    queued: Vec<String>,
+    goal: Option<Goal>,
+    info_changed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -184,7 +261,237 @@ impl ChatReader {
             context_changed: false,
             sidechain: false,
             tasks: Vec::new(),
+            custom_title: None,
+            ai_title: None,
+            branch: None,
+            prs: Vec::new(),
+            derived: Vec::new(),
+            queued: Vec::new(),
+            goal: None,
+            info_changed: false,
         })
+    }
+
+    fn info(&self) -> ThreadInfo {
+        ThreadInfo {
+            title: self.custom_title.clone().or_else(|| self.ai_title.clone()),
+            branch: self.branch.clone(),
+            prs: self.prs.clone(),
+            derived_from: self.derived.clone(),
+            queued: self.queued.clone(),
+            goal: self.goal.clone(),
+        }
+    }
+
+    /// The branch the session works on. A change after the first one read
+    /// shows as a note in the thread.
+    fn set_branch(&mut self, branch: &str, at: Option<u64>) {
+        let branch = branch.trim();
+        if branch.is_empty() || self.branch.as_deref() == Some(branch) {
+            return;
+        }
+        let branch = clip(branch, 120);
+        if let Some(old) = self.branch.replace(branch.clone()) {
+            let mut item = ChatItem::new(
+                format!("branch-{}", self.next),
+                ChatKind::Note,
+                format!("Branch changed from {old} to {branch}"),
+                at,
+            );
+            item.meta = Some(serde_json::json!({ "kind": "branch", "from": old, "to": branch }));
+            self.push(item);
+        }
+        self.info_changed = true;
+    }
+
+    /// A check of the session's `/goal`: the condition, and once met, a note
+    /// with the check's reason.
+    fn goal_status(&mut self, attachment: &Value, at: Option<u64>) {
+        let condition = attachment
+            .get("condition")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if condition.is_empty() {
+            return;
+        }
+        let met = flag(attachment, "met");
+        let goal = Goal {
+            condition: clip(condition, 600),
+            met,
+            reason: attachment
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(|reason| clip(reason.trim(), 1200)),
+            iterations: attachment.get("iterations").and_then(Value::as_u64),
+        };
+        let was_met = self
+            .goal
+            .as_ref()
+            .is_some_and(|old| old.met && old.condition == goal.condition);
+        if met && !was_met {
+            let checks = goal
+                .iterations
+                .map(|n| format!(" after {n} check{}", if n == 1 { "" } else { "s" }))
+                .unwrap_or_default();
+            let mut item = ChatItem::new(
+                format!("goal-{}", self.next),
+                ChatKind::Note,
+                format!("Goal met{checks}"),
+                at,
+            );
+            item.meta = Some(serde_json::json!({
+                "kind": "goal",
+                "condition": goal.condition,
+                "reason": goal.reason,
+            }));
+            self.push(item);
+        }
+        if self.goal.as_ref() != Some(&goal) {
+            self.goal = Some(goal);
+            self.info_changed = true;
+        }
+    }
+
+    /// Claude Code's records about the session rather than its messages:
+    /// titles, linked pull requests, where it came from, its queue of typed
+    /// messages, a queued message read in the middle of a turn, and notices.
+    /// True when the record was one of them.
+    fn claude_session_record(
+        &mut self,
+        kind: Option<&str>,
+        record: &Value,
+        at: Option<u64>,
+    ) -> bool {
+        let text = |key: &str| record.get(key).and_then(Value::as_str).map(str::trim);
+        match kind {
+            Some("custom-title") | Some("ai-title") => {
+                let key = if kind == Some("custom-title") {
+                    "customTitle"
+                } else {
+                    "aiTitle"
+                };
+                let title = text(key).filter(|title| !title.is_empty()).map(one_line);
+                let slot = if kind == Some("custom-title") {
+                    &mut self.custom_title
+                } else {
+                    &mut self.ai_title
+                };
+                if title.is_some() && *slot != title {
+                    *slot = title;
+                    self.info_changed = true;
+                }
+            }
+            Some("pr-link") => {
+                let number = record.get("prNumber").and_then(Value::as_u64);
+                let url = text("prUrl").filter(|url| url.starts_with("https://"));
+                if let (Some(number), Some(url)) = (number, url) {
+                    if !self.prs.iter().any(|pr| pr.url == url) {
+                        self.prs.push(PrLink {
+                            number,
+                            url: clip(url, 300),
+                        });
+                        if self.prs.len() > 5 {
+                            self.prs.remove(0);
+                        }
+                        self.info_changed = true;
+                    }
+                }
+            }
+            Some("derived-from") => {
+                let sessions = record.get("sessions").and_then(Value::as_array);
+                for session in sessions.into_iter().flatten() {
+                    let id = session
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let via = session
+                        .get("via")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if id.is_empty() || self.derived.iter().any(|from| from.id == id) {
+                        continue;
+                    }
+                    self.derived.push(DerivedFrom {
+                        id: clip(id, 80),
+                        via: clip(via, 24),
+                    });
+                    self.info_changed = true;
+                }
+            }
+            Some("queue-operation") => {
+                let content = text("content").unwrap_or("");
+                if content.is_empty() || content.starts_with('<') {
+                    return true;
+                }
+                let content = clip(content, 2000);
+                match text("operation") {
+                    Some("enqueue") => {
+                        self.queued.push(content);
+                        if self.queued.len() > QUEUED_KEPT {
+                            self.queued.remove(0);
+                        }
+                    }
+                    Some("remove") | Some("dequeue") => {
+                        if let Some(at) = self.queued.iter().position(|queued| *queued == content) {
+                            self.queued.remove(at);
+                        }
+                    }
+                    _ => return true,
+                }
+                self.info_changed = true;
+            }
+            Some("attachment") => {
+                let Some(attachment) = record.get("attachment") else {
+                    return true;
+                };
+                if attachment.get("type").and_then(Value::as_str) == Some("goal_status") {
+                    self.goal_status(attachment, at);
+                    return true;
+                }
+                if attachment.get("type").and_then(Value::as_str) != Some("queued_command") {
+                    return true;
+                }
+                let prompt = attachment
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if prompt.starts_with("<task-notification>") {
+                    // A background task ended while Claude worked.
+                    self.claude_task_notification(prompt);
+                    return true;
+                }
+                let mode = attachment.get("commandMode").and_then(Value::as_str);
+                if prompt.is_empty()
+                    || prompt.starts_with('<')
+                    || mode.is_some_and(|mode| mode != "prompt")
+                {
+                    return true;
+                }
+                // A message typed while Claude worked, read before its turn
+                // ended: a steer.
+                let id = attachment
+                    .get("source_uuid")
+                    .and_then(Value::as_str)
+                    .map(|uuid| format!("steer-{uuid}"))
+                    .unwrap_or_else(|| format!("steer-{}", self.next));
+                let mut item = ChatItem::new(id, ChatKind::User, clip(prompt, TEXT_LIMIT), at);
+                item.meta = Some(serde_json::json!({ "kind": "steer" }));
+                self.push(item);
+            }
+            Some("system") if text("subtype") == Some("informational") => {
+                let notice = strip_ansi(text("content").unwrap_or(""));
+                let notice = notice.trim();
+                if !notice.is_empty() {
+                    self.note(&clip(notice, 400), at);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// A reader for a Claude subagent's transcript.
@@ -313,6 +620,28 @@ impl ChatReader {
             self.changed.push(seq);
             return;
         }
+        // A command started in the background answers at once with its task
+        // id; its notification says when it ended.
+        if !error
+            && is_shell(&tool)
+            && result
+                .and_then(|result| result.get("backgroundTaskId"))
+                .is_some()
+        {
+            // Claude Code also moves a running command there to read a
+            // message the user sent meanwhile.
+            let moved = result
+                .and_then(|result| result.get("backgroundedToDeliverMessage"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            item.meta = Some(if moved {
+                serde_json::json!({ "kind": "background", "moved": true })
+            } else {
+                serde_json::json!({ "kind": "background" })
+            });
+            self.changed.push(seq);
+            return;
+        }
         let status = if error {
             ToolStatus::Error
         } else {
@@ -330,7 +659,7 @@ impl ChatReader {
             item.detail = output
                 .map(|text| clip(&text, DETAIL_LIMIT))
                 .filter(|text| !text.is_empty());
-        } else if is_shell(tool) {
+        } else if is_shell(tool) || keeps_output(tool) {
             item.detail = output
                 .map(|text| clip(&text, OUTPUT_LIMIT))
                 .filter(|text| !text.is_empty());
@@ -465,6 +794,10 @@ impl ChatReader {
 
     /// The user stopped the turn. The view marks the turn, not a row.
     fn stopped(&mut self, at: Option<u64>) {
+        if !self.queued.is_empty() {
+            self.queued.clear();
+            self.info_changed = true;
+        }
         let mut item = ChatItem::new(
             format!("stop-{}", self.next),
             ChatKind::Note,
@@ -494,6 +827,7 @@ impl ChatReader {
                 model: self.model.clone(),
                 effort: self.effort.clone(),
                 mode: self.mode.clone(),
+                info: Some(self.info()),
             });
         }
         let mut seqs = std::mem::take(&mut self.changed);
@@ -504,13 +838,15 @@ impl ChatReader {
             .filter(|seq| *seq >= self.base)
             .filter_map(|seq| self.items.get((seq - self.base) as usize).cloned())
             .collect();
-        (!items.is_empty() || context).then(|| ChatBatch {
+        let info = std::mem::take(&mut self.info_changed);
+        (!items.is_empty() || context || info).then(|| ChatBatch {
             reset: false,
             truncated: false,
             items,
             model: context.then(|| self.model.clone()).flatten(),
             effort: context.then(|| self.effort.clone()).flatten(),
             mode: context.then(|| self.mode.clone()).flatten(),
+            info: info.then(|| self.info()),
         })
     }
 
@@ -526,7 +862,18 @@ impl ChatReader {
         }
         let at = timestamp(record);
         let uuid = record.get("uuid").and_then(Value::as_str).unwrap_or("");
-        match record.get("type").and_then(Value::as_str) {
+        let kind = record.get("type").and_then(Value::as_str);
+        if !self.sidechain {
+            if self.claude_session_record(kind, record, at) {
+                return;
+            }
+            if matches!(kind, Some("user") | Some("assistant")) {
+                if let Some(branch) = record.get("gitBranch").and_then(Value::as_str) {
+                    self.set_branch(branch, at);
+                }
+            }
+        }
+        match kind {
             Some("user") => {
                 if flag(record, "isMeta")
                     || flag(record, "isCompactSummary")
@@ -546,6 +893,7 @@ impl ChatReader {
                     Some(Value::String(text)) => self.claude_prompt(uuid, text, typed, at),
                     Some(Value::Array(blocks)) => {
                         let mut text = String::new();
+                        let mut images = Vec::new();
                         for block in blocks {
                             match block.get("type").and_then(Value::as_str) {
                                 Some("tool_result") => {
@@ -555,28 +903,69 @@ impl ChatReader {
                                     };
                                     let error = block.get("is_error").and_then(Value::as_bool)
                                         == Some(true);
-                                    let output =
-                                        result_text(block.get("content").unwrap_or(&Value::Null));
+                                    let content = block.get("content").unwrap_or(&Value::Null);
+                                    let output = result_text(content);
+                                    let shown: Vec<String> = content
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter_map(cache_image)
+                                        .collect();
                                     self.finish_call(
                                         id,
                                         error,
                                         Some(output),
                                         record.get("toolUseResult"),
                                     );
+                                    if !shown.is_empty() {
+                                        self.add_images(id, shown);
+                                    }
                                 }
                                 Some("text") => {
                                     if let Some(part) = block.get("text").and_then(Value::as_str) {
                                         text.push_str(part);
                                     }
                                 }
-                                Some("image") => text.push_str("[image] "),
+                                Some("image") => match cache_image(block) {
+                                    Some(image) => images.push(image),
+                                    None => text.push_str("[image] "),
+                                },
                                 _ => {}
                             }
                         }
+                        if text.trim().is_empty() && !images.is_empty() {
+                            text.push_str("Image");
+                        }
+                        let before = self.next;
                         self.claude_prompt(uuid, &text, typed, at);
+                        if self.next > before && !images.is_empty() {
+                            if let Some(item) = self.items.back_mut() {
+                                item.images = images;
+                            }
+                        }
                     }
                     _ => {}
                 }
+            }
+            Some("assistant") if flag(record, "isApiErrorMessage") => {
+                // Claude Code's own message about a failed request: a sign-in
+                // that ended, a usage limit, an overloaded server.
+                let text = record
+                    .pointer("/message/content")
+                    .map(result_text)
+                    .unwrap_or_default();
+                let id = if uuid.is_empty() {
+                    format!("error-{}", self.next)
+                } else {
+                    format!("error-{uuid}")
+                };
+                let mut item = ChatItem::new(id, ChatKind::Note, clip(&strip_ansi(&text), 600), at);
+                item.meta = Some(serde_json::json!({
+                    "kind": "error",
+                    "error": record.get("error").and_then(Value::as_str).unwrap_or(""),
+                    "status": record.get("apiErrorStatus").and_then(Value::as_u64),
+                }));
+                self.push(item);
             }
             Some("assistant") => {
                 if !self.sidechain {
@@ -618,6 +1007,11 @@ impl ChatReader {
                             );
                             item.tool = Some(name.to_string());
                             item.status = Some(ToolStatus::Running);
+                            if name.starts_with("mcp__") {
+                                item.input = serde_json::to_string_pretty(input)
+                                    .ok()
+                                    .map(|text| clip(&text, INPUT_LIMIT));
+                            }
                             item.meta = if self.sidechain {
                                 claude_tool_meta(name, input)
                             } else {
@@ -631,7 +1025,20 @@ impl ChatReader {
                 }
             }
             Some("system") if record.get("compactMetadata").is_some() => {
-                self.note("Conversation compacted", at);
+                let tokens = |key: &str| {
+                    record
+                        .pointer(&format!("/compactMetadata/{key}"))
+                        .and_then(Value::as_u64)
+                };
+                let text = match (tokens("preTokens"), tokens("postTokens")) {
+                    (Some(before), Some(after)) => format!(
+                        "Conversation compacted · {} → {} tokens",
+                        short_count(before),
+                        short_count(after)
+                    ),
+                    _ => "Conversation compacted".to_string(),
+                };
+                self.note(&text, at);
             }
             _ => {}
         }
@@ -669,7 +1076,28 @@ impl ChatReader {
         } else {
             uuid.to_string()
         };
+        if typed {
+            let queued = clip(text, 2000);
+            if let Some(at) = self.queued.iter().position(|entry| *entry == queued) {
+                self.queued.remove(at);
+                self.info_changed = true;
+            }
+        }
         self.push(ChatItem::new(id, ChatKind::User, shown, at));
+    }
+
+    /// Images a tool call returned, on its row.
+    fn add_images(&mut self, call_id: &str, images: Vec<String>) {
+        let Some(&seq) = self.calls.get(call_id) else {
+            return;
+        };
+        if seq < self.base {
+            return;
+        }
+        if let Some(item) = self.items.get_mut((seq - self.base) as usize) {
+            item.images = images;
+            self.changed.push(seq);
+        }
     }
 
     /// What Claude Code printed for a command typed in its terminal. A model
@@ -920,6 +1348,14 @@ impl LineSink for ChatReader {
                     || memchr_find(line, br#""type":"assistant""#)
                     || memchr_find(line, br#""compactMetadata""#)
                     || memchr_find(line, br#""type":"permission-mode""#)
+                    || memchr_find(line, br#""type":"queue-operation""#)
+                    || memchr_find(line, br#""queued_command""#)
+                    || memchr_find(line, br#""goal_status""#)
+                    || memchr_find(line, br#""type":"custom-title""#)
+                    || memchr_find(line, br#""type":"ai-title""#)
+                    || memchr_find(line, br#""type":"pr-link""#)
+                    || memchr_find(line, br#""type":"derived-from""#)
+                    || memchr_find(line, br#""subtype":"informational""#)
             }
             Cli::Codex => {
                 memchr_find(line, br#""item_completed""#)
@@ -1106,6 +1542,84 @@ fn is_edit(tool: &str) -> bool {
 
 fn is_subagent(tool: &str) -> bool {
     matches!(tool, "Agent" | "Task")
+}
+
+/// Tools whose output the expanded row shows: a file's start, the matches of
+/// a search, what an MCP tool or a web tool returned.
+fn keeps_output(tool: &str) -> bool {
+    matches!(
+        tool,
+        "Read" | "Grep" | "Glob" | "WebSearch" | "WebFetch" | "ToolSearch" | "LS"
+    ) || tool.starts_with("mcp__")
+}
+
+/// "369k", "1.2M": a token count in a few characters.
+fn short_count(count: u64) -> String {
+    match count {
+        0..=999 => count.to_string(),
+        1_000..=999_999 => format!("{}k", count / 1_000),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.0),
+    }
+}
+
+/// Images the view asked about recently, by id, oldest first.
+#[derive(Default)]
+struct ImageCache {
+    order: VecDeque<String>,
+    images: HashMap<String, (String, String)>,
+    bytes: usize,
+}
+
+static IMAGES: LazyLock<Mutex<ImageCache>> = LazyLock::new(Mutex::default);
+
+/// Keeps a base64 image block of a transcript for the view and returns its
+/// id. The same picture read twice keeps one copy.
+fn cache_image(block: &Value) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    if block.get("type").and_then(Value::as_str) != Some("image") {
+        return None;
+    }
+    let source = block.get("source")?;
+    if source.get("type").and_then(Value::as_str) != Some("base64") {
+        return None;
+    }
+    let media = source.get("media_type").and_then(Value::as_str)?;
+    let data = source.get("data").and_then(Value::as_str)?;
+    if !media.starts_with("image/") || data.is_empty() || data.len() > IMAGE_LIMIT {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    media.hash(&mut hasher);
+    data.hash(&mut hasher);
+    let id = format!("img-{:016x}", hasher.finish());
+    let mut cache = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.images.contains_key(&id) {
+        cache.bytes += data.len();
+        cache
+            .images
+            .insert(id.clone(), (media.to_string(), data.to_string()));
+        cache.order.push_back(id.clone());
+        while cache.bytes > IMAGE_CACHE_BYTES && cache.order.len() > 1 {
+            let Some(old) = cache.order.pop_front() else {
+                break;
+            };
+            if let Some((_, data)) = cache.images.remove(&old) {
+                cache.bytes -= data.len();
+            }
+        }
+    }
+    Some(id)
+}
+
+/// An image a thread shows, as a data URL.
+#[tauri::command]
+pub fn anbo_chat_image(id: String) -> Result<String, String> {
+    let cache = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .images
+        .get(&id)
+        .map(|(media, data)| format!("data:{media};base64,{data}"))
+        .ok_or_else(|| "this image is no longer held".to_string())
 }
 
 /// What a Claude tool call carries for its row before it finishes.
@@ -1865,6 +2379,148 @@ mod tests {
         assert_eq!(next.items[0].id, "t1");
         assert_eq!(next.items[0].status, Some(ToolStatus::Error));
         assert_eq!(next.items[0].detail.as_deref(), Some("file not found"));
+    }
+
+    #[test]
+    fn claude_session_records_fill_the_thread_info() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"user","uuid":"u1","gitBranch":"main","message":{"role":"user","content":"hello"},"origin":{"kind":"human"}}),
+                serde_json::json!({"type":"ai-title","aiTitle":"Greeting"}),
+                serde_json::json!({"type":"custom-title","customTitle":"My title"}),
+                serde_json::json!({"type":"pr-link","prNumber":178,"prUrl":"https://github.com/o/r/pull/178","prRepository":"o/r"}),
+                serde_json::json!({"type":"derived-from","v":1,"sessions":[{"type":"claude_code_session","id":"abc","via":"fork"}]}),
+                serde_json::json!({"type":"queue-operation","operation":"enqueue","content":"also check the tests"}),
+                serde_json::json!({"type":"queue-operation","operation":"enqueue","content":"and the docs"}),
+                serde_json::json!({"type":"queue-operation","operation":"remove","content":"also check the tests","reason":"absorbed_mid_turn"}),
+                serde_json::json!({"type":"attachment","attachment":{"type":"queued_command","prompt":"also check the tests","source_uuid":"s1","commandMode":"prompt"}}),
+                serde_json::json!({"type":"assistant","uuid":"a1","gitBranch":"feature","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}]}}),
+                serde_json::json!({"type":"system","subtype":"informational","content":"Compacted while idle","level":"notice"}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        let info = batch.info.unwrap();
+        assert_eq!(info.title.as_deref(), Some("My title"));
+        assert_eq!(info.branch.as_deref(), Some("feature"));
+        assert_eq!(info.prs[0].number, 178);
+        assert_eq!(info.derived_from[0].via, "fork");
+        assert_eq!(info.queued, vec!["and the docs".to_string()]);
+        let steer = batch
+            .items
+            .iter()
+            .find(|item| item.id == "steer-s1")
+            .unwrap();
+        assert_eq!(steer.kind, ChatKind::User);
+        assert_eq!(steer.meta.as_ref().unwrap()["kind"], "steer");
+        let branch = batch
+            .items
+            .iter()
+            .find(|item| {
+                item.meta
+                    .as_ref()
+                    .is_some_and(|meta| meta["kind"] == "branch")
+            })
+            .unwrap();
+        assert_eq!(branch.text, "Branch changed from main to feature");
+        assert!(batch
+            .items
+            .iter()
+            .any(|item| item.text == "Compacted while idle"));
+        // A later change sends the info again; nothing else does.
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"queue-operation","operation":"dequeue","content":"and the docs"}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert!(batch.items.is_empty());
+        assert!(batch.info.unwrap().queued.is_empty());
+        assert!(reader.take_batch().is_none());
+    }
+
+    #[test]
+    fn a_goal_shows_its_condition_and_a_note_once_met() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"attachment","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":"all tests pass"}}),
+                serde_json::json!({"type":"attachment","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":"all tests pass"}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert!(batch.items.is_empty());
+        let goal = batch.info.unwrap().goal.unwrap();
+        assert_eq!(goal.condition, "all tests pass");
+        assert!(!goal.met);
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"attachment","attachment":{"type":"goal_status","met":true,"condition":"all tests pass","reason":"42 passed","iterations":3}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(batch.items[0].text, "Goal met after 3 checks");
+        assert!(batch.info.unwrap().goal.unwrap().met);
+    }
+
+    #[test]
+    fn claude_errors_background_commands_images_and_tool_output() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        let png = "iVBORw0KGgo=";
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"assistant","uuid":"e1","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"You've hit your session limit · resets 5pm"}]}}),
+                serde_json::json!({"type":"assistant","uuid":"a1","message":{"role":"assistant","model":"claude-opus-5-5","content":[
+                    {"type":"tool_use","id":"b1","name":"Bash","input":{"command":"npm run dev","run_in_background":true}},
+                    {"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"shot.png"}},
+                    {"type":"tool_use","id":"m1","name":"mcp__anbo__browser_open","input":{"url":"https://example.com"}}]}}),
+                serde_json::json!({"type":"user","uuid":"u2","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"b1","content":"Command running in background with ID: x1"},
+                    {"type":"tool_result","tool_use_id":"r1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":png}}]},
+                    {"type":"tool_result","tool_use_id":"m1","content":"opened tab 3"}]},
+                    "toolUseResult":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"backgroundTaskId":"x1"}}),
+                serde_json::json!({"type":"assistant","uuid":"a2","message":{"role":"assistant","model":"claude-opus-5-5","content":[
+                    {"type":"tool_use","id":"b2","name":"Bash","input":{"command":"ping -n 30 127.0.0.1"}}]}}),
+                serde_json::json!({"type":"user","uuid":"u3","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"b2","content":"Command was moved to the background (ID: x2)"}]},
+                    "toolUseResult":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"backgroundTaskId":"x2","backgroundedToDeliverMessage":true}}),
+                serde_json::json!({"type":"system","uuid":"c1","compactMetadata":{"trigger":"auto","preTokens":369296,"postTokens":35597}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        let error = &batch.items[0];
+        assert_eq!(error.kind, ChatKind::Note);
+        assert_eq!(error.meta.as_ref().unwrap()["kind"], "error");
+        assert_eq!(error.meta.as_ref().unwrap()["error"], "rate_limit");
+        let item = |id: &str| batch.items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(item("b1").status, Some(ToolStatus::Running));
+        assert_eq!(item("b1").meta.as_ref().unwrap()["kind"], "background");
+        assert!(item("b1").meta.as_ref().unwrap().get("moved").is_none());
+        assert_eq!(item("b2").meta.as_ref().unwrap()["moved"], true);
+        assert_eq!(item("b2").status, Some(ToolStatus::Running));
+        assert_eq!(item("r1").images.len(), 1);
+        let image = anbo_chat_image(item("r1").images[0].clone()).unwrap();
+        assert_eq!(image, format!("data:image/png;base64,{png}"));
+        assert_eq!(item("m1").detail.as_deref(), Some("opened tab 3"));
+        assert!(item("m1").input.as_deref().unwrap().contains("example.com"));
+        assert!(batch
+            .items
+            .iter()
+            .any(|item| item.text == "Conversation compacted · 369k → 35k tokens"));
+        // The background command ends with its notification.
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>x1</task-id>\n<tool-use-id>b1</tool-use-id>\n<status>completed</status>\n</task-notification>","commandMode":"task-notification"}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(batch.items[0].status, Some(ToolStatus::Done));
     }
 
     #[test]

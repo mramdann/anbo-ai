@@ -1,10 +1,12 @@
 import { cn } from "@/lib/utils";
-import { ptyIdForLeaf } from "@/modules/terminal";
+import { ptyIdForLeaf, readTerminalScreen } from "@/modules/terminal";
 import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ComputerTerminal01Icon,
+  GitBranchIcon,
+  GitPullRequestIcon,
   Search01Icon,
   ViewIcon,
   ViewOffSlashIcon,
@@ -12,7 +14,13 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { usageSummary, useAgentUsageStore } from "../lib/agentUsage";
+import {
+  type AgentUsage,
+  formatTokens,
+  limitWindowLabel,
+  usageSummary,
+  useAgentUsageStore,
+} from "../lib/agentUsage";
 import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
 import { useAgentResumeStatus } from "../store/agentResumeStatus";
@@ -38,6 +46,15 @@ import { ThreadComposer } from "./ThreadComposer";
 import { effortLabel } from "./modelChoices";
 import { revealItem, ThreadFindBar, ThreadRail } from "./ThreadNav";
 import { ThreadTimeline, type ToolView } from "./ThreadTimeline";
+import {
+  BackgroundLine,
+  GoalRow,
+  QueuedBubbles,
+  ReadAloudBar,
+  stopReading,
+  useReadAloud,
+} from "./ThreadRows";
+import { type CliProblem, cliProblemOf, liveTailOf } from "./threadExtras";
 import {
   type ClaudeMode,
   declineOption,
@@ -178,16 +195,24 @@ const PROMPT_POLL_MS = 600;
 function useTerminalScreen(
   leafId: number,
   active: boolean,
-  claude: boolean,
-): { prompt: TerminalPrompt | null; mode: ClaudeMode | null } {
+  agent: "claude" | "codex",
+): {
+  prompt: TerminalPrompt | null;
+  mode: ClaudeMode | null;
+  problem: CliProblem | null;
+} {
+  const claude = agent === "claude";
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
   const [mode, setMode] = useState<ClaudeMode | null>(null);
+  const [problem, setProblem] = useState<CliProblem | null>(null);
   useEffect(() => {
     if (!active) {
       setPrompt(null);
+      setProblem(null);
       return;
     }
     const read = () => {
+      setProblem(cliProblemOf(readTerminalScreen(leafId, 30), agent));
       const next = terminalPromptOf(leafId);
       setPrompt((previous) =>
         previous &&
@@ -205,9 +230,53 @@ function useTerminalScreen(
     read();
     const timer = setInterval(read, PROMPT_POLL_MS);
     return () => clearInterval(timer);
-  }, [leafId, active, claude]);
-  return { prompt, mode };
+  }, [leafId, active, claude, agent]);
+  return { prompt, mode, problem };
 }
+
+/** How often the terminal is read for the work in progress. */
+const TAIL_POLL_MS = 1_000;
+
+/**
+ * What the terminal shows of the agent's work while it works, as a preview
+ * of the answer being written: the transcript has a message only once it is
+ * whole.
+ */
+function useLiveTail(leafId: number, working: boolean) {
+  const [tail, setTail] = useState<{
+    status: string | null;
+    lines: string[];
+  } | null>(null);
+  useEffect(() => {
+    if (!working) {
+      setTail(null);
+      return;
+    }
+    const read = () => {
+      const next = liveTailOf(readTerminalScreen(leafId, 40));
+      setTail((previous) =>
+        previous &&
+        previous.status === next.status &&
+        previous.lines.join("\n") === next.lines.join("\n")
+          ? previous
+          : next,
+      );
+    };
+    read();
+    const timer = setInterval(read, TAIL_POLL_MS);
+    return () => clearInterval(timer);
+  }, [leafId, working]);
+  return tail;
+}
+
+/** Where each thread was scrolled to; null at its end. */
+const scrollPlaces = new Map<number, number | null>();
+
+/** Resumes planned for when a usage limit resets, by leaf. */
+const resumePlans = new Map<
+  number,
+  { at: number; timer: ReturnType<typeof setTimeout> }
+>();
 
 /** Keeps a scroller at its bottom while the user has not scrolled up. */
 function useStickToBottom() {
@@ -235,7 +304,47 @@ function useStickToBottom() {
       const element = scroller.current;
       if (element) element.scrollTop = element.scrollHeight;
     },
+    /** Puts the scroller back where the user left it. */
+    restore: (top: number) => {
+      stick.current = false;
+      setAway(true);
+      const element = scroller.current;
+      if (element) element.scrollTop = top;
+    },
   };
+}
+
+/** A limit's window, what it used and when it resets, as a sentence. */
+function limitLine(limit: AgentUsage["limits"][number], now: number): string {
+  const parts = [
+    `${limitWindowLabel(limit.windowMinutes)}: ${Math.round(limit.usedPercent)}% used`,
+  ];
+  if (limit.resetsAt) {
+    const left = limit.resetsAt * 1000 - now;
+    const window = limit.windowMinutes * 60_000;
+    const gone = window > 0 ? 1 - left / window : 0;
+    if (gone > 0.05 && gone < 1) {
+      const pace = Math.round(limit.usedPercent / gone);
+      parts.push(`on pace for ${pace}% by the reset`);
+    }
+    parts.push(
+      `resets ${new Date(limit.resetsAt * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`,
+    );
+  }
+  return parts.join(", ");
+}
+
+/** The usage card's text: context, cost and each limit's pace. */
+function usageDetail(usage: AgentUsage, now: number): string {
+  const lines: string[] = [];
+  if (usage.contextTokens > 0) {
+    const share = usage.contextWindow
+      ? ` (${Math.round((usage.contextTokens / usage.contextWindow) * 100)}% of ${formatTokens(usage.contextWindow)})`
+      : "";
+    lines.push(`Context: ${formatTokens(usage.contextTokens)}${share}`);
+  }
+  for (const limit of usage.limits) lines.push(limitLine(limit, now));
+  return lines.join("\n");
 }
 
 /** The last choice of tool visibility, for threads opened after it. */
@@ -254,6 +363,7 @@ function ThreadHeader({
   model,
   effort,
   status,
+  info,
   toolView,
   onToolView,
   onFind,
@@ -265,6 +375,7 @@ function ThreadHeader({
   model?: string;
   effort?: string;
   status: string;
+  info?: ChatList["info"];
   toolView: ToolView;
   onToolView: (view: ToolView) => void;
   onFind: () => void;
@@ -275,10 +386,19 @@ function ThreadHeader({
   const usage = useAgentUsageStore((s) => s.byLeaf[leafId]);
   const usageText = usage ? usageSummary(usage).join(" · ") : null;
   const label = modelLabel(model);
+  const origin = info?.derivedFrom[info.derivedFrom.length - 1];
   return (
     <div className="flex h-9 shrink-0 items-center gap-2 border-border/50 border-b px-3">
       <AgentIcon agent={agent} size={14} />
       <span className="truncate text-body text-foreground">{name}</span>
+      {info?.title ? (
+        <span
+          className="min-w-0 truncate text-chrome text-foreground/70"
+          title={`Session title: ${info.title}`}
+        >
+          {info.title}
+        </span>
+      ) : null}
       <span className="shrink-0 text-chrome text-muted-foreground">
         {displayAgent(agent)}
         {label ? ` · ${label}` : ""}
@@ -287,8 +407,44 @@ function ThreadHeader({
       <span className="shrink-0 text-chrome text-muted-foreground">
         · {status}
       </span>
+      {info?.branch ? (
+        <span
+          className="hidden min-w-0 shrink items-center gap-1 truncate text-note text-muted-foreground @[40rem]/thread:inline-flex"
+          title={`Git branch: ${info.branch}`}
+        >
+          <HugeiconsIcon icon={GitBranchIcon} size={11} className="shrink-0" />
+          <span className="truncate">{info.branch}</span>
+        </span>
+      ) : null}
+      {info?.prs.map((pr) => (
+        <a
+          key={pr.url}
+          href={pr.url}
+          target="_blank"
+          rel="noreferrer"
+          title={`Pull request #${pr.number}`}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-note text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <HugeiconsIcon icon={GitPullRequestIcon} size={11} />#{pr.number}
+        </a>
+      ))}
+      {origin ? (
+        <span
+          className="hidden shrink-0 rounded bg-muted px-1 text-note text-muted-foreground @[40rem]/thread:inline"
+          title={`This session comes from session ${origin.id.slice(0, 8)} (${origin.via || "earlier session"})`}
+        >
+          {origin.via === "fork"
+            ? "Forked"
+            : origin.via === "branch"
+              ? "Branched"
+              : "Continued"}
+        </span>
+      ) : null}
       {usageText ? (
-        <span className="ml-auto hidden min-w-0 truncate text-note text-muted-foreground @[34rem]/thread:inline">
+        <span
+          className="ml-auto hidden min-w-0 cursor-default truncate text-note text-muted-foreground @[34rem]/thread:inline"
+          title={usage ? usageDetail(usage, Date.now()) : undefined}
+        >
           {usageText}
         </span>
       ) : null}
@@ -561,13 +717,32 @@ export default function AgentChatView(props: Props) {
         : session?.status === "waiting"
           ? "Ready"
           : (session?.status ?? "Starting");
-  const { scroller, away, onScroll, toEnd } = useStickToBottom();
+  const { scroller, away, onScroll, toEnd, restore } = useStickToBottom();
+  // The thread opens where the user left it, once its rows are in.
+  const restored = useRef(false);
+  const filled = list.items.length > 0;
+  useLayoutEffect(() => {
+    if (restored.current || !filled) return;
+    restored.current = true;
+    const top = scrollPlaces.get(leafId);
+    if (typeof top === "number") restore(top);
+  }, [filled, leafId, restore]);
+  const keepPlace = (event: React.UIEvent<HTMLDivElement>) => {
+    onScroll(event);
+    const element = event.currentTarget;
+    const atEnd =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    scrollPlaces.set(leafId, atEnd ? null : element.scrollTop);
+  };
   const section = useRef<HTMLElement>(null);
   const [toolView, setToolView] = useState<ToolView>(lastToolView);
   const [finding, setFinding] = useState(false);
-  const [insert, setInsert] = useState<{ text: string; at: number } | null>(
-    null,
-  );
+  const [insert, setInsert] = useState<{
+    text: string;
+    at: number;
+    plain?: boolean;
+    files?: File[];
+  } | null>(null);
   const [railAt, setRailAt] = useState<string | null>(null);
   const prompts = useMemo(
     () =>
@@ -619,11 +794,9 @@ export default function AgentChatView(props: Props) {
         : Math.max(0, Math.min(prompts.length - 1, at + by));
     reveal(prompts[next].id);
   };
-  const screen = useTerminalScreen(
-    leafId,
-    attention || !working,
-    agent === "claude",
-  );
+  const screen = useTerminalScreen(leafId, attention || !working, agent);
+  const liveTail = useLiveTail(leafId, working);
+  const problem = screen.problem;
   const prompt = screen.prompt;
   // The footer is fresher than the transcript, which notes a mode change only
   // with the next message.
@@ -660,6 +833,146 @@ export default function AgentChatView(props: Props) {
           await sendThreadMessage(spaceId, leafId, message);
         }
       : null;
+
+  // A usage limit: resume now, or plan a "continue" for when it resets.
+  const [resumeAt, setResumeAtState] = useState<number | null>(
+    () => resumePlans.get(leafId)?.at ?? null,
+  );
+  const say = (message: string) =>
+    sendThreadMessage(spaceId, leafId, message).then(() => {
+      toEnd();
+      setSentAt(Date.now());
+    });
+  const noteActions = {
+    resumeAt,
+    onResumeAt: (at: number | null) => {
+      const old = resumePlans.get(leafId);
+      if (old) clearTimeout(old.timer);
+      resumePlans.delete(leafId);
+      setResumeAtState(at);
+      if (at === null) return;
+      // A minute past the reset, so the limit has gone when it arrives.
+      const timer = setTimeout(
+        () => {
+          resumePlans.delete(leafId);
+          void sendThreadMessage(spaceId, leafId, "continue").catch(() => {});
+        },
+        Math.max(0, at - Date.now() + 60_000),
+      );
+      resumePlans.set(leafId, { at, timer });
+    },
+    onResumeNow: () => void say("continue").catch(() => {}),
+    onSignIn: () => {
+      if (agent === "claude") void say("/login").catch(() => {});
+      showTerminal();
+    },
+    onShowTerminal: () => showTerminal(),
+  };
+  // The planned resume shows as done once it went out.
+  useEffect(() => {
+    if (resumeAt === null) return;
+    const timer = setTimeout(
+      () => setResumeAtState(resumePlans.get(leafId)?.at ?? null),
+      Math.max(0, resumeAt - Date.now() + 61_000),
+    );
+    return () => clearTimeout(timer);
+  }, [resumeAt, leafId]);
+
+  // Commands it left running in the background, and messages in its queue.
+  const background = useMemo(
+    () =>
+      list.items.filter(
+        (item) =>
+          item.kind === "tool" &&
+          item.meta?.kind === "background" &&
+          item.status === "running",
+      ),
+    [list.items],
+  );
+  const queuedTexts = list.info?.queued ?? [];
+  const waiting = attention || !!question || !!prompt;
+
+  // An MCP tool that failed for want of a sign-in since the last message.
+  const mcpSignIn = useMemo(() => {
+    for (let at = list.items.length - 1; at >= 0; at -= 1) {
+      const item = list.items[at];
+      if (item.kind === "user") return null;
+      if (
+        item.kind === "tool" &&
+        item.status === "error" &&
+        item.tool?.startsWith("mcp__") &&
+        /needs? (?:you to )?(?:sign in|authentication)|authenticate with `?\/mcp|requires authentication|unauthori[sz]ed|401/i.test(
+          item.detail ?? item.text,
+        )
+      )
+        return item.tool.split("__")[1] ?? "server";
+    }
+    return null;
+  }, [list.items]);
+
+  // A long pause with a large context: offer to compact before sending.
+  const lastAt = list.items[list.items.length - 1]?.at;
+  const contextTokens = useAgentUsageStore(
+    (s) => s.byLeaf[leafId]?.contextTokens ?? 0,
+  );
+  const compactHint =
+    agent === "claude" &&
+    !working &&
+    contextTokens > 200_000 &&
+    lastAt !== undefined &&
+    Date.now() - lastAt > 60 * 60_000;
+
+  // What changed, for screen readers.
+  const [announce, setAnnounce] = useState("");
+  const before = useRef(status);
+  useEffect(() => {
+    if (before.current === status) return;
+    const was = before.current;
+    before.current = status;
+    if (status === "Needs you") setAnnounce(`${name} needs you`);
+    else if (was === "Working" && status !== "Working")
+      setAnnounce(`${name} finished`);
+    else if (status === "Working") setAnnounce(`${name} is working`);
+  }, [status, name]);
+
+  // Reading aloud stops with the thread.
+  const reading = useReadAloud((s) => s.id);
+  const readingHere = useRef(false);
+  readingHere.current =
+    !!reading && list.items.some((item) => item.id === reading);
+  useEffect(
+    () => () => {
+      if (readingHere.current) stopReading();
+    },
+    [],
+  );
+
+  /** A selection over several messages copies as Markdown, as T3 does. */
+  const copyAsMarkdown = (event: React.ClipboardEvent<HTMLElement>) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    const rows = [
+      ...event.currentTarget.querySelectorAll<HTMLElement>(
+        "[data-thread-item]",
+      ),
+    ].filter((row) => range.intersectsNode(row));
+    if (rows.length < 2) return;
+    const byId = new Map(list.items.map((item) => [item.id, item]));
+    const parts = rows
+      .map((row) => byId.get(row.dataset.threadItem ?? ""))
+      .filter((item): item is ChatItem => !!item)
+      .map((item) =>
+        item.kind === "user"
+          ? `**You:**\n\n${item.text}`
+          : item.kind === "assistant"
+            ? `**${name}:**\n\n${item.text}`
+            : `_${item.text}_`,
+      );
+    if (parts.length < 2) return;
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", parts.join("\n\n"));
+  };
 
   const showTerminal = () => {
     showTerminalFor(leafId, true);
@@ -701,6 +1014,25 @@ export default function AgentChatView(props: Props) {
           .querySelector<HTMLTextAreaElement>("[data-thread-composer]")
           ?.focus({ preventScroll: true });
       }}
+      onPaste={(event) => {
+        const target = event.target as HTMLElement;
+        if (
+          target.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)
+        )
+          return;
+        // Pasted anywhere in the thread, it goes into the message box.
+        const files = [...event.clipboardData.files];
+        const text = event.clipboardData.getData("text/plain");
+        if (!files.length && !text) return;
+        event.preventDefault();
+        setInsert(
+          files.length
+            ? { text: "", at: Date.now(), files }
+            : { text, at: Date.now(), plain: true },
+        );
+      }}
+      onCopy={copyAsMarkdown}
       aria-label={`Thread with ${name}`}
       className={cn(
         "@container/thread flex min-h-0 flex-col bg-background",
@@ -724,6 +1056,7 @@ export default function AgentChatView(props: Props) {
             model={model}
             effort={effort}
             status={status}
+            info={list.info}
             toolView={toolView}
             onToolView={(view) => {
               lastToolView = view;
@@ -747,7 +1080,7 @@ export default function AgentChatView(props: Props) {
           <div className="relative min-h-0 flex-1">
             <div
               ref={scroller}
-              onScroll={onScroll}
+              onScroll={keepPlace}
               className="panel-scrollbar h-full overflow-y-auto"
             >
               <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-5 px-5 py-5">
@@ -783,15 +1116,82 @@ export default function AgentChatView(props: Props) {
                   cwd={cwd}
                   working={working}
                   toolView={toolView}
+                  liveTail={liveTail}
+                  noteActions={noteActions}
                   onOpenSubagent={(item) => setSubagent(item.id)}
                   onQuote={(text) => setInsert({ text, at: Date.now() })}
                 />
+                <QueuedBubbles texts={queuedTexts} />
               </div>
             </div>
             <ThreadRail prompts={prompts} current={railAt} onGo={reveal} />
             {away ? <ScrollToEnd onClick={toEnd} /> : null}
           </div>
           <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-2 px-5 pb-4">
+            <span className="sr-only" aria-live="polite">
+              {announce}
+            </span>
+            {reading ? (
+              <div className="flex justify-center">
+                <ReadAloudBar />
+              </div>
+            ) : null}
+            <BackgroundLine items={background} cwd={cwd} />
+            {list.info?.goal ? (
+              <GoalRow
+                goal={list.info.goal}
+                disabled={offline || waiting}
+                onClear={() => void say("/goal clear").catch(() => {})}
+              />
+            ) : null}
+            {mcpSignIn ? (
+              <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-chrome text-foreground/90">
+                <span className="min-w-0 flex-1">
+                  The MCP server {mcpSignIn} needs you to sign in before {name}{" "}
+                  can use it.
+                </span>
+                <button
+                  type="button"
+                  disabled={offline || waiting}
+                  onClick={() => {
+                    void say("/mcp").catch(() => {});
+                    showTerminal();
+                  }}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent disabled:opacity-40"
+                >
+                  <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+                  Sign in (/mcp)
+                </button>
+              </div>
+            ) : null}
+            {problem ? (
+              <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-chrome text-foreground/90">
+                <span className="min-w-0 flex-1">
+                  {problem === "missing"
+                    ? `${displayAgent(agent)} is not installed here, or its folder is not on PATH. Install it, then open a new tab.`
+                    : `${displayAgent(agent)} is not signed in. Sign in from its terminal.`}
+                </span>
+                {problem === "signin" ? (
+                  <button
+                    type="button"
+                    onClick={noteActions.onSignIn}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent"
+                  >
+                    <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+                    Sign in
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={showTerminal}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent"
+                  >
+                    <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+                    Show terminal
+                  </button>
+                )}
+              </div>
+            ) : null}
             {todos ? <TodoCard todos={todos} /> : null}
             {question && showQuestion ? (
               <QuestionCard
@@ -807,6 +1207,7 @@ export default function AgentChatView(props: Props) {
                 name={name}
                 prompt={prompt}
                 pending={pending}
+                mode={mode}
                 onShowTerminal={showTerminal}
               />
             ) : attention ? (
@@ -821,7 +1222,7 @@ export default function AgentChatView(props: Props) {
               leafId={leafId}
               cwd={cwd}
               working={working}
-              waiting={attention || !!question || !!prompt}
+              waiting={waiting}
               onDecline={decline}
               model={model}
               effort={effort}
@@ -830,6 +1231,7 @@ export default function AgentChatView(props: Props) {
               history={history}
               insert={insert}
               offline={offline}
+              compactHint={compactHint}
               onSent={() => {
                 toEnd();
                 setSentAt(Date.now());

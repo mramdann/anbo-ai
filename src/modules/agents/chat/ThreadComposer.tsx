@@ -25,6 +25,7 @@ import {
   queued,
   queueOf,
   stashOf,
+  useUnsentDrafts,
 } from "./threadDrafts";
 import { PermissionPicker } from "./PermissionPicker";
 import type { ClaudeMode } from "./terminalPrompt";
@@ -90,6 +91,7 @@ export function ThreadComposer({
   history,
   insert,
   offline = false,
+  compactHint = false,
 }: {
   agent: ThreadAgent;
   name: string;
@@ -109,13 +111,30 @@ export function ThreadComposer({
   onSent: () => void;
   /** Messages the user sent in this thread, oldest first, for ArrowUp. */
   history: string[];
-  /** Text to add to the draft, such as a quoted reply. */
-  insert?: { text: string; at: number } | null;
+  /** Text to add to the draft: a quoted reply, or with `plain` text pasted
+   *  or typed elsewhere in the thread. */
+  insert?: {
+    text: string;
+    at: number;
+    plain?: boolean;
+    /** Files pasted elsewhere in the thread. */
+    files?: File[];
+  } | null;
   /** No agent runs in this tab: a message would reach its shell, which would
    *  run it as a command, so nothing is sent. */
   offline?: boolean;
+  /** The session sat idle a long while with a large context: compacting
+   *  first saves reading it all again. */
+  compactHint?: boolean;
 }) {
   const [text, setText] = useState(() => draftOf(leafId).text);
+  const [focused, setFocused] = useState(true);
+  const [compactFirst, setCompactFirst] = useState(false);
+  // After /compact the queue waits for the compaction: "sent" until the agent
+  // starts on it, "busy" while it runs.
+  const [afterCompact, setAfterCompact] = useState<"sent" | "busy" | null>(
+    null,
+  );
   const [attachments, setAttachments] = useState<Attachment[]>(
     () => draftOf(leafId).attachments,
   );
@@ -147,14 +166,25 @@ export function ThreadComposer({
   }, []);
 
   // A quote from the thread goes at the end of the draft, as a Markdown quote.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new insert acts
   useEffect(() => {
+    if (insert?.files?.length) {
+      void savePasted(insert.files);
+      return;
+    }
     if (!insert?.text) return;
-    const quote = insert.text
-      .trim()
-      .split("\n")
-      .map((line) => `> ${line}`)
-      .join("\n");
-    setText((draft) => `${draft ? `${draft.trimEnd()}\n\n` : ""}${quote}\n\n`);
+    if (insert.plain) {
+      setText((draft) => draft + insert.text);
+    } else {
+      const quote = insert.text
+        .trim()
+        .split("\n")
+        .map((line) => `> ${line}`)
+        .join("\n");
+      setText(
+        (draft) => `${draft ? `${draft.trimEnd()}\n\n` : ""}${quote}\n\n`,
+      );
+    }
     requestAnimationFrame(() => {
       const field = input.current;
       if (!field) return;
@@ -162,6 +192,16 @@ export function ThreadComposer({
       field.setSelectionRange(field.value.length, field.value.length);
     });
   }, [insert]);
+
+  // A draft thrown away from the Agents list leaves this box too.
+  const discarded = useUnsentDrafts((s) => s.discarded[leafId]);
+  const firstDiscard = useRef(discarded);
+  useEffect(() => {
+    if (discarded === firstDiscard.current) return;
+    firstDiscard.current = discarded;
+    setText("");
+    setAttachments([]);
+  }, [discarded]);
 
   // The draft and the queue outlive this view.
   useEffect(
@@ -183,6 +223,19 @@ export function ThreadComposer({
   }, [working, stopAt]);
   const forceStop = stopAt !== null && working && now - stopAt > 4000;
 
+  // The compaction's own turn: the queue goes on once it has run.
+  useEffect(() => {
+    if (afterCompact === "sent" && working) setAfterCompact("busy");
+    if (afterCompact === "busy" && !working) setAfterCompact(null);
+    if (afterCompact !== "sent") return;
+    // A /compact the agent never started (nothing to compact) holds nothing.
+    const timer = setTimeout(() => setAfterCompact(null), 20_000);
+    return () => clearTimeout(timer);
+  }, [afterCompact, working]);
+  useEffect(() => {
+    if (!compactHint) setCompactFirst(false);
+  }, [compactHint]);
+
   // The queue goes out one message at a time, each once the agent has
   // finished its turn and waits for nothing.
   const flushing = useRef(false);
@@ -192,6 +245,7 @@ export function ThreadComposer({
       offline ||
       working ||
       waiting ||
+      afterCompact ||
       queuePaused ||
       !queue.length ||
       flushing.current
@@ -210,13 +264,18 @@ export function ThreadComposer({
       .finally(() => {
         flushing.current = false;
       });
-  }, [offline, working, waiting, queuePaused, queue.length]);
+  }, [offline, working, waiting, afterCompact, queuePaused, queue.length]);
 
+  // At rest, a long draft folds to its first line, as T3's composer does.
+  const lines = text.split("\n").length;
+  const folded = !focused && lines > 2;
   useLayoutEffect(() => {
     const element = input.current;
     if (!element) return;
     element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, 220)}px`;
+    element.style.height = folded
+      ? "24px"
+      : `${Math.min(element.scrollHeight, 220)}px`;
   });
 
   const addAttachments = (more: Attachment[]) => {
@@ -340,36 +399,60 @@ export function ThreadComposer({
     clearDraft();
   };
 
-  const send = async (now = false) => {
+  /** Sends, then shows the next thread that waits (Alt+Enter). */
+  const sendAndNext = async () => {
+    if (await send(false))
+      window.dispatchEvent(
+        new CustomEvent("anbo:thread-next", { detail: { leafId } }),
+      );
+  };
+
+  const send = async (now = false): Promise<boolean> => {
     const message = composeMessage(text, attachments);
-    if (!message || sending) return;
+    if (!message || sending) return false;
     if (offline) {
       setError(
         `${name} is not running in this tab, so nothing was sent: its shell would run the message as a command. Your message stays here.`,
       );
-      return;
+      return false;
     }
     // While the agent works, a message waits its turn unless the user steers
     // with Ctrl+Enter: then it goes in now, as typing in the terminal would.
     if (working && !now && !waiting) {
       enqueue();
-      return;
+      return true;
     }
     if (waiting && !onDecline) {
       setError(
         `${name} is waiting for an answer in the terminal. Answer it first; your message stays here.`,
       );
-      return;
+      return false;
     }
     setSending(true);
     setError(null);
     try {
+      if (compactFirst && !waiting) {
+        // Compact, then the message from the queue once that has run.
+        await sendThreadMessage(spaceId, leafId, "/compact");
+        setAfterCompact("sent");
+        setCompactFirst(false);
+        setQueue((list) => [...list, queued(message)]);
+        setQueuePaused(false);
+        clearDraft();
+        onSent();
+        return true;
+      }
       if (waiting && onDecline) await onDecline(message);
-      else await sendThreadMessage(spaceId, leafId, message);
+      else
+        await sendThreadMessage(spaceId, leafId, message, {
+          steer: working && now,
+        });
       clearDraft();
       onSent();
+      return true;
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
     } finally {
       setSending(false);
       input.current?.focus({ preventScroll: true });
@@ -388,6 +471,28 @@ export function ThreadComposer({
     void sendThreadMessage(spaceId, leafId, command).catch((caught) =>
       setError(caught instanceof Error ? caught.message : String(caught)),
     );
+  };
+
+  /** Keeps pasted files as attachments, named the way T3 names them. */
+  const savePasted = async (files: File[]) => {
+    setError(null);
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const saved = await Promise.all(
+        files.map((file, at) =>
+          saveAttachment(
+            file,
+            file.name && file.name !== "image.png"
+              ? file.name
+              : `pasted-${stamp}${at ? `-${at}` : ""}.${(file.type.split("/")[1] || "png").replace("jpeg", "jpg")}`,
+          ),
+        ),
+      );
+      addAttachments(saved);
+      input.current?.focus({ preventScroll: true });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
   };
 
   const paste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -638,6 +743,32 @@ export function ThreadComposer({
           ))}
         </div>
       ) : null}
+      {compactHint && !offline ? (
+        <div className="mb-1.5 flex items-center gap-2 rounded-xl border border-border/60 bg-card/60 px-3 py-1.5 text-note text-muted-foreground">
+          <span className="min-w-0 flex-1">
+            This conversation is long and has waited a while. Compacting first
+            keeps {name} from reading all of it again.
+          </span>
+          <button
+            type="button"
+            aria-pressed={compactFirst}
+            onClick={() => setCompactFirst((value) => !value)}
+            className={cn(
+              "shrink-0 rounded-md border px-2 py-0.5",
+              compactFirst
+                ? "border-primary/60 bg-primary/10 text-foreground"
+                : "border-border/70 text-foreground hover:bg-accent",
+            )}
+          >
+            {compactFirst ? "Will compact, then send" : "Compact, then send"}
+          </button>
+        </div>
+      ) : null}
+      {afterCompact ? (
+        <p className="mb-1 px-1 text-note text-muted-foreground">
+          Compacting the conversation. Your message goes out after it.
+        </p>
+      ) : null}
       <div className="flex flex-col gap-1.5 rounded-2xl border border-border/70 bg-card px-3 pt-2.5 pb-2 shadow-sm focus-within:border-ring/70">
         {attachments.length ? (
           <div className="flex flex-wrap gap-1.5">
@@ -682,7 +813,11 @@ export function ThreadComposer({
             );
           }}
           onPaste={(event) => void paste(event)}
-          onBlur={() => setMenu(null)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setMenu(null);
+            setFocused(false);
+          }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (menu) {
@@ -742,15 +877,20 @@ export function ThreadComposer({
               setQueuePaused(true);
               return;
             }
+            if (event.key === "Enter" && event.altKey && !event.shiftKey) {
+              event.preventDefault();
+              void sendAndNext();
+              return;
+            }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               if (event.ctrlKey && !text.trim() && queue.length) {
                 // Ctrl+Enter with nothing typed: the first queued one now.
                 const [first, ...rest] = queue;
                 setQueue(rest);
-                void sendThreadMessage(spaceId, leafId, first.message).then(
-                  onSent,
-                );
+                void sendThreadMessage(spaceId, leafId, first.message, {
+                  steer: working,
+                }).then(onSent);
                 return;
               }
               void send(event.ctrlKey);
@@ -765,8 +905,16 @@ export function ThreadComposer({
                 : `Message ${name}. @ files, / commands`
           }
           aria-label={`Message ${name}`}
-          className="max-h-56 min-h-6 w-full resize-none bg-transparent text-main leading-6 text-foreground outline-none placeholder:text-muted-foreground"
+          className={cn(
+            "max-h-56 min-h-6 w-full resize-none bg-transparent text-main leading-6 text-foreground outline-none placeholder:text-muted-foreground",
+            folded && "overflow-hidden",
+          )}
         />
+        {folded ? (
+          <span className="-mt-1 text-note text-muted-foreground">
+            {lines - 1} more line{lines === 2 ? "" : "s"}
+          </span>
+        ) : null}
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -902,7 +1050,7 @@ export function ThreadComposer({
             title={
               working
                 ? "Queue it for after this turn (Enter). Ctrl+Enter sends it now."
-                : "Send (Enter)"
+                : "Send (Enter). Alt+Enter sends and opens the next thread."
             }
             className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"
           >

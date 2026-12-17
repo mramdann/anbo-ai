@@ -40,11 +40,22 @@ import {
   relativeSummary,
   type SubagentMeta,
   type ToolKind,
+  toolKind,
   type Turn,
   type WorkEntry,
   workSummary,
 } from "./chatItems";
 import { splitAttachments } from "./threadInput";
+import {
+  ImageStrip,
+  LiveTail,
+  type NoteActions,
+  NoteRow,
+  ReadAloudButton,
+  SteerBubble,
+  ToolDetail,
+} from "./ThreadRows";
+import { commandProgram } from "./threadExtras";
 
 const KIND_ICON: Record<ToolKind, typeof Tick02Icon> = {
   read: FileViewIcon,
@@ -139,6 +150,9 @@ function MessageActions({
     >
       <span>{clockTime(item.at)}</span>
       <CopyButton text={item.text} />
+      {align === "start" ? (
+        <ReadAloudButton id={item.id} text={item.text} />
+      ) : null}
       {onQuote ? (
         <button
           type="button"
@@ -186,6 +200,11 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
               <span className="truncate">{file.name}</span>
             </button>
           ))}
+        </div>
+      ) : null}
+      {item.images?.length ? (
+        <div className="max-w-[80%]">
+          <ImageStrip ids={item.images} size={96} align="end" />
         </div>
       ) : null}
       {text ? (
@@ -318,13 +337,26 @@ const ToolRow = memo(function ToolRow({
   cwd: string | null;
 }) {
   const edit = item.meta?.kind === "edit" ? item.meta : null;
+  const kind = toolKind(item);
   const output = item.detail;
-  const openable = !!edit?.lines.length || !!output;
+  const openable =
+    !!edit?.lines.length || !!output || !!item.input || !!item.images?.length;
   const [open, setOpen] = useState(false);
   const summary = relativeSummary(
     edit ? edit.file || item.text : item.text,
     cwd,
   );
+  // A command reads as T3 names it: "Ran npm", "Failed cargo".
+  const background = item.meta?.kind === "background" ? item.meta : null;
+  const program = kind === "command" ? commandProgram(item.text) : "";
+  const ran =
+    kind === "command" && program
+      ? background && item.status === "running"
+        ? background.moved
+          ? `Running ${program} in the background to read your message`
+          : `Running ${program} in the background`
+        : `${item.status === "running" ? "Running" : item.status === "error" ? "Failed" : "Ran"} ${program}`
+      : null;
   return (
     <div className="min-w-0">
       <button
@@ -335,7 +367,21 @@ const ToolRow = memo(function ToolRow({
         className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-chrome enabled:hover:bg-accent/60"
       >
         <StatusIcon status={item.status} />
-        <ToolName tool={item.tool} />
+        {ran ? (
+          <span
+            className={cn(
+              "shrink-0",
+              item.status === "error"
+                ? "text-destructive"
+                : "text-foreground/80",
+            )}
+            title={item.tool}
+          >
+            {ran}
+          </span>
+        ) : (
+          <ToolName tool={item.tool} />
+        )}
         <span className="min-w-0 truncate font-mono text-note text-muted-foreground">
           {summary}
         </span>
@@ -354,17 +400,11 @@ const ToolRow = memo(function ToolRow({
         ) : null}
       </button>
       {open && edit ? <DiffLines meta={edit} cwd={cwd} /> : null}
-      {open && !edit && output ? (
-        <pre
-          className={cn(
-            "panel-scrollbar mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/30 px-2 py-1.5 font-mono text-note",
-            item.status === "error"
-              ? "text-destructive/90"
-              : "text-muted-foreground",
-          )}
-        >
-          {output}
-        </pre>
+      {open && !edit ? <ToolDetail item={item} cwd={cwd} kind={kind} /> : null}
+      {!open && item.images?.length ? (
+        <div className="mt-1">
+          <ImageStrip ids={item.images} size={40} />
+        </div>
       ) : null}
     </div>
   );
@@ -589,6 +629,8 @@ function WorkList({
           );
         if (entry.kind === "plan")
           return <PlanCard key={entry.item.id} item={entry.item} cwd={cwd} />;
+        if (entry.kind === "steer")
+          return <SteerBubble key={entry.item.id} item={entry.item} />;
         return (
           <WorkGroup
             key={entry.id}
@@ -612,6 +654,7 @@ const TurnView = memo(function TurnView({
   live,
   stopped,
   toolView,
+  liveTail,
   onOpenSubagent,
   onQuote,
 }: {
@@ -620,9 +663,15 @@ const TurnView = memo(function TurnView({
   live: boolean;
   stopped: boolean;
   toolView: ToolView;
+  liveTail?: { status: string | null; lines: string[] } | null;
   onOpenSubagent: (item: ChatItem) => void;
   onQuote?: (text: string) => void;
 }) {
+  const busy = live
+    ? turn.work.filter(
+        (entry) => entry.kind === "subagent" && entry.item.status === "running",
+      ).length
+    : 0;
   const [open, setOpen] = useState(false);
   const now = useNow(live);
   const hasWork = turn.work.length > 0;
@@ -649,10 +698,12 @@ const TurnView = memo(function TurnView({
       entry.items.some((item) => item.status === "error"),
   );
   const label = live
-    ? `Working${span !== undefined ? ` for ${formatDuration(span)}` : ""}`
-    : stopped && !hasWork
-      ? "Stopped"
-      : `${stopped ? "Stopped after" : "Worked for"} ${span !== undefined ? formatDuration(span) : "a while"}`;
+    ? `Working${span !== undefined ? ` for ${formatDuration(span)}` : ""}${busy ? ` · ${busy} subagent${busy === 1 ? "" : "s"} at work` : ""}`
+    : turn.cutOff
+      ? `Cut off by your next message${span !== undefined && hasWork ? ` after ${formatDuration(span)}` : ""}`
+      : stopped && !hasWork
+        ? "Stopped"
+        : `${stopped ? "Stopped after" : "Worked for"} ${span !== undefined ? formatDuration(span) : "a while"}`;
   return (
     <div className="flex flex-col gap-2">
       {turn.user ? <UserMessage item={turn.user} /> : null}
@@ -706,7 +757,11 @@ const TurnView = memo(function TurnView({
               live={live}
               onOpenSubagent={onOpenSubagent}
             />
-          ) : pinned.length ? (
+          ) : null}
+          {live && liveTail ? (
+            <LiveTail status={liveTail.status} lines={liveTail.lines} />
+          ) : null}
+          {live || open ? null : pinned.length ? (
             <WorkList
               work={pinned}
               cwd={cwd}
@@ -738,6 +793,8 @@ export function ThreadTimeline({
   cwd,
   working,
   toolView = "all",
+  liveTail,
+  noteActions,
   onOpenSubagent,
   onQuote,
 }: {
@@ -745,10 +802,17 @@ export function ThreadTimeline({
   cwd: string | null;
   working: boolean;
   toolView?: ToolView;
+  /** What the agent's terminal shows of its work, for the live turn. */
+  liveTail?: { status: string | null; lines: string[] } | null;
+  noteActions?: NoteActions;
   onOpenSubagent: (item: ChatItem) => void;
   onQuote?: (text: string) => void;
 }) {
   let day = "";
+  let lastTurn = -1;
+  turns.forEach((turn, at) => {
+    if (turn.kind === "turn") lastTurn = at;
+  });
   return (
     <div className="flex flex-col gap-5">
       {turns.map((turn, at) => {
@@ -769,15 +833,12 @@ export function ThreadTimeline({
         if (turn.kind === "note")
           return [
             divider,
-            <div
+            <NoteRow
               key={turn.item.id}
-              data-thread-item={turn.item.id}
-              className="flex items-center gap-2 text-note text-muted-foreground"
-            >
-              <span className="h-px flex-1 bg-border/70" />
-              {turn.item.text}
-              <span className="h-px flex-1 bg-border/70" />
-            </div>,
+              item={turn.item}
+              latest={at > lastTurn}
+              actions={noteActions}
+            />,
           ];
         const last = at === turns.length - 1;
         return [
@@ -789,6 +850,7 @@ export function ThreadTimeline({
             live={last && working && !turn.stopped}
             stopped={turn.stopped}
             toolView={toolView}
+            liveTail={last ? liveTail : null}
             onOpenSubagent={onOpenSubagent}
             onQuote={onQuote}
           />,

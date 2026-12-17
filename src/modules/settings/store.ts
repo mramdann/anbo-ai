@@ -161,6 +161,8 @@ export type Preferences = {
   restoreWindowState: boolean;
   /** Agents in their terminal (Code) or as chat threads (Threads). */
   agentView: AgentViewMode;
+  /** Windows stays awake while an agent works. */
+  keepAwake: boolean;
   autocompleteEnabled: boolean;
   autocompleteTrigger: AutocompleteTrigger;
   autocompleteProvider: AutocompleteProviderId;
@@ -265,6 +267,7 @@ const KEY_AUTOSTART = "autostart";
 const KEY_BROWSER_AUTOMATION_ENABLED = "browserAutomationEnabled";
 const KEY_RESTORE_WINDOW = "restoreWindowState";
 const KEY_AGENT_VIEW = "agentView";
+const KEY_KEEP_AWAKE = "keepAwakeWhileAgentsWork";
 export type AgentViewMode = "code" | "threads";
 export type AutocompleteTrigger = "auto" | "manual";
 
@@ -369,6 +372,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   browserAutomationEnabled: true,
   restoreWindowState: true,
   agentView: "code",
+  keepAwake: false,
   autocompleteEnabled: false,
   autocompleteTrigger: "auto",
   autocompleteProvider: "cerebras",
@@ -500,6 +504,7 @@ export async function loadPreferences(): Promise<Preferences> {
       DEFAULT_PREFERENCES.restoreWindowState,
     agentView:
       get<AgentViewMode>(KEY_AGENT_VIEW) === "threads" ? "threads" : "code",
+    keepAwake: get<boolean>(KEY_KEEP_AWAKE) ?? DEFAULT_PREFERENCES.keepAwake,
     autocompleteEnabled:
       get<boolean>(KEY_AUTOCOMPLETE_ENABLED) ??
       DEFAULT_PREFERENCES.autocompleteEnabled,
@@ -803,6 +808,10 @@ export async function setRestoreWindowState(value: boolean): Promise<void> {
 
 export async function setAgentView(value: AgentViewMode): Promise<void> {
   await writePref(KEY_AGENT_VIEW, value);
+}
+
+export async function setKeepAwake(value: boolean): Promise<void> {
+  await writePref(KEY_KEEP_AWAKE, value);
 }
 
 export async function setAutocompleteTrigger(
@@ -1138,6 +1147,7 @@ export async function onPreferencesChange(
     [KEY_AUTOSTART]: "autostart",
     [KEY_RESTORE_WINDOW]: "restoreWindowState",
     [KEY_AGENT_VIEW]: "agentView",
+    [KEY_KEEP_AWAKE]: "keepAwake",
     [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
     [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
     [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",

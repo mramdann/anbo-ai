@@ -21,6 +21,7 @@ import {
   setAutostart,
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
+  setKeepAwake,
   setRestoreWindowState,
   setOpenLinksInAnbo,
   setShowHidden,
@@ -83,6 +84,7 @@ export function GeneralSection() {
 
   const autostart = usePreferencesStore((s) => s.autostart);
   const restoreWindowState = usePreferencesStore((s) => s.restoreWindowState);
+  const keepAwake = usePreferencesStore((s) => s.keepAwake);
   const openLinksInAnbo = usePreferencesStore((s) => s.openLinksInAnbo);
   const askBeforeResume = usePreferencesStore((s) => s.askBeforeResume);
   const showHidden = usePreferencesStore((s) => s.showHidden);
@@ -493,6 +495,15 @@ export function GeneralSection() {
             <Switch
               checked={restoreWindowState}
               onCheckedChange={(v) => void setRestoreWindowState(v)}
+            />
+          </SettingRow>
+          <SettingRow
+            title="Keep the computer awake while agents work"
+            description="Windows does not go to sleep while an agent is in the middle of a turn. The screen may still turn off."
+          >
+            <Switch
+              checked={keepAwake}
+              onCheckedChange={(v) => void setKeepAwake(v)}
             />
           </SettingRow>
           <SettingRow

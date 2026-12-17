@@ -2578,6 +2578,33 @@ export default function App() {
     },
   );
 
+  // Alt+Enter in a thread: after sending, the next agent of this workspace
+  // that waits for the user, else the one after it.
+  useEffect(() => {
+    const next = (event: Event) => {
+      const from = (event as CustomEvent<{ leafId: number }>).detail?.leafId;
+      const spaceId = useSpaces.getState().activeId;
+      const tabIds = new Set(
+        tabsRef.current
+          .filter((tab) => tab.spaceId === spaceId)
+          .map((tab) => tab.id),
+      );
+      const mine = Object.values(useAgentStore.getState().sessions)
+        .filter((session) => tabIds.has(session.tabId))
+        .sort((a, b) => a.startedAt - b.startedAt || a.leafId - b.leafId);
+      const at = mine.findIndex((session) => session.leafId === from);
+      const waiting = mine.find(
+        (session) => session.leafId !== from && session.phase === "attention",
+      );
+      const target =
+        waiting ?? (mine.length > 1 ? mine[(at + 1) % mine.length] : undefined);
+      if (target && target.leafId !== from)
+        activateAgentTarget(target.tabId, target.leafId);
+    };
+    window.addEventListener("anbo:thread-next", next);
+    return () => window.removeEventListener("anbo:thread-next", next);
+  }, [activateAgentTarget]);
+
   // Show a browser tab from the header's browser menu, switching to its space
   // first. The space switch keeps an active tab that already belongs to it.
   const showBrowserTab = useStableCallback((tabId: number) => {

@@ -2,8 +2,10 @@ import { cn } from "@/lib/utils";
 import { AgentIcon } from "@/modules/agents/lib/agentIcon";
 import {
   ArrowDown01Icon,
+  FlashIcon,
   Loading03Icon,
   Search01Icon,
+  StarIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -18,6 +20,83 @@ import {
   useClaudeCatalog,
 } from "./modelChoices";
 import type { ThreadAgent } from "./threadInput";
+
+const FAVORITES_KEY = "anbo:thread-model-favorites";
+const SEEN_KEY = "anbo:thread-models-seen";
+
+function readList(key: string): string[] | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? "null");
+    return Array.isArray(value)
+      ? value.filter((v) => typeof v === "string")
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeList(key: string, list: string[]) {
+  try {
+    localStorage.setItem(key, JSON.stringify(list.slice(0, 200)));
+  } catch {}
+}
+
+/**
+ * Models the user starred, and models Claude lists that the picker had not
+ * shown before ("New"). The first list seen counts as known.
+ */
+function useModelMarks(models: ModelChoice[]) {
+  const [favorites, setFavorites] = useState<string[]>(
+    () => readList(FAVORITES_KEY) ?? [],
+  );
+  const [fresh, setFresh] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (!models.length) return;
+    const values = models.map((model) => model.value);
+    const seen = readList(SEEN_KEY);
+    if (seen) {
+      const known = new Set(seen);
+      setFresh(new Set(values.filter((value) => !known.has(value))));
+    }
+    writeList(SEEN_KEY, [...new Set([...(seen ?? []), ...values])]);
+  }, [models]);
+  const toggle = (value: string) =>
+    setFavorites((list) => {
+      const next = list.includes(value)
+        ? list.filter((v) => v !== value)
+        : [...list, value];
+      writeList(FAVORITES_KEY, next);
+      return next;
+    });
+  return { favorites, fresh, toggle };
+}
+
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+
+/** The effort as T3 draws it: bars that fill up to the level. */
+export function EffortBars({ effort }: { effort: string }) {
+  const level = EFFORT_ORDER.indexOf(effort);
+  if (level < 0) return <span>{effortLabel(effort)}</span>;
+  return (
+    <span
+      role="img"
+      aria-label={`Effort ${effortLabel(effort)}`}
+      title={`Effort: ${effortLabel(effort)}`}
+      className="inline-flex h-3 items-end gap-[2px]"
+    >
+      {EFFORT_ORDER.map((name, at) => (
+        <span
+          key={name}
+          style={{ height: `${4 + at * 2}px` }}
+          className={cn(
+            "w-[3px] rounded-[1px]",
+            at <= level ? "bg-foreground/80" : "bg-muted-foreground/30",
+          )}
+        />
+      ))}
+    </span>
+  );
+}
 
 /**
  * The model and effort chip of a thread's composer and its picker, laid out
@@ -109,7 +188,7 @@ export function ModelPicker({
       >
         <AgentIcon agent={agent} size={13} />
         <span className="min-w-0 truncate text-foreground/90">{label}</span>
-        {effort ? <span>{effortLabel(effort)}</span> : null}
+        {effort ? <EffortBars effort={effort} /> : null}
         <HugeiconsIcon icon={ArrowDown01Icon} size={11} />
       </button>
       {open && claude ? (
@@ -149,6 +228,7 @@ function ClaudePicker({
 }) {
   const [query, setQuery] = useState("");
   const [more, setMore] = useState(false);
+  const marks = useModelMarks(models);
   const [active, setActive] = useState(0);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -159,11 +239,24 @@ function ClaudePicker({
 
   const shown = useMemo(() => {
     const found = filterChoices(models, query);
+    // Starred models first, in the order Claude lists them.
+    const starred = found.filter((choice) =>
+      marks.favorites.includes(choice.value),
+    );
+    const rest = found.filter(
+      (choice) => !marks.favorites.includes(choice.value),
+    );
+    const ordered = [...starred, ...rest];
     // A search looks through every model; otherwise the rest wait behind
-    // "Show more", unless the current one is among them.
-    if (query.trim() || more) return found;
-    return found.filter((choice) => !choice.more || choice === current);
-  }, [models, query, more, current]);
+    // "Show more", unless the current one is starred or among them.
+    if (query.trim() || more) return ordered;
+    return ordered.filter(
+      (choice) =>
+        !choice.more ||
+        choice === current ||
+        marks.favorites.includes(choice.value),
+    );
+  }, [models, query, more, current, marks.favorites]);
   const hidden = !query.trim() && !more && models.some((m) => m.more);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new search starts at the top
@@ -266,14 +359,47 @@ function ClaudePicker({
                   )}
                 >
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-chrome text-foreground">
-                      {choice.label}
+                    <span className="flex min-w-0 items-center gap-1.5 truncate text-chrome text-foreground">
+                      <span className="truncate">{choice.label}</span>
+                      {marks.fresh.has(choice.value) ? (
+                        <span className="shrink-0 rounded bg-primary/15 px-1 text-note text-primary">
+                          New
+                        </span>
+                      ) : null}
                     </span>
                     {choice.description ? (
                       <span className="truncate text-note text-muted-foreground">
                         {choice.description}
                       </span>
                     ) : null}
+                  </span>
+                  {/* biome-ignore lint/a11y/useSemanticElements: a button cannot sit inside the option's button */}
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    aria-label={
+                      marks.favorites.includes(choice.value)
+                        ? `Unstar ${choice.label}`
+                        : `Star ${choice.label}`
+                    }
+                    title={
+                      marks.favorites.includes(choice.value)
+                        ? "Starred: listed first"
+                        : "Star: list it first"
+                    }
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      marks.toggle(choice.value);
+                    }}
+                    onKeyDown={() => {}}
+                    className={cn(
+                      "mt-0.5 grid size-4 shrink-0 place-items-center rounded hover:bg-accent",
+                      marks.favorites.includes(choice.value)
+                        ? "text-amber-400"
+                        : "text-muted-foreground/50",
+                    )}
+                  >
+                    <HugeiconsIcon icon={StarIcon} size={11} />
                   </span>
                   {chosen ? (
                     <HugeiconsIcon
@@ -330,6 +456,7 @@ function ClaudePicker({
                     }}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-chrome hover:bg-accent/60"
                   >
+                    <EffortBars effort={level} />
                     <span className="flex-1">
                       {EFFORT_LABELS[level] ?? level}
                     </span>
@@ -349,11 +476,23 @@ function ClaudePicker({
           )}
         </div>
       </div>
-      <p className="border-border/60 border-t px-3 py-1.5 text-note text-muted-foreground">
-        {disabled
-          ? "The agent waits for an answer first."
-          : "Claude Code keeps what you pick as its default for new sessions (Max: this session only)."}
-      </p>
+      <div className="flex items-center gap-2 border-border/60 border-t px-3 py-1.5 text-note text-muted-foreground">
+        <span className="min-w-0 flex-1">
+          {disabled
+            ? "The agent waits for an answer first."
+            : "Claude Code keeps what you pick as its default for new sessions (Max: this session only)."}
+        </span>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onPick("/fast")}
+          title="Fast mode: faster answers from the same model, billed as usage credits where your plan has them. /fast turns it on or off."
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 px-1.5 py-0.5 text-foreground hover:bg-accent disabled:opacity-40"
+        >
+          <HugeiconsIcon icon={FlashIcon} size={11} />
+          Fast mode
+        </button>
+      </div>
     </div>
   );
 }

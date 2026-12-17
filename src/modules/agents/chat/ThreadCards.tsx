@@ -13,7 +13,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
-import type { ChatItem, QuestionMeta, TodoMeta } from "./chatItems";
+import type {
+  ChatItem,
+  QuestionMeta,
+  SubagentMeta,
+  TodoMeta,
+} from "./chatItems";
 import {
   isPermissionPrompt,
   optionKey,
@@ -229,11 +234,42 @@ export function QuestionCard({
  * buttons. For a permission it also names the tool call that waits, as the
  * transcript has it.
  */
+/** What an option lets the agent do from then on, if more than this once. */
+export function optionWarning(label: string, name: string): string | null {
+  const text = label.toLowerCase();
+  if (/bypass|skip (all )?permissions|dangerously/.test(text))
+    return `${name} will run everything without asking.`;
+  if (
+    /don.t ask again|always allow|allow all|for (the rest of )?(this|the) session|auto-accept|accept edits/.test(
+      text,
+    )
+  )
+    return `From now on ${name} does this without asking${/session/.test(text) ? " for this session" : /project|folder|directory/.test(text) ? " in this folder" : ""}.`;
+  return null;
+}
+
+/** Why the agent asks, from the mode it runs in, as T3's "Why am I asked?". */
+function whyAsked(mode: string | undefined, name: string): string {
+  switch (mode) {
+    case "acceptEdits":
+      return `${name} edits files without asking in this mode, but asks before commands and anything outside the workspace. Full access lets it skip asking.`;
+    case "plan":
+      return `In plan mode ${name} only reads and plans. It asks before it may start changing things.`;
+    case "bypassPermissions":
+      return `${name} runs without asking in this mode; this question comes from a rule or a check that always asks.`;
+    case "auto":
+      return `In auto mode a check decides; it found this one worth asking about.`;
+    default:
+      return `In this mode ${name} asks before it edits files or runs commands. Auto-accept edits or Full access, in the permissions menu, asks less.`;
+  }
+}
+
 export function PromptCard({
   leafId,
   name,
   prompt,
   pending,
+  mode,
   onShowTerminal,
 }: {
   leafId: number;
@@ -241,8 +277,11 @@ export function PromptCard({
   prompt: TerminalPrompt;
   /** The tool call the agent waits to run, if the transcript shows one. */
   pending: ChatItem | null;
+  /** The permission mode the agent runs in. */
+  mode?: string;
   onShowTerminal: () => void;
 }) {
+  const [why, setWhy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const key = `${prompt.title}|${prompt.options.map((option) => option.label).join("|")}`;
@@ -252,7 +291,12 @@ export function PromptCard({
     setFailed(false);
   }, [key]);
   const permission = isPermissionPrompt(prompt);
-  const tool = permission ? pending : null;
+  // A running subagent asks through its parent's terminal: name it.
+  const subagent =
+    permission && pending?.meta?.kind === "subagent"
+      ? (pending.meta as SubagentMeta)
+      : null;
+  const tool = permission && !subagent ? pending : null;
   const pick = async (index: number) => {
     if (busy) return;
     setBusy(true);
@@ -285,9 +329,30 @@ export function PromptCard({
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-note text-muted-foreground uppercase tracking-wide">
-              {permission ? `${name} asks for approval` : `${name} asks`}
+            <span className="flex items-center gap-2 text-note text-muted-foreground uppercase tracking-wide">
+              <span className="min-w-0 flex-1 truncate">
+                {subagent
+                  ? `${name}'s subagent "${subagent.description || subagent.agentType || "subagent"}" asks for approval`
+                  : permission
+                    ? `${name} asks for approval`
+                    : `${name} asks`}
+              </span>
+              {permission ? (
+                <button
+                  type="button"
+                  onClick={() => setWhy((value) => !value)}
+                  aria-expanded={why}
+                  className="shrink-0 normal-case tracking-normal underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  Why am I asked?
+                </button>
+              ) : null}
             </span>
+            {why ? (
+              <p className="text-chrome text-muted-foreground">
+                {whyAsked(mode, name)}
+              </p>
+            ) : null}
             {tool ? (
               <span className="text-chrome text-foreground">{tool.tool}</span>
             ) : null}
@@ -328,6 +393,11 @@ export function PromptCard({
                   {option.detail ? (
                     <span className="text-chrome text-muted-foreground">
                       {option.detail}
+                    </span>
+                  ) : null}
+                  {permission && optionWarning(option.label, name) ? (
+                    <span className="text-note text-amber-500">
+                      {optionWarning(option.label, name)}
                     </span>
                   ) : null}
                 </span>

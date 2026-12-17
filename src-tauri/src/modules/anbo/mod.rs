@@ -12,6 +12,7 @@ mod antigravity_session;
 pub mod chat;
 pub mod claude_models;
 pub mod codex_turn;
+pub mod keep_awake;
 pub mod resume;
 pub mod transcript;
 pub mod usage_history;

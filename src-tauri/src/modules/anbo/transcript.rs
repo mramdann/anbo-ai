@@ -279,7 +279,14 @@ pub(crate) struct ClaudeUsage {
     effort: Option<String>,
     live_model: Option<String>,
     tapped_at: Option<u64>,
+    /// When the main chain last answered, in ms. The statusline runs after
+    /// every answer, so a tap older than this has stopped: its model and
+    /// effort are left out rather than shown as current.
+    replied_at: Option<u64>,
 }
+
+/// How far a tap may trail the last answer before it counts as stopped.
+const TAP_STALE_MS: u64 = 120_000;
 
 /// What `anbo-browser statusline-tap` writes for one session.
 #[derive(Deserialize)]
@@ -303,14 +310,18 @@ impl ClaudeUsage {
     }
 
     fn snapshot(&self) -> AgentUsage {
+        let stale = matches!(
+            (self.replied_at, self.tapped_at),
+            (Some(replied), Some(tapped)) if replied > tapped.saturating_add(TAP_STALE_MS)
+        );
         AgentUsage {
             models: self.by_model.values().cloned().collect(),
             model: self.model.clone(),
             context_tokens: self.context_tokens,
             limits: self.limits.clone(),
             limits_at: self.limits_at,
-            effort: self.effort.clone(),
-            live_model: self.live_model.clone(),
+            effort: if stale { None } else { self.effort.clone() },
+            live_model: if stale { None } else { self.live_model.clone() },
             ..AgentUsage::default()
         }
     }
@@ -421,6 +432,11 @@ impl LineSink for ClaudeUsage {
         }
         // A subagent's request says nothing about the main context.
         if record["isSidechain"] != true {
+            let at = record
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(super::resume::rfc3339_utc_ms);
+            self.replied_at = self.replied_at.max(at);
             self.model = Some(model.to_string());
             self.context_tokens = tokens.input + tokens.cache_read + tokens.cache_write;
         }
@@ -1204,6 +1220,29 @@ mod tests {
         assert_eq!(usage.snapshot().effort.as_deref(), Some("high"));
         usage.reset();
         assert_eq!(usage.snapshot().effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_tap_that_stopped_names_no_model_or_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        let mut usage = ClaudeUsage::default();
+        // The tap last wrote at 2026-12-17T06:18:30Z.
+        std::fs::write(&path, r#"{"limits":[{"windowMinutes":10080,"usedPercent":18.0,"resetsAt":null}],"at":1797488310000,"model":"claude-opus-5-5","effort":"max"}"#).unwrap();
+        usage.read_limits(&path);
+        let answer = |at: &str| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{at}","message":{{"id":"m-{at}","model":"claude-opus-5-5","usage":{{"input_tokens":1,"output_tokens":1}}}}}}"#
+            )
+        };
+        usage.line(answer("2026-12-17T06:19:00.000Z").as_bytes());
+        assert_eq!(usage.snapshot().effort.as_deref(), Some("max"));
+        // Claude answered hours later and the tap never ran again.
+        usage.line(answer("2026-12-17T09:16:00.000Z").as_bytes());
+        let snapshot = usage.snapshot();
+        assert_eq!(snapshot.effort, None);
+        assert_eq!(snapshot.live_model, None);
+        assert_eq!(snapshot.limits.len(), 1);
     }
 
     /// Reads a real transcript: ANBO_USAGE_PROBE="claude|<cwd>|<session>".

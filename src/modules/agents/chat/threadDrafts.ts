@@ -1,4 +1,21 @@
+import { create } from "zustand";
 import type { Attachment } from "./threadInput";
+
+/**
+ * Which threads hold a draft, for the Agents list's "Unsent draft" line, and
+ * drafts thrown away from there, for a thread on show to clear its box.
+ */
+export const useUnsentDrafts = create<{
+  previews: Record<number, string>;
+  discarded: Record<number, number>;
+}>(() => ({ previews: {}, discarded: {} }));
+
+function preview(draft: Draft): string {
+  const line = draft.text.trim().split("\n")[0] ?? "";
+  if (line) return line.slice(0, 120);
+  const files = draft.attachments.length;
+  return `${files} file${files === 1 ? "" : "s"}`;
+}
 
 /** What the user wrote in a thread and has not sent yet. */
 export type Draft = { text: string; attachments: Attachment[] };
@@ -21,8 +38,31 @@ export function draftOf(leafId: number): Draft {
 }
 
 export function keepDraft(leafId: number, draft: Draft) {
-  if (!draft.text && !draft.attachments.length) drafts.delete(leafId);
+  const empty = !draft.text.trim() && !draft.attachments.length;
+  if (empty) drafts.delete(leafId);
   else drafts.set(leafId, draft);
+  const shown = useUnsentDrafts.getState().previews[leafId];
+  const next = empty ? undefined : preview(draft);
+  if (shown === next) return;
+  useUnsentDrafts.setState((state) => {
+    const previews = { ...state.previews };
+    if (next === undefined) delete previews[leafId];
+    else previews[leafId] = next;
+    return { previews };
+  });
+}
+
+/** Throws a thread's draft away, from outside the thread. */
+export function discardDraft(leafId: number) {
+  drafts.delete(leafId);
+  useUnsentDrafts.setState((state) => {
+    const previews = { ...state.previews };
+    delete previews[leafId];
+    return {
+      previews,
+      discarded: { ...state.discarded, [leafId]: Date.now() },
+    };
+  });
 }
 
 export function queueOf(leafId: number): QueuedMessage[] {
