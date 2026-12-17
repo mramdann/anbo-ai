@@ -53,3 +53,23 @@ export function showsThread(
     mode === "threads" && !isPrivate && chatReadable(resume) && !inTerminal
   );
 }
+
+/**
+ * Threads shown now, by leaf: a file dropped on one goes to its message box
+ * as an attachment instead of being typed into the terminal behind it.
+ */
+const threadDropHandlers = new Map<number, (paths: string[]) => void>();
+
+export function setThreadDropHandler(
+  leafId: number,
+  handler: ((paths: string[]) => void) | null,
+): void {
+  if (handler) threadDropHandlers.set(leafId, handler);
+  else threadDropHandlers.delete(leafId);
+}
+
+export function threadDropHandler(
+  leafId: number,
+): ((paths: string[]) => void) | undefined {
+  return threadDropHandlers.get(leafId);
+}

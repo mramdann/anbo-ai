@@ -1,0 +1,192 @@
+import { readTerminalScreen, writeToSession } from "@/modules/terminal";
+import { requestTerminalAutomation } from "@/modules/terminal/lib/terminalAutomationBridge";
+import { invoke } from "@tauri-apps/api/core";
+
+export type ThreadAgent = "claude" | "codex";
+
+/** A file going with the next message: the agent reads it by its path. */
+export type Attachment = { path: string; name: string; image: boolean };
+
+const IMAGE = /\.(png|jpe?g|gif|webp|bmp|heic|svg)$/i;
+export const IMAGE_LIMIT = 10 * 1024 * 1024;
+export const FILE_LIMIT = 50 * 1024 * 1024;
+/** Pasted text this long goes as a file instead. */
+export const LONG_PASTE = 32 * 1024;
+
+export function attachmentFor(path: string): Attachment {
+  const name = path.split(/[\\/]/).pop() || path;
+  return { path, name, image: IMAGE.test(name) };
+}
+
+/** Saves a pasted file (a screenshot, long text) where the agent can read it. */
+export async function saveAttachment(
+  file: Blob,
+  name: string,
+): Promise<Attachment> {
+  const limit = IMAGE.test(name) ? IMAGE_LIMIT : FILE_LIMIT;
+  if (file.size > limit) {
+    throw new Error(
+      `${name} is larger than ${Math.round(limit / 1024 / 1024)} MB`,
+    );
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const path = await invoke<string>("anbo_chat_save_attachment", bytes, {
+    headers: { "x-name": encodeURIComponent(name) },
+  });
+  return { ...attachmentFor(path), name };
+}
+
+function quotePath(path: string): string {
+  return /\s/.test(path) ? `"${path}"` : path;
+}
+
+/** The message as typed into the CLI: the text, then the attached paths. */
+export function composeMessage(
+  text: string,
+  attachments: Attachment[],
+): string {
+  const body = text.trim();
+  if (!attachments.length) return body;
+  const paths = attachments.map((file) => quotePath(file.path)).join(" ");
+  return body ? `${body} ${paths}` : paths;
+}
+
+// One path at the end of a message: quoted, or without spaces. A drive path,
+// or any path in a folder named attachments (where pasted files are kept).
+const TRAILING_PATH =
+  /\s*(?:"((?:[A-Za-z]:[\\/]|\/)[^"]+)"|((?:[A-Za-z]:[\\/]|\/)\S+))$/;
+const SAVED_PREFIX = /^[0-9a-f]{8}-/;
+
+/**
+ * Splits the paths `composeMessage` put at the end of a message from its
+ * text, so a sent message shows its files as files. A path at the end that
+ * the user typed is shown the same way.
+ */
+export function splitAttachments(message: string): {
+  text: string;
+  files: Attachment[];
+} {
+  const files: Attachment[] = [];
+  let text = message.trimEnd();
+  for (
+    let found = TRAILING_PATH.exec(text);
+    found;
+    found = TRAILING_PATH.exec(text)
+  ) {
+    const path = found[1] ?? found[2];
+    if (!/^[A-Za-z]:/.test(path) && !/[\\/]attachments[\\/]/i.test(path)) break;
+    const file = attachmentFor(path);
+    files.unshift({ ...file, name: file.name.replace(SAVED_PREFIX, "") });
+    text = text.slice(0, found.index).trimEnd();
+  }
+  return { text, files };
+}
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Sends a message to the agent the way the user would type it. One line goes
+ * through agent_send, which waits for the CLI to show what was typed before
+ * pressing Enter. More lines go as one bracketed paste, which Claude Code and
+ * Codex both take as a single message, then Enter.
+ */
+export async function sendThreadMessage(
+  spaceId: string,
+  leafId: number,
+  message: string,
+): Promise<void> {
+  if (!message.includes("\n")) {
+    const response = await requestTerminalAutomation("agent_send", {
+      workspace: spaceId,
+      agentId: `agent:${encodeURIComponent(spaceId)}:${leafId}`,
+      message,
+    });
+    if (response.error) throw new Error(response.error.message);
+    return;
+  }
+  const text = message.replace(/\r\n?/g, "\n");
+  if (!writeToSession(leafId, `\x1b[200~${text}\x1b[201~`, "user")) {
+    throw new Error("The agent's terminal is closed");
+  }
+  // Let the CLI take the paste before Enter, or Enter lands inside it.
+  await delay(Math.min(1_200, 250 + text.length / 40));
+  if (!writeToSession(leafId, "\r", "user")) {
+    throw new Error("The agent's terminal is closed");
+  }
+}
+
+/** Stops the agent's current turn: Esc, as in its terminal. */
+export function interruptAgent(leafId: number): boolean {
+  return writeToSession(leafId, "\x1b", "user");
+}
+
+/** Opens the CLI's own model menu. */
+export function openModelMenu(spaceId: string, leafId: number) {
+  return sendThreadMessage(spaceId, leafId, "/model");
+}
+
+const squash = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * Picks option `index` of the question the agent shows in its terminal: moves
+ * down to it and presses Enter. It only presses keys when the terminal shows
+ * that question and that option, so a key never lands in another dialog.
+ */
+export async function answerQuestion(
+  leafId: number,
+  question: string,
+  options: string[],
+  index: number,
+): Promise<boolean> {
+  const screen = squash(readTerminalScreen(leafId, 64) ?? "");
+  const asked = squash(question).slice(0, 48);
+  const option = squash(options[index] ?? "");
+  if (!asked || !option || !screen.includes(asked) || !screen.includes(option))
+    return false;
+  for (let step = 0; step < index; step += 1) {
+    if (!writeToSession(leafId, "\x1b[B", "user")) return false;
+    await delay(40);
+  }
+  await delay(60);
+  return writeToSession(leafId, "\r", "user");
+}
+
+export type SlashCommand = { name: string; hint: string };
+
+/** Commands each CLI takes, as offered when the message starts with "/". */
+export const SLASH_COMMANDS: Record<ThreadAgent, SlashCommand[]> = {
+  claude: [
+    { name: "/model", hint: "Choose the model and effort" },
+    { name: "/compact", hint: "Summarize the conversation to free context" },
+    { name: "/clear", hint: "Start a new conversation" },
+    { name: "/context", hint: "Show what fills the context" },
+    { name: "/usage", hint: "Show plan usage and limits" },
+    { name: "/review", hint: "Review a pull request" },
+    { name: "/init", hint: "Write a CLAUDE.md for this project" },
+    { name: "/memory", hint: "Edit memory files" },
+    { name: "/agents", hint: "Manage subagents" },
+    { name: "/mcp", hint: "Manage MCP servers" },
+    { name: "/permissions", hint: "Allow or deny tools" },
+    { name: "/resume", hint: "Resume an earlier conversation" },
+    { name: "/help", hint: "Show all commands" },
+  ],
+  codex: [
+    { name: "/model", hint: "Choose the model and reasoning effort" },
+    { name: "/compact", hint: "Summarize the conversation to free context" },
+    { name: "/new", hint: "Start a new conversation" },
+    { name: "/status", hint: "Show the session's settings and usage" },
+    { name: "/diff", hint: "Show the changes in this folder" },
+    { name: "/review", hint: "Review the current changes" },
+    { name: "/approvals", hint: "Choose what needs your approval" },
+    { name: "/init", hint: "Write an AGENTS.md for this project" },
+    { name: "/mcp", hint: "List MCP tools" },
+    { name: "/mention", hint: "Mention a file" },
+  ],
+};
+
+/** Models Claude Code switches to by name with `/model <name>`. */
+export const CLAUDE_MODELS: { alias: string; label: string }[] = [
+  { alias: "opus", label: "Opus" },
+  { alias: "sonnet", label: "Sonnet" },
+  { alias: "haiku", label: "Haiku" },
+];

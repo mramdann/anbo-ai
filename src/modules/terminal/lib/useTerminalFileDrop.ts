@@ -1,6 +1,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect } from "react";
 import { useTerminalDropStore } from "./dropStore";
+import { threadDropHandler } from "./leafView";
 import { formatDroppedPaths } from "./quoteShellPath";
 import { pasteIntoLeaf } from "./rendererPool";
 
@@ -88,7 +89,9 @@ export function useTerminalFileDrop(): TerminalPathDropTarget {
           if (!p.paths.length) return;
           const leafId = leafIdAt(p.position.x, p.position.y);
           if (leafId !== null) {
-            pasteIntoLeaf(leafId, formatDroppedPaths(p.paths));
+            const thread = threadDropHandler(leafId);
+            if (thread) thread(p.paths);
+            else pasteIntoLeaf(leafId, formatDroppedPaths(p.paths));
           }
         }
       })

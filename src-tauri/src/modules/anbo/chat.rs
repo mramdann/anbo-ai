@@ -33,6 +33,15 @@ const MAX_WATCHES: usize = 32;
 const TEXT_LIMIT: usize = 64 * 1024;
 const SUMMARY_LIMIT: usize = 160;
 const DETAIL_LIMIT: usize = 400;
+/// The start of a command's output kept for its row.
+const OUTPUT_LIMIT: usize = 3 * 1024;
+/// Diff lines an edit keeps for its row, and the length of each.
+const PATCH_LINES: usize = 80;
+const PATCH_LINE_CHARS: usize = 240;
+/// Questions and options an AskUserQuestion keeps.
+const QUESTIONS_KEPT: usize = 4;
+const OPTIONS_KEPT: usize = 8;
+const TODOS_KEPT: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,12 +71,16 @@ pub struct ChatItem {
     pub tool: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<ToolStatus>,
-    /// The start of a failed tool call's output.
+    /// The start of a failed tool call's output, or of a command's output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// Unix milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// What some tools carry for their own row: an edit's diff lines, a
+    /// subagent, a task list or the questions asked. Its `kind` names which.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 impl ChatItem {
@@ -80,6 +93,7 @@ impl ChatItem {
             status: None,
             detail: None,
             at,
+            meta: None,
         }
     }
 }
@@ -93,6 +107,12 @@ pub struct ChatBatch {
     /// Older items exist before the first one sent.
     pub truncated: bool,
     pub items: Vec<ChatItem>,
+    /// The model the session answers with, as the transcript last named it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Codex's reasoning effort for the current turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +136,22 @@ pub(crate) struct ChatReader {
     /// Codex wrote `item_completed` messages: its older message events are
     /// then copies.
     codex_items: bool,
+    model: Option<String>,
+    effort: Option<String>,
+    context_changed: bool,
+    /// Reads a subagent's own transcript, whose records are all marked as a
+    /// side chain; the main transcript leaves those out.
+    sidechain: bool,
+    /// Claude Code's task list as its TaskCreate and TaskUpdate calls left it.
+    tasks: Vec<TaskRow>,
+}
+
+#[derive(Clone, Debug)]
+struct TaskRow {
+    /// Claude's own id, or `call:<tool call id>` until the create returns.
+    id: String,
+    text: String,
+    status: String,
 }
 
 impl ChatReader {
@@ -136,7 +172,41 @@ impl ChatReader {
             reset: true,
             truncated: false,
             codex_items: false,
+            model: None,
+            effort: None,
+            context_changed: false,
+            sidechain: false,
+            tasks: Vec::new(),
         })
+    }
+
+    /// A reader for a Claude subagent's transcript.
+    pub(crate) fn for_subagent() -> Self {
+        Self {
+            sidechain: true,
+            ..Self::for_agent("claude").expect("claude has a reader")
+        }
+    }
+
+    fn set_context(&mut self, model: Option<&str>, effort: Option<&str>) {
+        let clean = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && !value.starts_with('<'))
+                .map(|value| clip(value, 80))
+        };
+        if let Some(model) = clean(model) {
+            if self.model.as_deref() != Some(model.as_str()) {
+                self.model = Some(model);
+                self.context_changed = true;
+            }
+        }
+        if let Some(effort) = clean(effort) {
+            if self.effort.as_deref() != Some(effort.as_str()) {
+                self.effort = Some(effort);
+                self.context_changed = true;
+            }
+        }
     }
 
     fn push(&mut self, item: ChatItem) -> u64 {
@@ -164,16 +234,63 @@ impl ChatReader {
         }
     }
 
-    fn finish_call(&mut self, call_id: &str, error: bool, detail: Option<String>) {
+    /// Marks a tool call finished. `output` is the start of what it returned;
+    /// a failed call and a command keep it. `result` is what Claude Code
+    /// records about the call beside the transcript's text: the exact diff
+    /// of an edit, or a subagent's totals.
+    fn finish_call(
+        &mut self,
+        call_id: &str,
+        error: bool,
+        output: Option<String>,
+        result: Option<&Value>,
+    ) {
         let Some(&seq) = self.calls.get(call_id) else {
             return;
         };
         if seq < self.base {
             return;
         }
-        let Some(item) = self.items.get_mut((seq - self.base) as usize) else {
+        let index = (seq - self.base) as usize;
+        let Some(tool) = self.items.get(index).and_then(|item| item.tool.clone()) else {
             return;
         };
+        let result = result.filter(|result| result.is_object());
+        // A subagent started in the background answers at once; it is done
+        // when its notification comes (`claude_task_notification`).
+        let launched = !error
+            && is_subagent(&tool)
+            && result
+                .and_then(|result| result.get("status"))
+                .and_then(Value::as_str)
+                == Some("async_launched");
+        let tasks = if tool == "TaskCreate" && !error {
+            let id = result
+                .and_then(|result| result.pointer("/task/id"))
+                .and_then(id_text);
+            if let Some(id) = id {
+                let pending = format!("call:{call_id}");
+                if let Some(row) = self.tasks.iter_mut().find(|row| row.id == pending) {
+                    row.id = id;
+                }
+            }
+            Some(self.tasks_meta())
+        } else {
+            None
+        };
+        let Some(item) = self.items.get_mut(index) else {
+            return;
+        };
+        if launched {
+            if let (Some(Value::Object(meta)), Some(result)) = (item.meta.as_mut(), result) {
+                meta.insert("background".to_string(), Value::Bool(true));
+                if let Some(id) = result.get("agentId") {
+                    meta.insert("agentId".to_string(), id.clone());
+                }
+            }
+            self.changed.push(seq);
+            return;
+        }
         let status = if error {
             ToolStatus::Error
         } else {
@@ -182,11 +299,151 @@ impl ChatReader {
         if item.status == Some(status) {
             return;
         }
+        if tasks.is_some() {
+            item.meta = tasks;
+        }
         item.status = Some(status);
+        let tool = item.tool.as_deref().unwrap_or("");
         if error {
-            item.detail = detail.filter(|detail| !detail.is_empty());
+            item.detail = output
+                .map(|text| clip(&text, DETAIL_LIMIT))
+                .filter(|text| !text.is_empty());
+        } else if is_shell(tool) {
+            item.detail = output
+                .map(|text| clip(&text, OUTPUT_LIMIT))
+                .filter(|text| !text.is_empty());
+        }
+        if let Some(result) = result {
+            if is_edit(tool) {
+                if let Some(meta) = structured_patch_meta(result) {
+                    item.meta = Some(meta);
+                }
+            } else if is_subagent(tool) {
+                if let Some(Value::Object(meta)) = item.meta.as_mut() {
+                    for (from, to) in [
+                        ("agentId", "agentId"),
+                        ("totalDurationMs", "durationMs"),
+                        ("totalToolUseCount", "toolUses"),
+                        ("totalTokens", "tokens"),
+                    ] {
+                        if let Some(value) = result.get(from) {
+                            meta.insert(to.to_string(), value.clone());
+                        }
+                    }
+                }
+            }
         }
         self.changed.push(seq);
+    }
+
+    /// Claude Code's note that a background task ended: a subagent started
+    /// in the background, or a command run in the background.
+    fn claude_task_notification(&mut self, text: &str) {
+        let Some(call_id) = between(text, "<tool-use-id>", "</tool-use-id>") else {
+            return;
+        };
+        let Some(&seq) = self.calls.get(call_id.trim()) else {
+            return;
+        };
+        if seq < self.base {
+            return;
+        }
+        let Some(item) = self.items.get_mut((seq - self.base) as usize) else {
+            return;
+        };
+        if item.status != Some(ToolStatus::Running) {
+            return;
+        }
+        let status = between(text, "<status>", "</status>").map(str::trim);
+        item.status = Some(if status == Some("completed") {
+            ToolStatus::Done
+        } else {
+            ToolStatus::Error
+        });
+        if let Some(Value::Object(meta)) = item.meta.as_mut() {
+            for (tag, key) in [
+                ("duration_ms", "durationMs"),
+                ("tool_uses", "toolUses"),
+                ("subagent_tokens", "tokens"),
+            ] {
+                let open = format!("<{tag}>");
+                let close = format!("</{tag}>");
+                if let Some(number) =
+                    between(text, &open, &close).and_then(|value| value.trim().parse::<u64>().ok())
+                {
+                    meta.insert(key.to_string(), Value::from(number));
+                }
+            }
+        }
+        self.changed.push(seq);
+    }
+
+    /// Applies a TaskCreate or TaskUpdate call to the task list.
+    fn claude_task_call(&mut self, name: &str, call_id: &str, input: &Value) -> Option<Value> {
+        let field = |key: &str| input.get(key).and_then(Value::as_str).map(one_line);
+        match name {
+            "TaskCreate" => {
+                self.tasks.push(TaskRow {
+                    id: format!("call:{call_id}"),
+                    text: field("subject").unwrap_or_default(),
+                    status: "pending".to_string(),
+                });
+            }
+            "TaskUpdate" => {
+                let id = input.get("taskId").and_then(id_text)?;
+                let status = field("status");
+                if status.as_deref() == Some("deleted") {
+                    self.tasks.retain(|row| row.id != id);
+                } else if let Some(row) = self.tasks.iter_mut().find(|row| row.id == id) {
+                    if let Some(status) = status {
+                        row.status = status;
+                    }
+                    if let Some(text) = field("subject") {
+                        row.text = text;
+                    }
+                } else {
+                    // Created before the part of the transcript that was read.
+                    self.tasks.push(TaskRow {
+                        id,
+                        text: field("subject").unwrap_or_default(),
+                        status: status.unwrap_or_else(|| "pending".to_string()),
+                    });
+                }
+            }
+            _ => return None,
+        }
+        if self.tasks.len() > TODOS_KEPT {
+            let extra = self.tasks.len() - TODOS_KEPT;
+            self.tasks.drain(..extra);
+        }
+        Some(self.tasks_meta())
+    }
+
+    fn tasks_meta(&self) -> Value {
+        let todos: Vec<Value> = self
+            .tasks
+            .iter()
+            .map(|row| {
+                let status = match row.status.as_str() {
+                    "in_progress" | "completed" => row.status.as_str(),
+                    _ => "pending",
+                };
+                serde_json::json!({ "text": row.text, "status": status })
+            })
+            .collect();
+        serde_json::json!({ "kind": "todos", "todos": todos })
+    }
+
+    /// The user stopped the turn. The view marks the turn, not a row.
+    fn stopped(&mut self, at: Option<u64>) {
+        let mut item = ChatItem::new(
+            format!("stop-{}", self.next),
+            ChatKind::Note,
+            "Stopped".to_string(),
+            at,
+        );
+        item.meta = Some(serde_json::json!({ "kind": "stopped" }));
+        self.push(item);
     }
 
     fn note(&mut self, text: &str, at: Option<u64>) {
@@ -197,6 +454,7 @@ impl ChatReader {
     /// What changed since the last call, oldest first; everything after a
     /// reset. None when nothing changed.
     pub(crate) fn take_batch(&mut self) -> Option<ChatBatch> {
+        let context = std::mem::take(&mut self.context_changed);
         if self.reset {
             self.reset = false;
             self.changed.clear();
@@ -204,10 +462,9 @@ impl ChatReader {
                 reset: true,
                 truncated: self.truncated,
                 items: self.items.iter().cloned().collect(),
+                model: self.model.clone(),
+                effort: self.effort.clone(),
             });
-        }
-        if self.changed.is_empty() {
-            return None;
         }
         let mut seqs = std::mem::take(&mut self.changed);
         seqs.sort_unstable();
@@ -217,15 +474,17 @@ impl ChatReader {
             .filter(|seq| *seq >= self.base)
             .filter_map(|seq| self.items.get((seq - self.base) as usize).cloned())
             .collect();
-        (!items.is_empty()).then_some(ChatBatch {
+        (!items.is_empty() || context).then(|| ChatBatch {
             reset: false,
             truncated: false,
             items,
+            model: context.then(|| self.model.clone()).flatten(),
+            effort: context.then(|| self.effort.clone()).flatten(),
         })
     }
 
     fn claude(&mut self, record: &Value) {
-        if flag(record, "isSidechain") {
+        if flag(record, "isSidechain") && !self.sidechain {
             return;
         }
         let at = timestamp(record);
@@ -238,8 +497,15 @@ impl ChatReader {
                 {
                     return;
                 }
-                let typed = record.pointer("/origin/kind").and_then(Value::as_str) == Some("human");
+                let origin = record.pointer("/origin/kind").and_then(Value::as_str);
+                let typed = origin == Some("human");
                 match record.pointer("/message/content") {
+                    Some(Value::String(text))
+                        if origin == Some("task-notification")
+                            || text.trim_start().starts_with("<task-notification>") =>
+                    {
+                        self.claude_task_notification(text);
+                    }
                     Some(Value::String(text)) => self.claude_prompt(uuid, text, typed, at),
                     Some(Value::Array(blocks)) => {
                         let mut text = String::new();
@@ -252,15 +518,14 @@ impl ChatReader {
                                     };
                                     let error = block.get("is_error").and_then(Value::as_bool)
                                         == Some(true);
-                                    let detail = error.then(|| {
-                                        clip(
-                                            &result_text(
-                                                block.get("content").unwrap_or(&Value::Null),
-                                            ),
-                                            DETAIL_LIMIT,
-                                        )
-                                    });
-                                    self.finish_call(id, error, detail);
+                                    let output =
+                                        result_text(block.get("content").unwrap_or(&Value::Null));
+                                    self.finish_call(
+                                        id,
+                                        error,
+                                        Some(output),
+                                        record.get("toolUseResult"),
+                                    );
                                 }
                                 Some("text") => {
                                     if let Some(part) = block.get("text").and_then(Value::as_str) {
@@ -277,6 +542,12 @@ impl ChatReader {
                 }
             }
             Some("assistant") => {
+                if !self.sidechain {
+                    self.set_context(
+                        record.pointer("/message/model").and_then(Value::as_str),
+                        None,
+                    );
+                }
                 let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array)
                 else {
                     return;
@@ -301,14 +572,21 @@ impl ChatReader {
                                 continue;
                             };
                             let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            let input = block.get("input").unwrap_or(&Value::Null);
                             let mut item = ChatItem::new(
                                 id.to_string(),
                                 ChatKind::Tool,
-                                tool_summary(block.get("input").unwrap_or(&Value::Null)),
+                                tool_summary(input),
                                 at,
                             );
                             item.tool = Some(name.to_string());
                             item.status = Some(ToolStatus::Running);
+                            item.meta = if self.sidechain {
+                                claude_tool_meta(name, input)
+                            } else {
+                                self.claude_task_call(name, id, input)
+                                    .or_else(|| claude_tool_meta(name, input))
+                            };
                             self.push_call(id, item);
                         }
                         _ => {}
@@ -325,6 +603,14 @@ impl ChatReader {
     fn claude_prompt(&mut self, uuid: &str, text: &str, typed: bool, at: Option<u64>) {
         let text = text.trim();
         if text.is_empty() {
+            return;
+        }
+        if text.starts_with("[Request interrupted by user") {
+            self.stopped(at);
+            return;
+        }
+        if !typed && text.starts_with("<task-notification>") {
+            self.claude_task_notification(text);
             return;
         }
         // Text the CLI or a hook put in starts with a tag. A slash command
@@ -354,6 +640,16 @@ impl ChatReader {
             return;
         };
         let kind = payload.get("type").and_then(Value::as_str);
+        if record.get("type").and_then(Value::as_str) == Some("turn_context") {
+            self.set_context(
+                payload.get("model").and_then(Value::as_str),
+                payload
+                    .get("effort")
+                    .or_else(|| payload.pointer("/collaboration_mode/settings/reasoning_effort"))
+                    .and_then(Value::as_str),
+            );
+            return;
+        }
         match (record.get("type").and_then(Value::as_str), kind) {
             (Some("event_msg"), Some("item_completed")) => {
                 let Some(item) = payload.get("item") else {
@@ -419,6 +715,12 @@ impl ChatReader {
                 let text = payload.get("message").and_then(Value::as_str).unwrap_or("");
                 self.codex_message("", ChatKind::Assistant, text, at);
             }
+            (Some("event_msg"), Some("turn_aborted")) => {
+                match payload.get("reason").and_then(Value::as_str) {
+                    Some("interrupted") | None => self.stopped(at),
+                    Some(reason) => self.note(&format!("The turn ended: {}", one_line(reason)), at),
+                }
+            }
             (Some("event_msg"), Some("task_complete")) => {
                 if let Some(message) = payload.pointer("/error/message").and_then(Value::as_str) {
                     let text = format!("The turn failed: {}", clip(message, DETAIL_LIMIT));
@@ -445,10 +747,24 @@ impl ChatReader {
                     .or_else(|| payload.get("arguments"))
                     .or_else(|| payload.pointer("/action/command"))
                     .unwrap_or(&Value::Null);
-                let mut item =
-                    ChatItem::new(call_id.to_string(), ChatKind::Tool, tool_summary(input), at);
+                let (summary, meta) = match name {
+                    "apply_patch" => {
+                        let patch = input.as_str().unwrap_or("");
+                        let meta = codex_patch_meta(patch);
+                        let file = meta
+                            .as_ref()
+                            .and_then(|meta| meta.get("file"))
+                            .and_then(Value::as_str)
+                            .map(one_line);
+                        (file.unwrap_or_else(|| tool_summary(input)), meta)
+                    }
+                    "update_plan" => (String::new(), codex_plan_meta(input)),
+                    _ => (tool_summary(input), None),
+                };
+                let mut item = ChatItem::new(call_id.to_string(), ChatKind::Tool, summary, at);
                 item.tool = Some(name.to_string());
                 item.status = Some(ToolStatus::Running);
+                item.meta = meta;
                 self.push_call(call_id, item);
             }
             (
@@ -458,7 +774,8 @@ impl ChatReader {
                 ),
             ) => {
                 if let Some(call_id) = payload.get("call_id").and_then(Value::as_str) {
-                    self.finish_call(call_id, false, None);
+                    let output = codex_output(payload.get("output").unwrap_or(&Value::Null));
+                    self.finish_call(call_id, false, Some(output), None);
                 }
             }
             _ => {}
@@ -482,8 +799,10 @@ impl ChatReader {
 impl LineSink for ChatReader {
     fn reset(&mut self) {
         let cli = self.cli;
+        let sidechain = self.sidechain;
         *self = Self {
             cli,
+            sidechain,
             ..Self::for_agent("claude").expect("claude has a reader")
         };
     }
@@ -504,6 +823,8 @@ impl LineSink for ChatReader {
                     || memchr_find(line, br#""agent_message""#)
                     || memchr_find(line, br#""task_complete""#)
                     || memchr_find(line, br#""compacted""#)
+                    || memchr_find(line, br#""turn_context""#)
+                    || memchr_find(line, br#""turn_aborted""#)
             }
         };
         if !wanted {
@@ -521,6 +842,15 @@ impl LineSink for ChatReader {
 
 fn memchr_find(haystack: &[u8], needle: &[u8]) -> bool {
     super::transcript::contains(haystack, needle)
+}
+
+/// An id Claude Code writes as a string or a number.
+fn id_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
 }
 
 fn flag(record: &Value, key: &str) -> bool {
@@ -655,6 +985,272 @@ fn one_line(text: &str) -> String {
     clip(line, SUMMARY_LIMIT)
 }
 
+fn is_shell(tool: &str) -> bool {
+    matches!(
+        tool,
+        "Bash" | "exec" | "shell" | "exec_command" | "local_shell" | "local_shell_call"
+    )
+}
+
+fn is_edit(tool: &str) -> bool {
+    matches!(
+        tool,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch"
+    )
+}
+
+fn is_subagent(tool: &str) -> bool {
+    matches!(tool, "Agent" | "Task")
+}
+
+/// What a Claude tool call carries for its row before it finishes.
+fn claude_tool_meta(name: &str, input: &Value) -> Option<Value> {
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
+    match name {
+        "Edit" => Some(edit_meta(
+            text("file_path"),
+            changed_lines(text("old_string"), text("new_string")),
+        )),
+        "MultiEdit" => {
+            let mut lines = Vec::new();
+            for edit in input
+                .get("edits")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let old = edit.get("old_string").and_then(Value::as_str).unwrap_or("");
+                let new = edit.get("new_string").and_then(Value::as_str).unwrap_or("");
+                lines.extend(changed_lines(old, new));
+            }
+            Some(edit_meta(text("file_path"), lines))
+        }
+        "Write" => Some(edit_meta(
+            text("file_path"),
+            text("content")
+                .lines()
+                .map(|line| format!("+{line}"))
+                .collect(),
+        )),
+        "Agent" | "Task" => Some(serde_json::json!({
+            "kind": "subagent",
+            "description": one_line(text("description")),
+            "agentType": one_line(text("subagent_type")),
+        })),
+        "TodoWrite" => {
+            let todos: Vec<Value> = input
+                .get("todos")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(TODOS_KEPT)
+                .map(|todo| {
+                    serde_json::json!({
+                        "text": one_line(
+                            todo.get("content").and_then(Value::as_str).unwrap_or("")
+                        ),
+                        "status": todo.get("status").and_then(Value::as_str).unwrap_or("pending"),
+                    })
+                })
+                .collect();
+            Some(serde_json::json!({ "kind": "todos", "todos": todos }))
+        }
+        "AskUserQuestion" => {
+            let questions: Vec<Value> = input
+                .get("questions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(QUESTIONS_KEPT)
+                .map(|question| {
+                    let field = |key: &str| {
+                        question
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(|text| clip(text.trim(), 600))
+                    };
+                    let options: Vec<Value> = question
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .take(OPTIONS_KEPT)
+                        .map(|option| {
+                            serde_json::json!({
+                                "label": one_line(
+                                    option.get("label").and_then(Value::as_str).unwrap_or("")
+                                ),
+                                "description": clip(
+                                    option
+                                        .get("description")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .trim(),
+                                    400,
+                                ),
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({
+                        "question": field("question").unwrap_or_default(),
+                        "header": field("header").unwrap_or_default(),
+                        "multiSelect": question.get("multiSelect").and_then(Value::as_bool)
+                            == Some(true),
+                        "options": options,
+                    })
+                })
+                .collect();
+            Some(serde_json::json!({ "kind": "question", "questions": questions }))
+        }
+        _ => None,
+    }
+}
+
+/// The lines an edit removes and adds, without the lines both keep at its
+/// start and end.
+fn changed_lines(old: &str, new: &str) -> Vec<String> {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let mut start = 0;
+    while start < old.len() && start < new.len() && old[start] == new[start] {
+        start += 1;
+    }
+    let mut end = 0;
+    while end < old.len() - start
+        && end < new.len() - start
+        && old[old.len() - 1 - end] == new[new.len() - 1 - end]
+    {
+        end += 1;
+    }
+    let removed = old[start..old.len() - end]
+        .iter()
+        .map(|line| format!("-{line}"));
+    let added = new[start..new.len() - end]
+        .iter()
+        .map(|line| format!("+{line}"));
+    removed.chain(added).collect()
+}
+
+/// An edit's row: its file, how many lines it adds and removes, and the
+/// first of its diff lines, each marked "+", "-" or " ".
+fn edit_meta(file: &str, lines: Vec<String>) -> Value {
+    let added = lines.iter().filter(|line| line.starts_with('+')).count();
+    let removed = lines.iter().filter(|line| line.starts_with('-')).count();
+    let more = lines.len().saturating_sub(PATCH_LINES);
+    let kept: Vec<String> = lines
+        .into_iter()
+        .take(PATCH_LINES)
+        .map(|line| clip(&line, PATCH_LINE_CHARS))
+        .collect();
+    serde_json::json!({
+        "kind": "edit",
+        "file": file,
+        "added": added,
+        "removed": removed,
+        "lines": kept,
+        "more": more,
+    })
+}
+
+/// The exact diff Claude Code records for a finished edit.
+fn structured_patch_meta(result: &Value) -> Option<Value> {
+    let file = result.get("filePath").and_then(Value::as_str).unwrap_or("");
+    let hunks = result.get("structuredPatch").and_then(Value::as_array)?;
+    if hunks.is_empty() {
+        // A new file: the whole content is added.
+        let content = result.get("content").and_then(Value::as_str)?;
+        if result.get("type").and_then(Value::as_str) != Some("create") {
+            return None;
+        }
+        return Some(edit_meta(
+            file,
+            content.lines().map(|line| format!("+{line}")).collect(),
+        ));
+    }
+    let mut lines = Vec::new();
+    for hunk in hunks {
+        for line in hunk
+            .get("lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(line) = line.as_str() {
+                lines.push(line.to_string());
+            }
+        }
+    }
+    Some(edit_meta(file, lines))
+}
+
+/// A Codex apply_patch: the first file it names and its "+" and "-" lines.
+fn codex_patch_meta(patch: &str) -> Option<Value> {
+    let mut file = None;
+    let mut lines = Vec::new();
+    for line in patch.lines() {
+        if let Some(rest) = line
+            .strip_prefix("*** Update File: ")
+            .or_else(|| line.strip_prefix("*** Add File: "))
+            .or_else(|| line.strip_prefix("*** Delete File: "))
+        {
+            file.get_or_insert_with(|| rest.trim().to_string());
+            continue;
+        }
+        if line.starts_with("***") || line.starts_with("@@") {
+            continue;
+        }
+        if line.starts_with('+') || line.starts_with('-') || line.starts_with(' ') {
+            lines.push(line.to_string());
+        }
+    }
+    let file = file?;
+    Some(edit_meta(&file, lines))
+}
+
+/// Codex's update_plan: its steps as a task list.
+fn codex_plan_meta(input: &Value) -> Option<Value> {
+    let parsed;
+    let input = match input {
+        Value::String(text) => {
+            parsed = serde_json::from_str::<Value>(text).ok()?;
+            &parsed
+        }
+        other => other,
+    };
+    let todos: Vec<Value> = input
+        .get("plan")
+        .and_then(Value::as_array)?
+        .iter()
+        .take(TODOS_KEPT)
+        .map(|step| {
+            serde_json::json!({
+                "text": one_line(step.get("step").and_then(Value::as_str).unwrap_or("")),
+                "status": step.get("status").and_then(Value::as_str).unwrap_or("pending"),
+            })
+        })
+        .collect();
+    Some(serde_json::json!({ "kind": "todos", "todos": todos }))
+}
+
+/// The text of a Codex tool output: text blocks, or a JSON string whose
+/// `output` holds it.
+fn codex_output(output: &Value) -> String {
+    match output {
+        Value::String(text) if text.trim_start().starts_with('{') => {
+            serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("output")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| text.clone())
+        }
+        other => result_text(other),
+    }
+}
+
 fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = text.find(open)? + open.len();
     let end = text[start..].find(close)? + start;
@@ -759,6 +1355,215 @@ pub async fn anbo_watch_agent_chat(
         }
         let path = transcript_path(&agent, &cwd, &session_id, account.as_deref())
             .ok_or("exact workspace session not found")?;
+        watch_transcript(&app, key, pty_id, path, reader, on_batch)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Follows the transcript of one Claude subagent, the one the main session's
+/// `tool_use_id` call started, for its own timeline.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn anbo_watch_agent_subchat(
+    app: tauri::AppHandle,
+    key: String,
+    pty_id: u32,
+    cwd: String,
+    session_id: String,
+    account_dir: Option<String>,
+    tool_use_id: String,
+    on_batch: Channel<ChatBatch>,
+) -> Result<(), String> {
+    if key.is_empty() || key.len() > 128 {
+        return Err("invalid subscription key".into());
+    }
+    if tool_use_id.is_empty()
+        || tool_use_id.len() > 128
+        || !tool_use_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("invalid tool call id".into());
+    }
+    let account = super::resume::resolve_account_dir(account_dir.as_deref())?;
+    let cwd = authorize_existing_path(
+        &app.state::<WorkspaceRegistry>(),
+        &cwd,
+        &WorkspaceEnv::Local,
+    )?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !app.state::<PtyState>().is_live(pty_id) {
+            return Err("PTY is closed".into());
+        }
+        if WATCHES.lock().unwrap().len() >= MAX_WATCHES {
+            return Err("subscription unavailable".into());
+        }
+        let main = transcript_path("claude", &cwd, &session_id, account.as_deref())
+            .ok_or("exact workspace session not found")?;
+        let path = subagent_transcript(&main, &tool_use_id).ok_or("subagent not found")?;
+        watch_transcript(
+            &app,
+            key,
+            pty_id,
+            path,
+            ChatReader::for_subagent(),
+            on_batch,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The largest file a message can carry pasted into it.
+const ATTACHMENT_LIMIT: usize = 50 * 1024 * 1024;
+/// Pasted files older than this are removed the next time one is saved.
+const ATTACHMENT_KEEP: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Saves a file pasted into a thread's message box, such as a screenshot,
+/// so the agent can read it by its path. The body is the file's bytes and the
+/// `x-name` header its URL-encoded name. Returns the saved file's path.
+#[tauri::command]
+pub fn anbo_chat_save_attachment(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected the file's bytes".into());
+    };
+    if bytes.is_empty() || bytes.len() > ATTACHMENT_LIMIT {
+        return Err("the file is empty or larger than 50 MB".into());
+    }
+    let name = request
+        .headers()
+        .get("x-name")
+        .and_then(|value| value.to_str().ok())
+        .map(percent_decode)
+        .unwrap_or_default();
+    let name = safe_file_name(&name);
+    let folder = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("attachments");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    remove_old_attachments(&folder);
+    let mut nonce = [0u8; 4];
+    getrandom::fill(&mut nonce).map_err(|_| "cannot name the file")?;
+    let prefix: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let path = folder.join(format!("{prefix}-{name}"));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() && text.is_char_boundary(index + 3) {
+            if let Ok(byte) = u8::from_str_radix(&text[index + 1..index + 3], 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A file name with only plain characters, short enough for any folder.
+fn safe_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('.');
+    let cleaned: String = cleaned
+        .chars()
+        .rev()
+        .take(80)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if cleaned.is_empty() {
+        "pasted".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn remove_old_attachments(folder: &Path) {
+    static SWEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SWEPT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > ATTACHMENT_KEEP);
+        if old && entry.path().is_file() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The transcript of the subagent a main transcript's tool call started:
+/// Claude Code keeps it as `<session>/subagents/agent-<id>.jsonl` beside a
+/// `.meta.json` that names the call.
+fn subagent_transcript(main: &Path, tool_use_id: &str) -> Option<std::path::PathBuf> {
+    let folder = main.with_extension("").join("subagents");
+    let needle = format!("\"toolUseId\":\"{tool_use_id}\"");
+    for entry in std::fs::read_dir(&folder).ok()?.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".meta.json") else {
+            continue;
+        };
+        if entry.metadata().map(|m| m.len()).unwrap_or(u64::MAX) > 64 * 1024 {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if !text.replace([' ', '\n', '\r'], "").contains(&needle) {
+            continue;
+        }
+        let transcript = folder.join(format!("{stem}.jsonl"));
+        return transcript.is_file().then_some(transcript);
+    }
+    None
+}
+
+/// Reads a transcript's recent records into `reader`, sends the first batch,
+/// then sends every change until the key is unwatched or the PTY closes.
+fn watch_transcript(
+    app: &tauri::AppHandle,
+    key: String,
+    pty_id: u32,
+    path: std::path::PathBuf,
+    reader: ChatReader,
+    on_batch: Channel<ChatBatch>,
+) -> Result<(), String> {
+    {
         let (start, truncated) = tail_start(&path).map_err(|e| e.to_string())?;
         let mut reader = reader;
         reader.truncated = truncated;
@@ -820,9 +1625,7 @@ pub async fn anbo_watch_agent_chat(
             },
         );
         Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
 }
 
 #[cfg(test)]
@@ -1031,12 +1834,19 @@ mod tests {
         let mut counts = std::collections::BTreeMap::new();
         for item in &batch.items {
             let key = format!(
-                "{:?}{}",
+                "{:?}{}{}",
                 item.kind,
-                item.status.map(|s| format!("/{s:?}")).unwrap_or_default()
+                item.status.map(|s| format!("/{s:?}")).unwrap_or_default(),
+                item.meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("kind"))
+                    .and_then(Value::as_str)
+                    .map(|kind| format!("+{kind}"))
+                    .unwrap_or_default()
             );
             *counts.entry(key).or_insert(0) += 1;
         }
+        println!("model {:?}, effort {:?}", batch.model, batch.effort);
         println!(
             "read {} bytes in {:?}; truncated {}; {} items: {:?}",
             std::fs::metadata(path).unwrap().len() - start,
@@ -1063,5 +1873,290 @@ mod tests {
             ]})),
             "Which color do you prefer?"
         );
+    }
+    #[test]
+    fn claude_rows_carry_diffs_outputs_subagents_tasks_and_questions() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"assistant","uuid":"a1","message":{"model":"claude-opus-5-5","content":[
+                    {"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"src/a.rs",
+                        "old_string":"one\ntwo\nthree","new_string":"one\n2\nthree"}},
+                    {"type":"tool_use","id":"t2","name":"Bash","input":{"command":"cargo test"}},
+                    {"type":"tool_use","id":"t3","name":"Agent","input":{"description":"Find the bug","subagent_type":"Explore","prompt":"look"}},
+                    {"type":"tool_use","id":"t4","name":"TodoWrite","input":{"todos":[
+                        {"content":"Read","status":"completed"},{"content":"Fix","status":"in_progress"}]}},
+                    {"type":"tool_use","id":"t5","name":"AskUserQuestion","input":{"questions":[
+                        {"question":"Tea or coffee?","header":"Drink","multiSelect":false,
+                         "options":[{"label":"Tea","description":"Hot"},{"label":"Coffee"}]}]}}
+                ]}}),
+                serde_json::json!({"type":"user","uuid":"u1","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t1","content":"ok"}]},
+                    "toolUseResult":{"filePath":"src/a.rs","structuredPatch":[
+                        {"oldStart":1,"oldLines":3,"newStart":1,"newLines":3,"lines":[" one","-two","+2"," three"]}]}}),
+                serde_json::json!({"type":"user","uuid":"u2","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t2","content":"test result: ok"}]}}),
+                serde_json::json!({"type":"user","uuid":"u3","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t3","content":[{"type":"text","text":"found"}]}]},
+                    "toolUseResult":{"agentId":"abc","totalDurationMs":1200,"totalToolUseCount":4,"totalTokens":900}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(batch.model.as_deref(), Some("claude-opus-5-5"));
+        let item = |id: &str| batch.items.iter().find(|item| item.id == id).unwrap();
+        let edit = item("t1").meta.as_ref().unwrap();
+        assert_eq!(edit["kind"], "edit");
+        assert_eq!(
+            (edit["added"].as_u64(), edit["removed"].as_u64()),
+            (Some(1), Some(1))
+        );
+        assert_eq!(edit["lines"].as_array().unwrap().len(), 4);
+        assert_eq!(item("t2").detail.as_deref(), Some("test result: ok"));
+        let agent = item("t3").meta.as_ref().unwrap();
+        assert_eq!(agent["description"], "Find the bug");
+        assert_eq!(agent["agentId"], "abc");
+        assert_eq!(agent["toolUses"], 4);
+        assert_eq!(item("t3").detail, None);
+        let todos = item("t4").meta.as_ref().unwrap();
+        assert_eq!(todos["todos"][1]["status"], "in_progress");
+        let question = item("t5").meta.as_ref().unwrap();
+        assert_eq!(question["questions"][0]["options"][0]["label"], "Tea");
+        assert_eq!(item("t5").status, Some(ToolStatus::Running));
+    }
+
+    #[test]
+    fn claude_task_tools_build_one_task_list() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        let call = |id: &str, name: &str, input: Value| {
+            serde_json::json!({"type":"assistant","uuid":format!("a-{id}"),"message":{"content":[
+                {"type":"tool_use","id":id,"name":name,"input":input}]}})
+        };
+        let result = |id: &str, result: Value| {
+            serde_json::json!({"type":"user","uuid":format!("u-{id}"),"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":id,"content":"ok"}]},"toolUseResult":result})
+        };
+        feed(
+            &mut reader,
+            &[
+                call(
+                    "c1",
+                    "TaskCreate",
+                    serde_json::json!({"subject":"Count pages","description":"d","activeForm":"Counting"}),
+                ),
+                result(
+                    "c1",
+                    serde_json::json!({"task":{"id":"1","subject":"Count pages"}}),
+                ),
+                call(
+                    "c2",
+                    "TaskCreate",
+                    serde_json::json!({"subject":"Report","description":"d"}),
+                ),
+                result(
+                    "c2",
+                    serde_json::json!({"task":{"id":"2","subject":"Report"}}),
+                ),
+                call(
+                    "c3",
+                    "TaskUpdate",
+                    serde_json::json!({"taskId":"1","status":"in_progress"}),
+                ),
+                call(
+                    "c4",
+                    "TaskUpdate",
+                    serde_json::json!({"taskId":"1","status":"completed"}),
+                ),
+                call(
+                    "c5",
+                    "TaskUpdate",
+                    serde_json::json!({"taskId":"7","status":"in_progress","subject":"Older"}),
+                ),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        let last = batch
+            .items
+            .iter()
+            .rev()
+            .find(|item| item.id == "c5")
+            .unwrap();
+        let todos = &last.meta.as_ref().unwrap()["todos"];
+        assert_eq!(last.meta.as_ref().unwrap()["kind"], "todos");
+        assert_eq!(todos[0]["text"], "Count pages");
+        assert_eq!(todos[0]["status"], "completed");
+        assert_eq!(todos[1]["status"], "pending");
+        assert_eq!(todos[2]["text"], "Older");
+        assert_eq!(todos.as_array().unwrap().len(), 3);
+        let created = batch.items.iter().find(|item| item.id == "c2").unwrap();
+        assert_eq!(
+            created.meta.as_ref().unwrap()["todos"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_background_subagent_finishes_with_its_notification() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"assistant","uuid":"a1","message":{"content":[
+                    {"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Count pages","subagent_type":"Explore","prompt":"p"}}]}}),
+                serde_json::json!({"type":"user","uuid":"u1","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t1","content":"launched"}]},
+                    "toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"ag1"}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        let item = batch.items.iter().find(|item| item.id == "t1").unwrap();
+        assert_eq!(item.status, Some(ToolStatus::Running));
+        assert_eq!(item.meta.as_ref().unwrap()["background"], true);
+        assert_eq!(item.meta.as_ref().unwrap()["agentId"], "ag1");
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"user","uuid":"u2","origin":{"kind":"task-notification"},
+                "message":{"role":"user","content":"<task-notification>\n<task-id>ag1</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n<summary>done</summary>\n<usage><subagent_tokens>2743</subagent_tokens><tool_uses>3</tool_uses><duration_ms>6674</duration_ms></usage>\n</task-notification>"}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(batch.items.len(), 1, "only the subagent row changes");
+        let item = &batch.items[0];
+        assert_eq!(item.status, Some(ToolStatus::Done));
+        let meta = item.meta.as_ref().unwrap();
+        assert_eq!(
+            (
+                meta["durationMs"].as_u64(),
+                meta["toolUses"].as_u64(),
+                meta["tokens"].as_u64()
+            ),
+            (Some(6674), Some(3), Some(2743))
+        );
+    }
+
+    #[test]
+    fn a_stopped_turn_is_marked_for_both_clis() {
+        let mut claude = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut claude,
+            &[
+                serde_json::json!({"type":"user","uuid":"u1","origin":{"kind":"human"},"message":{"role":"user","content":"read all"}}),
+                serde_json::json!({"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}),
+            ],
+        );
+        let batch = claude.take_batch().unwrap();
+        assert_eq!(batch.items.len(), 2);
+        assert_eq!(batch.items[1].kind, ChatKind::Note);
+        assert_eq!(batch.items[1].meta.as_ref().unwrap()["kind"], "stopped");
+
+        let mut codex = ChatReader::for_agent("codex").unwrap();
+        feed(
+            &mut codex,
+            &[
+                serde_json::json!({"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}),
+            ],
+        );
+        let batch = codex.take_batch().unwrap();
+        assert_eq!(batch.items[0].meta.as_ref().unwrap()["kind"], "stopped");
+    }
+
+    #[test]
+    fn an_edit_before_its_result_counts_only_the_changed_lines() {
+        assert_eq!(
+            changed_lines("a\nb\nc", "a\nB\nc"),
+            vec!["-b".to_string(), "+B".to_string()]
+        );
+        assert_eq!(changed_lines("same", "same"), Vec::<String>::new());
+        assert_eq!(changed_lines("", "new"), vec!["+new".to_string()]);
+    }
+
+    #[test]
+    fn codex_rows_carry_model_effort_patches_plans_and_output() {
+        let mut reader = ChatReader::for_agent("codex").unwrap();
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"turn_context","payload":{"model":"gpt-6-luna","effort":"high"}}),
+                serde_json::json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1",
+                    "name":"apply_patch","input":"*** Begin Patch\n*** Update File: src/x.ts\n@@\n-old\n+new\n+more\n*** End Patch"}}),
+                serde_json::json!({"type":"response_item","payload":{"type":"function_call","call_id":"c2",
+                    "name":"update_plan","arguments":"{\"plan\":[{\"step\":\"Read\",\"status\":\"completed\"}]}"}}),
+                serde_json::json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c3",
+                    "name":"exec","input":"ls"}}),
+                serde_json::json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c3",
+                    "output":[{"type":"text","text":"a.txt"}]}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(batch.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(batch.effort.as_deref(), Some("high"));
+        let item = |id: &str| batch.items.iter().find(|item| item.id == id).unwrap();
+        let patch = item("c1").meta.as_ref().unwrap();
+        assert_eq!(item("c1").text, "src/x.ts");
+        assert_eq!(
+            (patch["added"].as_u64(), patch["removed"].as_u64()),
+            (Some(2), Some(1))
+        );
+        assert_eq!(
+            item("c2").meta.as_ref().unwrap()["todos"][0]["text"],
+            "Read"
+        );
+        assert_eq!(item("c3").detail.as_deref(), Some("a.txt"));
+        // A later context change alone still makes a batch.
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"turn_context","payload":{"model":"gpt-6-luna","effort":"low"}}),
+            ],
+        );
+        let next = reader.take_batch().unwrap();
+        assert!(next.items.is_empty());
+        assert_eq!(next.effort.as_deref(), Some("low"));
+        assert!(reader.take_batch().is_none());
+    }
+
+    #[test]
+    fn a_subagent_reader_keeps_side_chain_records_and_finds_its_file() {
+        let record = serde_json::json!({"type":"assistant","uuid":"s1","isSidechain":true,
+            "message":{"content":[{"type":"text","text":"from the subagent"}]}});
+        let mut main = ChatReader::for_agent("claude").unwrap();
+        feed(&mut main, std::slice::from_ref(&record));
+        assert!(main.take_batch().unwrap().items.is_empty());
+        let mut sub = ChatReader::for_subagent();
+        feed(&mut sub, &[record]);
+        assert_eq!(sub.take_batch().unwrap().items[0].text, "from the subagent");
+
+        let root = std::env::temp_dir().join(format!("anbo-subchat-{}", std::process::id()));
+        let folder = root.join("session").join("subagents");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("agent-x.meta.json"),
+            r#"{"toolUseId": "toolu_9", "finished": true}"#,
+        )
+        .unwrap();
+        std::fs::write(folder.join("agent-x.jsonl"), "").unwrap();
+        let main_path = root.join("session.jsonl");
+        assert_eq!(
+            subagent_transcript(&main_path, "toolu_9"),
+            Some(folder.join("agent-x.jsonl"))
+        );
+        assert_eq!(subagent_transcript(&main_path, "toolu_1"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pasted_file_keeps_a_plain_name() {
+        assert_eq!(percent_decode("shot%20one.png"), "shot one.png");
+        assert_eq!(
+            safe_file_name(&percent_decode("shot%20one.png")),
+            "shot_one.png"
+        );
+        assert_eq!(safe_file_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(safe_file_name("../"), "pasted");
+        assert!(safe_file_name(&"a".repeat(300)).len() <= 80);
     }
 }

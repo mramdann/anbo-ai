@@ -690,6 +690,8 @@ pub fn run() {
             anbo::transcript::anbo_unwatch_agent_usage,
             anbo::chat::anbo_watch_agent_chat,
             anbo::chat::anbo_unwatch_agent_chat,
+            anbo::chat::anbo_watch_agent_subchat,
+            anbo::chat::anbo_chat_save_attachment,
             anbo::transcript::anbo_claude_statusline,
             anbo::usage_history::anbo_agent_usage_history,
             anbo::resume::anbo_find_agent_session,

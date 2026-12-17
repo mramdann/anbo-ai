@@ -138,17 +138,17 @@ function PaneLeaf(props: Props) {
           onExit={b.onExit}
         />
       </div>
-      <DropOverlay leafId={node.id} />
+      <DropOverlay leafId={node.id} thread={thread} />
     </div>
   );
 }
 
-function DropOverlay({ leafId }: { leafId: number }) {
+function DropOverlay({ leafId, thread }: { leafId: number; thread: boolean }) {
   const active = useTerminalDropStore((s) => s.targetLeafId === leafId);
   if (!active) return null;
   return (
     <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border border-primary/45 bg-background/70 text-xs font-medium text-foreground shadow-lg backdrop-blur-sm">
-      Drop file path here
+      {thread ? "Attach to your message" : "Drop file path here"}
     </div>
   );
 }

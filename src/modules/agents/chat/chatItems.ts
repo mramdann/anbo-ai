@@ -1,3 +1,54 @@
+/** What an edit carries for its row: its file and the first of its diff lines. */
+export type EditMeta = {
+  kind: "edit";
+  file: string;
+  added: number;
+  removed: number;
+  /** Each starts with "+", "-" or " ". */
+  lines: string[];
+  /** Diff lines left out after `lines`. */
+  more: number;
+};
+
+/** A subagent the agent started; the totals come when it finishes. */
+export type SubagentMeta = {
+  kind: "subagent";
+  description: string;
+  agentType: string;
+  agentId?: string;
+  /** Started in the background: its call returned at once and the row
+   *  stays running until Claude Code says it ended. */
+  background?: boolean;
+  durationMs?: number;
+  toolUses?: number;
+  tokens?: number;
+};
+
+export type TodoMeta = {
+  kind: "todos";
+  todos: { text: string; status: "pending" | "in_progress" | "completed" }[];
+};
+
+export type QuestionMeta = {
+  kind: "question";
+  questions: {
+    question: string;
+    header: string;
+    multiSelect: boolean;
+    options: { label: string; description: string }[];
+  }[];
+};
+
+/** A note that only marks its turn: the user stopped it. */
+export type StoppedMeta = { kind: "stopped" };
+
+export type ChatMeta =
+  | EditMeta
+  | SubagentMeta
+  | TodoMeta
+  | QuestionMeta
+  | StoppedMeta;
+
 /** One entry of an agent's chat, as the Rust transcript reader sends it. */
 export type ChatItem = {
   id: string;
@@ -5,20 +56,28 @@ export type ChatItem = {
   text: string;
   tool?: string;
   status?: "running" | "done" | "error";
+  /** A failed call's error, or a command's output. */
   detail?: string;
   at?: number;
+  meta?: ChatMeta;
 };
 
 export type ChatBatch = {
   reset: boolean;
   truncated: boolean;
   items: ChatItem[];
+  model?: string;
+  effort?: string;
 };
 
 export type ChatList = {
   items: ChatItem[];
   /** Older items exist than the first one held. */
   truncated: boolean;
+  /** The model the session last answered with. */
+  model?: string;
+  /** Codex's reasoning effort. */
+  effort?: string;
 };
 
 /** Items the view holds at most; the oldest go first. */
@@ -30,14 +89,22 @@ export const CHAT_KEEP = 600;
  * so their rendered rows are not redrawn.
  */
 export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
+  const model = batch.model ?? (batch.reset ? undefined : list.model);
+  const effort = batch.effort ?? (batch.reset ? undefined : list.effort);
   if (batch.reset) {
     const items = batch.items.slice(-CHAT_KEEP);
     return {
       items,
       truncated: batch.truncated || items.length < batch.items.length,
+      model,
+      effort,
     };
   }
-  if (batch.items.length === 0) return list;
+  if (batch.items.length === 0) {
+    return model === list.model && effort === list.effort
+      ? list
+      : { ...list, model, effort };
+  }
   const items = list.items.slice();
   const index = new Map(items.map((item, at) => [item.id, at]));
   for (const item of batch.items) {
@@ -53,6 +120,8 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
   return {
     items: dropped ? items.slice(dropped) : items,
     truncated: list.truncated || dropped > 0,
+    model,
+    effort,
   };
 }
 
@@ -91,4 +160,232 @@ export function groupRows(items: ChatItem[]): ChatRow[] {
     else rows.push({ kind: "tools", id: `tools:${item.id}`, items: [item] });
   }
   return rows;
+}
+
+/** What a tool call does, for grouping and for its group's title. */
+export type ToolKind =
+  | "read"
+  | "search"
+  | "edit"
+  | "command"
+  | "web"
+  | "browser"
+  | "subagent"
+  | "todos"
+  | "question"
+  | "other";
+
+export function toolKind(item: ChatItem): ToolKind {
+  if (item.meta?.kind === "subagent") return "subagent";
+  if (item.meta?.kind === "todos") return "todos";
+  if (item.meta?.kind === "question") return "question";
+  if (item.meta?.kind === "edit") return "edit";
+  const tool = item.tool ?? "";
+  const name = tool.toLowerCase();
+  if (/^(read|notebookread|view_image)$/.test(name)) return "read";
+  if (/^(grep|glob|ls|search|find|toolsearch)$/.test(name)) return "search";
+  if (
+    /^(bash|bashoutput|killshell|exec|shell|exec_command|local_shell)$/.test(
+      name,
+    )
+  )
+    return "command";
+  if (/^(webfetch|websearch|web_search|web_fetch)$/.test(name)) return "web";
+  if (name.includes("browser")) return "browser";
+  return "other";
+}
+
+/** One entry of a turn's work: a run of tool calls of one kind, a subagent,
+ *  or something the agent wrote between its calls. */
+export type WorkEntry =
+  | { kind: "group"; id: string; tool: ToolKind; items: ChatItem[] }
+  | { kind: "subagent"; item: ChatItem }
+  | { kind: "text"; item: ChatItem };
+
+/** A prompt and what came of it. Notes stand alone. */
+export type Turn =
+  | {
+      kind: "turn";
+      id: string;
+      /** None for the turn the held items start in the middle of. */
+      user: ChatItem | null;
+      /** Tool calls and what the agent wrote before its last call. */
+      work: WorkEntry[];
+      /** What the agent wrote after its last tool call. */
+      answer: ChatItem[];
+      startedAt?: number;
+      endedAt?: number;
+      tools: number;
+      subagents: number;
+      failed: number;
+      /** The user stopped it. */
+      stopped: boolean;
+    }
+  | { kind: "note"; item: ChatItem };
+
+function groupWork(items: ChatItem[]): WorkEntry[] {
+  const entries: WorkEntry[] = [];
+  for (const item of items) {
+    if (item.kind !== "tool") {
+      entries.push({ kind: "text", item });
+      continue;
+    }
+    const tool = toolKind(item);
+    // The task list and questions have their own cards.
+    if (tool === "todos") continue;
+    if (tool === "subagent") {
+      entries.push({ kind: "subagent", item });
+      continue;
+    }
+    const last = entries[entries.length - 1];
+    if (last?.kind === "group" && last.tool === tool) last.items.push(item);
+    else
+      entries.push({ kind: "group", id: `g:${item.id}`, tool, items: [item] });
+  }
+  return entries;
+}
+
+/** Splits the items into turns: each user message starts one. */
+export function buildTurns(items: ChatItem[]): Turn[] {
+  const turns: Turn[] = [];
+  let user: ChatItem | null = null;
+  let body: ChatItem[] = [];
+  let started = false;
+  let stopped = false;
+  const close = () => {
+    if (!started) return;
+    let lastTool = -1;
+    for (let at = body.length - 1; at >= 0; at -= 1) {
+      if (body[at].kind === "tool") {
+        lastTool = at;
+        break;
+      }
+    }
+    const work = body.slice(0, lastTool + 1);
+    const answer = body.slice(lastTool + 1);
+    const tools = work.filter((item) => item.kind === "tool");
+    const times = [user, ...body]
+      .map((item) => item?.at)
+      .filter((at): at is number => typeof at === "number");
+    turns.push({
+      kind: "turn",
+      id: user ? `turn:${user.id}` : `turn:${body[0]?.id ?? turns.length}`,
+      user,
+      work: groupWork(work),
+      answer,
+      startedAt: times.length ? Math.min(...times) : undefined,
+      endedAt: times.length ? Math.max(...times) : undefined,
+      tools: tools.length,
+      subagents: tools.filter((item) => item.meta?.kind === "subagent").length,
+      failed: tools.filter((item) => item.status === "error").length,
+      stopped,
+    });
+    stopped = false;
+  };
+  for (const item of items) {
+    if (item.meta?.kind === "stopped") {
+      if (started) {
+        stopped = true;
+        close();
+        started = false;
+        user = null;
+        body = [];
+      }
+      continue;
+    }
+    if (item.kind === "note") {
+      close();
+      started = false;
+      user = null;
+      body = [];
+      turns.push({ kind: "note", item });
+      continue;
+    }
+    if (item.kind === "user") {
+      close();
+      user = item;
+      body = [];
+      started = true;
+      continue;
+    }
+    started = true;
+    body.push(item);
+  }
+  close();
+  return turns;
+}
+
+const GROUP_WORDS: Record<ToolKind, [string, string, string]> = {
+  read: ["Read", "file", "files"],
+  search: ["Searched", "time", "times"],
+  edit: ["Edited", "file", "files"],
+  command: ["Ran", "command", "commands"],
+  web: ["Looked up", "page", "pages"],
+  browser: ["Used the browser", "step", "steps"],
+  subagent: ["Started", "subagent", "subagents"],
+  todos: ["Updated", "task list", "task lists"],
+  question: ["Asked", "question", "questions"],
+  other: ["Used", "tool", "tools"],
+};
+
+/** "Read 4 files", "Ran 1 command". An edit group counts distinct files. */
+export function groupTitle(tool: ToolKind, items: ChatItem[]): string {
+  const [verb, one, many] = GROUP_WORDS[tool];
+  let count = items.length;
+  if (tool === "edit") {
+    count = new Set(
+      items.map((item) =>
+        item.meta?.kind === "edit" ? item.meta.file : item.text,
+      ),
+    ).size;
+  }
+  if (tool === "browser")
+    return `${verb}: ${count} ${count === 1 ? one : many}`;
+  return `${verb} ${count} ${count === 1 ? one : many}`;
+}
+
+/** "8s", "2m 13s", "1h 4m". */
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** The task list the agent wrote last, if any. */
+export function latestTodos(items: ChatItem[]): TodoMeta | null {
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const meta = items[at].meta;
+    if (meta?.kind === "todos") return meta;
+  }
+  return null;
+}
+
+/** The question the agent is still waiting on: its last AskUserQuestion,
+ *  while that call has no answer. */
+export function pendingQuestion(
+  items: ChatItem[],
+): { item: ChatItem; meta: QuestionMeta } | null {
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const item = items[at];
+    if (item.kind === "user") return null;
+    if (item.meta?.kind === "question")
+      return item.status === "running" ? { item, meta: item.meta } : null;
+  }
+  return null;
+}
+
+/** "claude-opus-5-5" reads "Opus 5.5"; other names stay as they are. */
+export function modelLabel(model: string | undefined): string | null {
+  if (!model) return null;
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?(\[1m\])?$/.exec(
+    model,
+  );
+  if (claude) {
+    const family = claude[1][0].toUpperCase() + claude[1].slice(1);
+    const version = claude[3] ? `${claude[2]}.${claude[3]}` : claude[2];
+    return `${family} ${version}${claude[4] ? " 1M" : ""}`;
+  }
+  return model;
 }

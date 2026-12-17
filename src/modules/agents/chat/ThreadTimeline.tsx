@@ -1,0 +1,601 @@
+import { MessageResponse } from "@/components/ai-elements/message";
+import { Shimmer } from "@/components/ai-elements/shimmer";
+import { cn } from "@/lib/utils";
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  CommandLineIcon,
+  Copy01Icon,
+  File01Icon,
+  Image01Icon,
+  FileEditIcon,
+  FileViewIcon,
+  Globe02Icon,
+  Loading03Icon,
+  Robot01Icon,
+  Search01Icon,
+  SparklesIcon,
+  Tick02Icon,
+  BubbleChatQuestionIcon,
+  BrowserIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { emitTo } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { memo, useEffect, useState } from "react";
+import {
+  type ChatItem,
+  type EditMeta,
+  formatDuration,
+  groupTitle,
+  relativeSummary,
+  type SubagentMeta,
+  type ToolKind,
+  type Turn,
+  type WorkEntry,
+} from "./chatItems";
+import { splitAttachments } from "./threadInput";
+
+const KIND_ICON: Record<ToolKind, typeof Tick02Icon> = {
+  read: FileViewIcon,
+  search: Search01Icon,
+  edit: FileEditIcon,
+  command: CommandLineIcon,
+  web: Globe02Icon,
+  browser: BrowserIcon,
+  subagent: Robot01Icon,
+  todos: Tick02Icon,
+  question: BubbleChatQuestionIcon,
+  other: SparklesIcon,
+};
+
+/** A clock that ticks once a second while `on`. */
+export function useNow(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [on]);
+  return now;
+}
+
+function clockTime(at: number | undefined): string {
+  if (!at) return "";
+  return new Date(at).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label="Copy"
+      title={copied ? "Copied" : "Copy"}
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1_200);
+        });
+      }}
+      className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
+    >
+      <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} size={12} />
+    </button>
+  );
+}
+
+function MessageActions({
+  item,
+  align,
+}: {
+  item: ChatItem;
+  align: "start" | "end";
+}) {
+  return (
+    <div
+      className={cn(
+        "flex h-5 items-center gap-1 text-note text-muted-foreground opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100",
+        align === "end" && "justify-end",
+      )}
+    >
+      <span>{clockTime(item.at)}</span>
+      <CopyButton text={item.text} />
+    </div>
+  );
+}
+
+const LONG_MESSAGE = 900;
+
+const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
+  const { text, files } = splitAttachments(item.text);
+  const long = text.length > LONG_MESSAGE;
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="group/message flex flex-col items-end gap-1">
+      {files.length ? (
+        <div className="flex max-w-[80%] flex-wrap justify-end gap-1">
+          {files.map((file) => (
+            <span
+              key={file.path}
+              title={file.path}
+              className="inline-flex max-w-56 items-center gap-1 rounded-md border border-border/60 bg-card/50 px-1.5 py-0.5 text-chrome text-muted-foreground"
+            >
+              <HugeiconsIcon
+                icon={file.image ? Image01Icon : File01Icon}
+                size={12}
+              />
+              <span className="truncate">{file.name}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {text ? (
+        <div className="max-w-[80%] whitespace-pre-wrap break-words rounded-2xl bg-muted px-3.5 py-2 text-main leading-relaxed text-foreground">
+          {long && !open ? `${text.slice(0, LONG_MESSAGE)}…` : text}
+          {long ? (
+            <button
+              type="button"
+              onClick={() => setOpen((value) => !value)}
+              className="mt-1 block text-chrome text-muted-foreground hover:text-foreground"
+            >
+              {open ? "Show less" : "Show full message"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <MessageActions item={item} align="end" />
+    </div>
+  );
+});
+
+const AssistantText = memo(function AssistantText({
+  item,
+  quiet,
+}: {
+  item: ChatItem;
+  quiet?: boolean;
+}) {
+  return (
+    <div className="group/message min-w-0">
+      <div
+        className={cn(
+          "thread-md min-w-0",
+          quiet
+            ? "text-body text-muted-foreground"
+            : "text-main text-foreground",
+        )}
+      >
+        <MessageResponse>{item.text}</MessageResponse>
+      </div>
+      {quiet ? null : <MessageActions item={item} align="start" />}
+    </div>
+  );
+});
+
+function absolutePath(file: string, cwd: string | null): string {
+  if (/^([A-Za-z]:[\\/]|[\\/])/.test(file) || !cwd) return file;
+  return `${cwd.replace(/[\\/]+$/, "")}/${file}`;
+}
+
+function openFile(path: string) {
+  void emitTo(getCurrentWebviewWindow().label, "anbo:open-file", [path]).catch(
+    () => {},
+  );
+}
+
+function DiffLines({ meta, cwd }: { meta: EditMeta; cwd: string | null }) {
+  return (
+    <div className="mt-1 overflow-hidden rounded-md border border-border/60">
+      <div className="flex items-center justify-between gap-2 border-border/60 border-b bg-muted/40 px-2 py-1 text-note">
+        <span className="min-w-0 truncate font-mono text-muted-foreground">
+          {relativeSummary(meta.file, cwd)}
+        </span>
+        <button
+          type="button"
+          onClick={() => openFile(absolutePath(meta.file, cwd))}
+          className="shrink-0 rounded px-1.5 text-foreground hover:bg-accent"
+        >
+          Open file
+        </button>
+      </div>
+      <pre className="panel-scrollbar max-h-72 overflow-auto py-1 font-mono text-note leading-[1.55]">
+        {meta.lines.map((line, at) => (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: diff lines have no id and never reorder
+            key={at}
+            className={cn(
+              "whitespace-pre px-2",
+              line.startsWith("+") && "bg-emerald-500/10 text-emerald-300",
+              line.startsWith("-") && "bg-red-500/10 text-red-300",
+              !line.startsWith("+") &&
+                !line.startsWith("-") &&
+                "text-muted-foreground",
+            )}
+          >
+            {line || " "}
+          </div>
+        ))}
+        {meta.more > 0 ? (
+          <div className="px-2 text-muted-foreground">
+            {meta.more} more lines
+          </div>
+        ) : null}
+      </pre>
+    </div>
+  );
+}
+
+function StatusIcon({ status }: { status: ChatItem["status"] }) {
+  const icon =
+    status === "running"
+      ? Loading03Icon
+      : status === "error"
+        ? Cancel01Icon
+        : Tick02Icon;
+  return (
+    <HugeiconsIcon
+      icon={icon}
+      size={12}
+      className={cn(
+        "shrink-0",
+        status === "running" &&
+          "text-muted-foreground motion-safe:animate-spin",
+        status === "error" && "text-destructive",
+        status === "done" && "text-muted-foreground/60",
+      )}
+    />
+  );
+}
+
+const ToolRow = memo(function ToolRow({
+  item,
+  cwd,
+}: {
+  item: ChatItem;
+  cwd: string | null;
+}) {
+  const edit = item.meta?.kind === "edit" ? item.meta : null;
+  const output = item.detail;
+  const openable = !!edit?.lines.length || !!output;
+  const [open, setOpen] = useState(false);
+  const summary = relativeSummary(
+    edit ? edit.file || item.text : item.text,
+    cwd,
+  );
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        disabled={!openable}
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={openable ? open : undefined}
+        className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-chrome enabled:hover:bg-accent/60"
+      >
+        <StatusIcon status={item.status} />
+        <span className="shrink-0 text-foreground/80">{item.tool}</span>
+        <span className="min-w-0 truncate font-mono text-note text-muted-foreground">
+          {summary}
+        </span>
+        {edit ? (
+          <span className="shrink-0 font-mono text-note">
+            <span className="text-emerald-400">+{edit.added}</span>{" "}
+            <span className="text-red-400">-{edit.removed}</span>
+          </span>
+        ) : null}
+        {openable ? (
+          <HugeiconsIcon
+            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+            size={11}
+            className="ml-auto shrink-0 text-muted-foreground"
+          />
+        ) : null}
+      </button>
+      {open && edit ? <DiffLines meta={edit} cwd={cwd} /> : null}
+      {open && !edit && output ? (
+        <pre
+          className={cn(
+            "panel-scrollbar mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/30 px-2 py-1.5 font-mono text-note",
+            item.status === "error"
+              ? "text-destructive/90"
+              : "text-muted-foreground",
+          )}
+        >
+          {output}
+        </pre>
+      ) : null}
+    </div>
+  );
+});
+
+function WorkGroup({
+  tool,
+  items,
+  cwd,
+  open: startOpen,
+}: {
+  tool: ToolKind;
+  items: ChatItem[];
+  cwd: string | null;
+  open: boolean;
+}) {
+  const [open, setOpen] = useState(startOpen);
+  const running = items.some((item) => item.status === "running");
+  const failed = items.filter((item) => item.status === "error").length;
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-chrome text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+      >
+        <HugeiconsIcon
+          icon={running ? Loading03Icon : KIND_ICON[tool]}
+          size={13}
+          className={cn("shrink-0", running && "motion-safe:animate-spin")}
+        />
+        <span>{groupTitle(tool, items)}</span>
+        {failed ? (
+          <span className="text-destructive">{failed} failed</span>
+        ) : null}
+        <HugeiconsIcon
+          icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+          size={11}
+          className="shrink-0"
+        />
+      </button>
+      {open ? (
+        <div className="ml-[7px] flex flex-col border-border/60 border-l pl-2.5">
+          {items.map((item) => (
+            <ToolRow key={item.id} item={item} cwd={cwd} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SubagentCard({
+  item,
+  onOpen,
+}: {
+  item: ChatItem;
+  onOpen: (item: ChatItem) => void;
+}) {
+  const meta = item.meta as SubagentMeta;
+  const running = item.status === "running";
+  const now = useNow(running);
+  const elapsed = running
+    ? item.at
+      ? now - item.at
+      : undefined
+    : meta.durationMs;
+  const state =
+    item.status === "error"
+      ? "Failed"
+      : running
+        ? meta.background
+          ? "Running in the background"
+          : "Running"
+        : "Done";
+  const facts = [
+    meta.agentType,
+    elapsed !== undefined ? `${state} ${formatDuration(elapsed)}` : state,
+    meta.toolUses
+      ? `${meta.toolUses} tool call${meta.toolUses === 1 ? "" : "s"}`
+      : null,
+  ].filter(Boolean);
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(item)}
+      className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-left hover:bg-accent/50"
+    >
+      <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+        <HugeiconsIcon
+          icon={running ? Loading03Icon : Robot01Icon}
+          size={13}
+          className={running ? "motion-safe:animate-spin" : undefined}
+        />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-body text-foreground">
+          {meta.description || item.text || "Subagent"}
+        </span>
+        <span
+          className={cn(
+            "truncate text-note",
+            item.status === "error"
+              ? "text-destructive"
+              : "text-muted-foreground",
+          )}
+        >
+          {facts.join(" · ")}
+        </span>
+      </span>
+      <span className="flex shrink-0 items-center gap-0.5 text-chrome text-muted-foreground">
+        Open
+        <HugeiconsIcon icon={ArrowRight01Icon} size={11} />
+      </span>
+    </button>
+  );
+}
+
+function WorkList({
+  work,
+  cwd,
+  live,
+  onOpenSubagent,
+}: {
+  work: WorkEntry[];
+  cwd: string | null;
+  live: boolean;
+  onOpenSubagent: (item: ChatItem) => void;
+}) {
+  let lastGroup = -1;
+  work.forEach((entry, at) => {
+    if (entry.kind === "group") lastGroup = at;
+  });
+  return (
+    <div className="flex flex-col gap-1">
+      {work.map((entry, at) => {
+        if (entry.kind === "text")
+          return <AssistantText key={entry.item.id} item={entry.item} quiet />;
+        if (entry.kind === "subagent")
+          return (
+            <SubagentCard
+              key={entry.item.id}
+              item={entry.item}
+              onOpen={onOpenSubagent}
+            />
+          );
+        return (
+          <WorkGroup
+            key={entry.id}
+            tool={entry.tool}
+            items={entry.items}
+            cwd={cwd}
+            open={live && at === lastGroup}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+const TurnView = memo(function TurnView({
+  turn,
+  cwd,
+  live,
+  stopped,
+  onOpenSubagent,
+}: {
+  turn: Extract<Turn, { kind: "turn" }>;
+  cwd: string | null;
+  live: boolean;
+  stopped: boolean;
+  onOpenSubagent: (item: ChatItem) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const now = useNow(live);
+  const hasWork = turn.work.length > 0;
+  const span =
+    turn.startedAt !== undefined
+      ? (live ? now : (turn.endedAt ?? turn.startedAt)) - turn.startedAt
+      : undefined;
+  const subagents = turn.work.filter((entry) => entry.kind === "subagent");
+  const facts = [
+    turn.tools ? `${turn.tools} tool call${turn.tools === 1 ? "" : "s"}` : null,
+    turn.subagents
+      ? `${turn.subagents} subagent${turn.subagents === 1 ? "" : "s"}`
+      : null,
+    turn.failed ? `${turn.failed} failed` : null,
+  ].filter(Boolean);
+  const label = live
+    ? `Working${span !== undefined ? ` for ${formatDuration(span)}` : ""}`
+    : stopped && !hasWork
+      ? "Stopped"
+      : `${stopped ? "Stopped after" : "Worked for"} ${span !== undefined ? formatDuration(span) : "a while"}`;
+  return (
+    <div className="flex flex-col gap-2">
+      {turn.user ? <UserMessage item={turn.user} /> : null}
+      {hasWork || live || stopped ? (
+        <div className="flex flex-col gap-1">
+          <button
+            type="button"
+            onClick={() => setOpen((value) => !value)}
+            aria-expanded={live || open}
+            disabled={live || !hasWork}
+            className={cn(
+              "flex w-fit items-center gap-1.5 rounded px-1 py-0.5 text-chrome text-muted-foreground",
+              !live && hasWork && "hover:bg-accent/60 hover:text-foreground",
+            )}
+          >
+            {live ? <Shimmer as="span">{label}</Shimmer> : <span>{label}</span>}
+            {facts.length && !live ? (
+              <span className="text-muted-foreground/70">
+                · {facts.join(" · ")}
+              </span>
+            ) : null}
+            {!live && hasWork ? (
+              <HugeiconsIcon
+                icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+                size={11}
+              />
+            ) : null}
+          </button>
+          {live || open ? (
+            <WorkList
+              work={turn.work}
+              cwd={cwd}
+              live={live}
+              onOpenSubagent={onOpenSubagent}
+            />
+          ) : subagents.length ? (
+            <div className="flex flex-col gap-1">
+              {subagents.map((entry) =>
+                entry.kind === "subagent" ? (
+                  <SubagentCard
+                    key={entry.item.id}
+                    item={entry.item}
+                    onOpen={onOpenSubagent}
+                  />
+                ) : null,
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {turn.answer.map((item) => (
+        <AssistantText key={item.id} item={item} />
+      ))}
+    </div>
+  );
+});
+
+export function ThreadTimeline({
+  turns,
+  cwd,
+  working,
+  onOpenSubagent,
+}: {
+  turns: Turn[];
+  cwd: string | null;
+  working: boolean;
+  onOpenSubagent: (item: ChatItem) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-5">
+      {turns.map((turn, at) => {
+        if (turn.kind === "note")
+          return (
+            <div
+              key={turn.item.id}
+              className="flex items-center gap-2 text-note text-muted-foreground"
+            >
+              <span className="h-px flex-1 bg-border/70" />
+              {turn.item.text}
+              <span className="h-px flex-1 bg-border/70" />
+            </div>
+          );
+        const last = at === turns.length - 1;
+        return (
+          <TurnView
+            key={turn.id}
+            turn={turn}
+            cwd={cwd}
+            live={last && working && !turn.stopped}
+            stopped={turn.stopped}
+            onOpenSubagent={onOpenSubagent}
+          />
+        );
+      })}
+    </div>
+  );
+}

@@ -124,6 +124,7 @@ import {
 import { NewTabMenu } from "./NewTabMenu";
 import { TabIcon } from "./TabIcon";
 import "./WorkspaceDockview.css";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 
 export type WorkspaceDockviewProps = {
   spaceId: string;
@@ -1966,6 +1967,47 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
     props.layoutMode,
     props.spaceId,
     rememberBrowserGroup,
+    scheduleLayoutSettled,
+    schedulePersistedLayout,
+  ]);
+
+  // In Threads an empty browser panel gives its room to the threads; back
+  // in Code it returns where the tidy layout keeps it. A panel the user
+  // closed is left closed: only one Threads took away comes back.
+  const agentView = usePreferencesStore((state) => state.agentView);
+  const hiddenForThreads = useRef(new Set<string>());
+  useEffect(() => {
+    if (!api || loadedSpaceRef.current !== props.spaceId) return;
+    const side = browserPanelSide(latest.current.layoutMode);
+    if (!side) return;
+    const id = browserGroupIdRef.current;
+    const group = id ? api.getGroup(id) : undefined;
+    const hidden = hiddenForThreads.current;
+    let changed = false;
+    applyingLayout.current = true;
+    try {
+      if (agentView === "threads") {
+        if (group && group.panels.length === 0) {
+          closeBrowserPanel();
+          hidden.add(props.spaceId);
+          changed = true;
+        }
+      } else if (hidden.delete(props.spaceId) && !group) {
+        arrangeTidy(api, side);
+        changed = true;
+      }
+    } finally {
+      applyingLayout.current = false;
+    }
+    if (!changed) return;
+    schedulePersistedLayout();
+    scheduleLayoutSettled();
+  }, [
+    agentView,
+    api,
+    arrangeTidy,
+    closeBrowserPanel,
+    props.spaceId,
     scheduleLayoutSettled,
     schedulePersistedLayout,
   ]);

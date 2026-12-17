@@ -1244,3 +1244,28 @@ html *::-webkit-scrollbar {
     animation: none;
   }
 }
+
+/* Agent threads: markdown sized for reading next to code, not a document. */
+.thread-md h1,
+.thread-md h2 {
+  font-size: var(--text-title);
+  font-weight: 600;
+  margin: 1rem 0 0.4rem;
+}
+.thread-md h3,
+.thread-md h4 {
+  font-size: var(--text-main);
+  font-weight: 600;
+  margin: 0.8rem 0 0.3rem;
+}
+.thread-md p,
+.thread-md ul,
+.thread-md ol {
+  margin: 0.45rem 0;
+}
+.thread-md li {
+  margin: 0.15rem 0;
+}
+.thread-md :not(pre) > code {
+  font-size: 0.9em;
+}
