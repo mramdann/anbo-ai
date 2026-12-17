@@ -20,6 +20,9 @@ export type TerminalPrompt = {
   options: PromptOption[];
   /** The option the marker is on now. */
   selected: number;
+  /** What Esc does, when the menu's footer says ("esc back", "Esc to
+   *  cancel", "esc skip"): the word after "esc", or null. */
+  escape: string | null;
 };
 
 /** Rows from the bottom of the screen a menu may start in. */
@@ -30,6 +33,8 @@ const ROWS_BELOW = 6;
 const MARKER = /^[❯›▶>]\s*/;
 const OPTION = /^(?:[❯›▶>]\s*)?(\d{1,2})[.)]\s+(.+?)\s*$/;
 const BORDER = /^[─━═╭╮╰╯┌┐└┘├┤┬┴┼\s-]+$/;
+/** A row the CLI printed earlier: an error, a bullet, a message. */
+const HISTORY = /^[■•●⏺⎿›❯]/;
 
 /** A screen row without its box frame. */
 function unframe(row: string): string {
@@ -113,6 +118,10 @@ export function parseTerminalPrompt(screen: string): TerminalPrompt | null {
     .map(unframe)
     .filter((row) => row && !BORDER.test(row)).length;
   if (below > ROWS_BELOW) return null;
+  const footer = rows.slice(end).map(unframe).join(" ");
+  const escWord =
+    /\besc(?:ape)?\s+(?:to\s+)?([a-z]+)/i.exec(footer)?.[1]?.toLowerCase() ??
+    null;
 
   // The question: the nearest text line above the options.
   let title = "";
@@ -136,6 +145,12 @@ export function parseTerminalPrompt(screen: string): TerminalPrompt | null {
       continue;
     }
     blanks = 0;
+    // Output the CLI printed before the menu, with the lines it wrapped
+    // onto: not what the menu is about.
+    if (HISTORY.test(row)) {
+      context.length = 0;
+      break;
+    }
     context.unshift(row.trim());
   }
   return {
@@ -146,6 +161,7 @@ export function parseTerminalPrompt(screen: string): TerminalPrompt | null {
       label: option.label.slice(0, 200),
     })),
     selected,
+    escape: escWord,
   };
 }
 
@@ -196,6 +212,29 @@ export function optionKey(event: KeyboardEvent): number | null {
     return null;
   }
   return Number(event.key) - 1;
+}
+
+/**
+ * Esc typed to close the menu of a card: no modifier, and not while the user
+ * types somewhere, except in the thread's own empty composer.
+ */
+export function cancelKey(event: KeyboardEvent): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented) return false;
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey)
+    return false;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest?.("[data-thread-composer]"))
+    return !(target as HTMLTextAreaElement).value;
+  return !(
+    target &&
+    (target.isContentEditable ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+  );
+}
+
+/** A menu that picks a model, such as Codex's "Select Model and Effort". */
+export function isModelPrompt(prompt: TerminalPrompt): boolean {
+  return /\bmodel\b/i.test(prompt.title) && !isPermissionPrompt(prompt);
 }
 
 /** The same menu, still on screen: its question and options are unchanged. */

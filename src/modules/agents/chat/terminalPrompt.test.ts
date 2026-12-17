@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  cancelKey,
   claudeScreenMode,
   declineOption,
+  isModelPrompt,
   parseTerminalPrompt,
   samePrompt,
 } from "./terminalPrompt";
@@ -33,7 +35,55 @@ const codexUpdate = [
   "  enter continue · esc skip",
 ].join("\n");
 
+const codexModel = [
+  "• Model changed to gpt-6-luna medium",
+  "› yoo",
+  "■ You’ve hit your usage limit. Upgrade to Plus to continue using Codex",
+  "(https://chatgpt.com/explore/plus), or try again at Jan 8th, 2027 10:12 PM.",
+  "  Select Model and Effort",
+  "› 1. GPT-6-Luna (current)  Fast and affordable model for easier tasks.",
+  "  2. GPT-5.6-Luna          Legacy fast model for simpler tasks.",
+  "  enter select · esc back",
+].join("\n");
+
 describe("parseTerminalPrompt", () => {
+  it("reads Codex's model menu, its Esc, and not the error above it", () => {
+    const prompt = parseTerminalPrompt(codexModel);
+    expect(prompt?.title).toBe("Select Model and Effort");
+    expect(prompt?.context).toEqual([]);
+    expect(prompt?.escape).toBe("back");
+    expect(prompt && isModelPrompt(prompt)).toBe(true);
+    expect(parseTerminalPrompt(codexUpdate)?.escape).toBe("skip");
+    const permission = parseTerminalPrompt(claudePermission);
+    expect(permission?.escape).toBeNull();
+    expect(permission && isModelPrompt(permission)).toBe(false);
+  });
+
+  it("takes Esc to close a menu only outside a field with text", () => {
+    const esc = (target: Partial<HTMLElement> | null, init = {}) =>
+      cancelKey({
+        key: "Escape",
+        defaultPrevented: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        shiftKey: false,
+        target,
+        ...init,
+      } as unknown as KeyboardEvent);
+    const composer = (value: string) => ({
+      closest: (selector: string) =>
+        selector === "[data-thread-composer]" ? ({} as Element) : null,
+      value,
+      tagName: "TEXTAREA",
+    });
+    expect(esc(composer(""))).toBe(true);
+    expect(esc(composer("half a message"))).toBe(false);
+    expect(esc({ closest: () => null, tagName: "INPUT" })).toBe(false);
+    expect(esc({ closest: () => null, tagName: "DIV" })).toBe(true);
+    expect(esc(null, { shiftKey: true })).toBe(false);
+  });
+
   it("reads Claude's permission menu inside its box", () => {
     const prompt = parseTerminalPrompt(claudePermission);
     expect(prompt?.title).toBe("Do you want to proceed?");

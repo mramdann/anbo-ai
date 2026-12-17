@@ -20,11 +20,16 @@ import type {
   TodoMeta,
 } from "./chatItems";
 import {
+  cancelKey,
   isPermissionPrompt,
   optionKey,
   type TerminalPrompt,
 } from "./terminalPrompt";
-import { answerQuestion, answerTerminalPrompt } from "./threadInput";
+import {
+  answerQuestion,
+  answerTerminalPrompt,
+  cancelTerminalPrompt,
+} from "./threadInput";
 
 export function TodoCard({ todos }: { todos: TodoMeta }) {
   const [open, setOpen] = useState(false);
@@ -307,10 +312,29 @@ export function PromptCard({
       setFailed(true);
     }
   };
+  // A menu whose footer offers Esc (a model list, an update offer) closes
+  // from the card too; a permission question is answered, not closed.
+  const closable = !permission && !!prompt.escape;
+  const close = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    if (!(await cancelTerminalPrompt(leafId, prompt))) {
+      setBusy(false);
+      setFailed(true);
+    }
+  };
   const pickRef = useRef(pick);
   pickRef.current = pick;
+  const closeRef = useRef(close);
+  closeRef.current = close;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (closable && cancelKey(event)) {
+        event.preventDefault();
+        void closeRef.current();
+        return;
+      }
       const index = optionKey(event);
       if (index === null || index >= prompt.options.length) return;
       event.preventDefault();
@@ -318,7 +342,7 @@ export function PromptCard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [prompt.options.length]);
+  }, [prompt.options.length, closable]);
   return (
     <div className="rounded-lg border border-primary/40 bg-primary/5 px-3 py-2.5">
       <div className="flex items-start gap-2">
@@ -410,8 +434,20 @@ export function PromptCard({
                 ? `${name}'s terminal shows something else now. Answer it there.`
                 : permission
                   ? "Keys 1 to 9 pick. To say no and what to do instead, type it below."
-                  : "Keys 1 to 9 pick. Answered in the terminal."}
+                  : closable
+                    ? `Keys 1 to 9 pick, Esc ${prompt.escape === "skip" ? "skips" : "closes"}. Answered in the terminal.`
+                    : "Keys 1 to 9 pick. Answered in the terminal."}
             </span>
+            {closable && !failed ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void close()}
+                className="shrink-0 rounded-md border border-border/70 px-2 py-0.5 text-foreground hover:bg-accent disabled:opacity-50"
+              >
+                {prompt.escape === "skip" ? "Skip" : "Cancel"}
+              </button>
+            ) : null}
             {failed ? (
               <TerminalButton onClick={onShowTerminal} />
             ) : (

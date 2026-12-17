@@ -199,6 +199,25 @@ export async function answerTerminalPrompt(
   return false;
 }
 
+/**
+ * Closes the menu the agent shows with Esc, as its footer offers. It presses
+ * Esc only while the terminal still shows that menu, then waits for it to go.
+ */
+export async function cancelTerminalPrompt(
+  leafId: number,
+  prompt: TerminalPrompt,
+): Promise<boolean> {
+  const now = terminalPromptOf(leafId);
+  if (!now || !samePrompt(now, prompt) || !now.escape) return false;
+  if (!writeToSession(leafId, "\x1b", "user")) return false;
+  for (let wait = 0; wait < 15; wait += 1) {
+    await delay(60);
+    const left = terminalPromptOf(leafId);
+    if (!left || !samePrompt(left, prompt)) return true;
+  }
+  return false;
+}
+
 /** The permission mode Claude's footer shows now, if it is on screen. */
 export function claudeModeOf(leafId: number): ClaudeMode | null {
   return claudeScreenMode(readTerminalScreen(leafId, 64) ?? "");

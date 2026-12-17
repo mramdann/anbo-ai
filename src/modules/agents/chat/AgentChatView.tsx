@@ -58,12 +58,14 @@ import { type CliProblem, cliProblemOf, liveTailOf } from "./threadExtras";
 import {
   type ClaudeMode,
   declineOption,
+  isModelPrompt,
   isPermissionPrompt,
   samePrompt,
   type TerminalPrompt,
 } from "./terminalPrompt";
 import {
   answerTerminalPrompt,
+  cancelTerminalPrompt,
   claudeModeOf,
   sendThreadMessage,
   setClaudeMode,
@@ -1226,6 +1228,11 @@ export default function AgentChatView(props: Props) {
               onDecline={decline}
               model={model}
               effort={effort}
+              modelMenu={
+                prompt && isModelPrompt(prompt)
+                  ? () => cancelTerminalPrompt(leafId, prompt)
+                  : null
+              }
               mode={mode}
               onClaudeMode={(next) => setClaudeMode(leafId, next)}
               history={history}

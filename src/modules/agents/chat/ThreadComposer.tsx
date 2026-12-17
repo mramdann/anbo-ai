@@ -85,6 +85,7 @@ export function ThreadComposer({
   onDecline,
   model,
   effort,
+  modelMenu,
   mode,
   onClaudeMode,
   onSent,
@@ -106,6 +107,8 @@ export function ThreadComposer({
   onDecline?: ((message: string) => Promise<void>) | null;
   model?: string;
   effort?: string;
+  /** Closes the model menu the agent shows in its terminal, when one is up. */
+  modelMenu?: (() => Promise<boolean>) | null;
   mode?: string;
   onClaudeMode: (mode: ClaudeMode) => Promise<boolean>;
   onSent: () => void;
@@ -1007,7 +1010,8 @@ export function ThreadComposer({
               agent={agent}
               model={model}
               effort={effort}
-              disabled={waiting}
+              menu={modelMenu ?? null}
+              disabled={waiting && !modelMenu}
               onCommand={runCommand}
               signal={modelSignal}
             />

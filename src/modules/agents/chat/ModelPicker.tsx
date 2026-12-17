@@ -110,12 +110,15 @@ export function ModelPicker({
   model,
   effort,
   disabled,
+  menu = null,
   onCommand,
   signal,
 }: {
   agent: ThreadAgent;
   model?: string;
   effort?: string;
+  /** Closes the agent's own model menu, when its terminal shows one. */
+  menu?: (() => Promise<boolean>) | null;
   /** A shortcut: open the picker, or step the effort down or up. */
   signal?: { kind: "open" | "down" | "up"; at: number } | null;
   /** The agent waits in its terminal; a command now would land there. */
@@ -123,6 +126,11 @@ export function ModelPicker({
   onCommand: (command: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // Codex's model list is its own terminal menu: a second press closes it.
+  const toggleMenu = () => {
+    if (menu) void menu();
+    else if (!disabled) onCommand("/model");
+  };
   const box = useRef<HTMLDivElement>(null);
   const chip = useRef<HTMLButtonElement>(null);
   const claude = agent === "claude";
@@ -140,7 +148,7 @@ export function ModelPicker({
     if (!signal) return;
     if (signal.kind === "open") {
       if (claude) setOpen(true);
-      else if (!disabled) onCommand("/model");
+      else toggleMenu();
       return;
     }
     if (!claude || disabled || !current?.efforts.length) return;
@@ -175,14 +183,16 @@ export function ModelPicker({
         type="button"
         onClick={() => {
           if (claude) setOpen((value) => !value);
-          else if (!disabled) onCommand("/model");
+          else toggleMenu();
         }}
-        aria-expanded={claude ? open : undefined}
-        aria-haspopup={claude ? "dialog" : undefined}
+        aria-expanded={claude ? open : !!menu}
+        aria-haspopup={claude ? "dialog" : "menu"}
         title={
           claude
             ? "Model and reasoning (Ctrl+Shift+M; effort Ctrl+Shift+, and .)"
-            : "Model and reasoning (Ctrl+Shift+M): Codex shows its own menu here"
+            : menu
+              ? "Close the model menu (Esc)"
+              : "Model and reasoning (Ctrl+Shift+M): Codex shows its own menu here"
         }
         className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
       >

@@ -271,6 +271,8 @@ describe("codex", () => {
     "  19:43",
     "─ Worked for 6s ──────",
     "■ Conversation interrupted - tell the model what to do differently.",
+    // Codex 0.178.0, seen live on 2026-12-17: an error ends the turn.
+    "■ You’ve hit your usage limit. Upgrade to Plus to continue using Codex",
     // Codex 0.159.2, seen live on 2026-09-30.
     "  Worked for 3s • 18:29",
     // A turn that ended on another day (Codex 0.163's own formats).
