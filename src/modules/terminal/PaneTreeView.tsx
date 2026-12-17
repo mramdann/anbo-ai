@@ -7,7 +7,7 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { SearchAddon } from "@xterm/addon-search";
 import { Fragment, lazy, Suspense } from "react";
 import { useTerminalDropStore } from "./lib/dropStore";
-import { chatReadable, showsThread, useLeafView } from "./lib/leafView";
+import { showsThread, threadAgent, useLeafView } from "./lib/leafView";
 import { firstLeafSlotId, type PaneNode } from "./lib/panes";
 import { TerminalPane, type TerminalPaneHandle } from "./TerminalPane";
 
@@ -77,7 +77,7 @@ function PaneLeaf(props: Props) {
   const b = getBundle(node.id);
   const resume = node.agentResume;
   const thread =
-    showsThread(mode, resume, !!tabPrivate, inTerminal) && chatReadable(resume);
+    showsThread(mode, resume, !!tabPrivate, inTerminal) && threadAgent(resume);
   // Threads is on but this agent was taken back to its terminal.
   const peeking = inTerminal && showsThread(mode, resume, !!tabPrivate, false);
   return (
@@ -100,8 +100,8 @@ function PaneLeaf(props: Props) {
           <AgentChatView
             leafId={node.id}
             spaceId={spaceId}
-            agent={resume.agent as "claude" | "codex"}
-            sessionId={resume.sessionId}
+            agent={resume.agent}
+            sessionId={resume.sessionId ?? null}
             accountDir={resume.accountDir ?? null}
             cwd={node.cwd ?? tabCwd ?? null}
             className="absolute inset-0 z-10"

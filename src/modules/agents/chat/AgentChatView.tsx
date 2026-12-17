@@ -32,7 +32,8 @@ type Props = {
   leafId: number;
   spaceId: string;
   agent: "claude" | "codex";
-  sessionId: string;
+  /** Unknown until the agent's first answer writes its transcript. */
+  sessionId: string | null;
   accountDir: string | null;
   cwd: string | null;
   className?: string;
@@ -60,7 +61,8 @@ function useChatTranscript(
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: processKey restarts the watch on purpose
   useEffect(() => {
-    if (!cwd) {
+    if (!cwd || !sessionId) {
+      setList({ items: [], truncated: false });
       setLoad("waiting");
       return;
     }
@@ -226,16 +228,36 @@ function EmptyState({
   load,
   name,
   agent,
+  quiet,
+  onShowTerminal,
 }: {
   load: Load;
   name: string;
   agent: string;
+  /** A message went out a while ago and nothing came back here. */
+  quiet: boolean;
+  onShowTerminal: () => void;
 }) {
   return (
     <div className="flex flex-col items-center gap-2 py-16 text-center text-chrome text-muted-foreground">
       <AgentIcon agent={agent} size={22} />
       {load === "loading" ? (
         <span>Reading {name}'s conversation…</span>
+      ) : quiet ? (
+        <>
+          <span>
+            {name} has not answered here yet. Its terminal may say why, such as
+            a sign-in or a usage limit.
+          </span>
+          <button
+            type="button"
+            onClick={onShowTerminal}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border/70 px-2 text-chrome text-foreground hover:bg-accent"
+          >
+            <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+            Show terminal
+          </button>
+        </>
       ) : (
         <span>
           No messages yet. What you send here is typed into {name}'s terminal.
@@ -244,6 +266,9 @@ function EmptyState({
     </div>
   );
 }
+
+/** How long a sent message may go unanswered before the thread says so. */
+const QUIET_AFTER_MS = 15_000;
 
 function ScrollToEnd({ onClick }: { onClick: () => void }) {
   return (
@@ -336,6 +361,25 @@ export default function AgentChatView(props: Props) {
   const { list, load } = useChatTranscript(props, session?.startedAt);
   const name = session?.name || displayAgent(agent);
   const [subagent, setSubagent] = useState<string | null>(null);
+  // Claude's status line names its model and effort as they are now, also
+  // after a resume; the transcript is the fallback when there is no tap.
+  const tapped = useAgentUsageStore((s) =>
+    agent === "claude" ? s.byLeaf[leafId] : undefined,
+  );
+  const model = tapped?.liveModel || list.model;
+  const effort = tapped?.effort || list.effort || undefined;
+  const [sentAt, setSentAt] = useState<number | null>(null);
+  const [quiet, setQuiet] = useState(false);
+  const empty = list.items.length === 0;
+  useEffect(() => {
+    setQuiet(false);
+    if (sentAt === null || !empty) return;
+    const timer = setTimeout(
+      () => setQuiet(true),
+      Math.max(0, sentAt + QUIET_AFTER_MS - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [sentAt, empty]);
 
   const allTurns = useMemo(() => buildTurns(list.items), [list.items]);
   const [shown, setShown] = useState(PAGE);
@@ -392,8 +436,8 @@ export default function AgentChatView(props: Props) {
             agent={agent}
             name={name}
             leafId={leafId}
-            model={list.model}
-            effort={list.effort}
+            model={model}
+            effort={effort}
             status={status}
             onShowTerminal={showTerminal}
           />
@@ -422,7 +466,13 @@ export default function AgentChatView(props: Props) {
                   </div>
                 ) : null}
                 {load !== "ready" && list.items.length === 0 ? (
-                  <EmptyState load={load} name={name} agent={agent} />
+                  <EmptyState
+                    load={load}
+                    name={name}
+                    agent={agent}
+                    quiet={quiet}
+                    onShowTerminal={showTerminal}
+                  />
                 ) : null}
                 <ThreadTimeline
                   turns={turns}
@@ -455,9 +505,12 @@ export default function AgentChatView(props: Props) {
               cwd={cwd}
               working={working}
               waiting={attention || !!question}
-              model={list.model}
-              effort={list.effort}
-              onSent={toEnd}
+              model={model}
+              effort={effort}
+              onSent={() => {
+                toEnd();
+                setSentAt(Date.now());
+              }}
               onShowTerminal={showTerminal}
             />
           </div>

@@ -35,6 +35,10 @@ export type AgentUsage = {
   plan: string | null;
   /** Unix milliseconds. */
   limitsAt: number | null;
+  /** Claude's effort level, from its status line. */
+  effort?: string | null;
+  /** The model Claude's status line names now (newer than `model`). */
+  liveModel?: string | null;
 };
 
 type AgentUsageState = {

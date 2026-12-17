@@ -613,6 +613,10 @@ impl ChatReader {
             self.claude_task_notification(text);
             return;
         }
+        if !typed && text.starts_with("<local-command-stdout>") {
+            self.claude_command_output(text, at);
+            return;
+        }
         // Text the CLI or a hook put in starts with a tag. A slash command
         // shows as itself; notifications and reminders stay out.
         let shown = if !typed && text.starts_with('<') {
@@ -629,6 +633,44 @@ impl ChatReader {
             uuid.to_string()
         };
         self.push(ChatItem::new(id, ChatKind::User, shown, at));
+    }
+
+    /// What Claude Code printed for a command typed in its terminal. A model
+    /// or effort switch shows at once, before the next answer names the model.
+    fn claude_command_output(&mut self, text: &str, at: Option<u64>) {
+        if self.sidechain {
+            return;
+        }
+        let Some(output) = between(text, "<local-command-stdout>", "</local-command-stdout>")
+        else {
+            return;
+        };
+        let output = strip_ansi(output);
+        let output = output.trim();
+        if let Some(rest) = output.strip_prefix("Set model to ") {
+            let model = model_display_name(rest);
+            if model.is_empty() {
+                return;
+            }
+            self.model = Some(clip(&model, 80));
+            // Claude Code keeps an effort per model: the status line names
+            // the new one, so the old one is dropped here.
+            self.effort = Some(String::new());
+            self.context_changed = true;
+            self.note(&format!("Model: {model}"), at);
+        } else if let Some(rest) = output.strip_prefix("Set effort level to ") {
+            let level: String = rest
+                .chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .take(16)
+                .collect();
+            if level.is_empty() {
+                return;
+            }
+            self.effort = Some(level.clone());
+            self.context_changed = true;
+            self.note(&format!("Effort: {level}"), at);
+        }
     }
 
     fn codex(&mut self, record: &Value) {
@@ -1258,6 +1300,44 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
 }
 
 /// "/model opus" from the tags Claude Code writes for a slash command.
+/// Drops terminal colour codes (ESC [ ... letter) from a command's output.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The model in "Set model to `Sonnet 5.5` and saved ...": the quoted name,
+/// without a "Default (...)" wrapper.
+fn model_display_name(rest: &str) -> String {
+    let quoted = rest
+        .split('`')
+        .nth(1)
+        .filter(|name| !name.trim().is_empty());
+    let name = quoted
+        .unwrap_or_else(|| rest.split(" and ").next().unwrap_or(rest))
+        .trim();
+    let name = name
+        .strip_prefix("Default (")
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(name);
+    name.trim().to_string()
+}
+
 fn slash_command(text: &str) -> Option<String> {
     let name = between(text, "<command-name>", "</command-name>")?.trim();
     if name.is_empty() {
@@ -2062,6 +2142,42 @@ mod tests {
         );
         let batch = codex.take_batch().unwrap();
         assert_eq!(batch.items[0].meta.as_ref().unwrap()["kind"], "stopped");
+    }
+
+    #[test]
+    fn a_model_or_effort_switch_shows_before_the_next_answer() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"assistant","uuid":"a1","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Hi"}]}}),
+                serde_json::json!({"type":"user","uuid":"u1","message":{"role":"user","content":"<local-command-stdout>Set effort level to high (saved as your default for new sessions): Comprehensive</local-command-stdout>"}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(batch.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(batch.effort.as_deref(), Some("high"));
+        assert_eq!(batch.items.last().unwrap().text, "Effort: high");
+
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"user","uuid":"u2","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>sonnet</command-args>"}}),
+                serde_json::json!({"type":"user","uuid":"u3","message":{"role":"user","content":"<local-command-stdout>Set model to \u{1b}[1m`Sonnet 5.5`\u{1b}[22m and saved as your default for new sessions</local-command-stdout>"}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        assert_eq!(batch.model.as_deref(), Some("Sonnet 5.5"));
+        // The old effort belonged to the old model; the status line names the new one.
+        assert_eq!(batch.effort.as_deref(), Some(""));
+        let texts: Vec<&str> = batch.items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["/model sonnet", "Model: Sonnet 5.5"]);
+
+        assert_eq!(
+            model_display_name("`Default (Opus 5.5)` and saved"),
+            "Opus 5.5"
+        );
+        assert_eq!(model_display_name("Haiku 5.5"), "Haiku 5.5");
     }
 
     #[test]

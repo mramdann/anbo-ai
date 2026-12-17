@@ -130,8 +130,9 @@ fn read_descriptor() -> Result<InstanceDescriptor, (i32, String)> {
 }
 
 /// `anbo-browser statusline-tap --out <dir> [--pass]`: Claude Code runs it as
-/// the statusline of a session Anbo started. It records the plan limits in
-/// the statusline input under `<dir>/<session id>.json`, and with `--pass`
+/// the statusline of a session Anbo started. It records the plan limits, the
+/// model and the effort in the statusline input under
+/// `<dir>/<session id>.json`, and with `--pass`
 /// hands that input on unchanged to the user's own statusline after the pipe.
 /// It never fails the statusline: every error only skips the record.
 /// `--probe` only answers [`STATUSLINE_TAP_PROBE`], so Anbo can tell a tap
@@ -195,7 +196,23 @@ fn record_claude_limits(dir: &std::path::Path, input: &[u8]) -> Option<()> {
             }));
         }
     }
-    if limits.is_empty() {
+    // Short plain names only: they are shown as they are.
+    let name = |value: &Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| {
+                !text.is_empty()
+                    && text.len() <= 80
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.[] ".contains(c))
+            })
+            .map(str::to_string)
+    };
+    let model = name(&value["model"]["id"]);
+    let effort = name(&value["effort"]["level"]);
+    if limits.is_empty() && model.is_none() && effort.is_none() {
         return None;
     }
     let at = std::time::SystemTime::now()
@@ -207,7 +224,7 @@ fn record_claude_limits(dir: &std::path::Path, input: &[u8]) -> Option<()> {
     let temporary = dir.join(format!("{session}.json.{}.tmp", std::process::id()));
     fs::write(
         &temporary,
-        json!({ "limits": limits, "at": at }).to_string(),
+        json!({ "limits": limits, "at": at, "model": model, "effort": effort }).to_string(),
     )
     .ok()?;
     if fs::rename(&temporary, &target).is_err() {

@@ -28,14 +28,15 @@ export const useLeafView = create<State>((set) => ({
     ),
 }));
 
-/** The CLIs whose transcript the chat view can read. */
-export function chatReadable(
+/**
+ * The CLIs whose conversation the chat view can show. Before the first
+ * message there is no transcript yet: the thread then waits for it, and what
+ * the user sends from there starts it.
+ */
+export function threadAgent(
   resume: AgentResumeState | undefined,
-): resume is AgentResumeState & { sessionId: string } {
-  return (
-    !!resume?.sessionId &&
-    (resume.agent === "claude" || resume.agent === "codex")
-  );
+): resume is AgentResumeState & { agent: "claude" | "codex" } {
+  return resume?.agent === "claude" || resume?.agent === "codex";
 }
 
 /**
@@ -49,9 +50,7 @@ export function showsThread(
   isPrivate: boolean,
   inTerminal: boolean,
 ): boolean {
-  return (
-    mode === "threads" && !isPrivate && chatReadable(resume) && !inTerminal
-  );
+  return mode === "threads" && !isPrivate && threadAgent(resume) && !inTerminal;
 }
 
 /**

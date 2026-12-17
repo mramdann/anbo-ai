@@ -253,6 +253,11 @@ pub struct AgentUsage {
     plan: Option<String>,
     /// When the CLI last reported the limits, in Unix milliseconds.
     limits_at: Option<u64>,
+    /// Claude's effort level, from the statusline tap.
+    effort: Option<String>,
+    /// The model Claude's status line names now: after a switch or a resume
+    /// it is right before the next request names it.
+    live_model: Option<String>,
 }
 
 pub(crate) fn count(value: &Value) -> u64 {
@@ -269,6 +274,11 @@ pub(crate) struct ClaudeUsage {
     /// else.
     limits: Vec<PlanLimit>,
     limits_at: Option<u64>,
+    /// The effort level, the model and when the tap last wrote, also from
+    /// the tap.
+    effort: Option<String>,
+    live_model: Option<String>,
+    tapped_at: Option<u64>,
 }
 
 /// What `anbo-browser statusline-tap` writes for one session.
@@ -276,6 +286,10 @@ pub(crate) struct ClaudeUsage {
 struct TappedLimits {
     limits: Vec<PlanLimit>,
     at: u64,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 impl ClaudeUsage {
@@ -295,6 +309,8 @@ impl ClaudeUsage {
             context_tokens: self.context_tokens,
             limits: self.limits.clone(),
             limits_at: self.limits_at,
+            effort: self.effort.clone(),
+            live_model: self.live_model.clone(),
             ..AgentUsage::default()
         }
     }
@@ -310,12 +326,33 @@ impl ClaudeUsage {
         let Ok(tapped) = serde_json::from_slice::<TappedLimits>(&bytes) else {
             return;
         };
-        if tapped.limits.len() <= 4
+        if self.tapped_at.is_some_and(|at| tapped.at < at) {
+            return;
+        }
+        self.tapped_at = Some(tapped.at);
+        if let Some(effort) = tapped.effort.filter(|level| {
+            !level.is_empty()
+                && level.len() <= 16
+                && level.chars().all(|c| c.is_ascii_alphanumeric())
+        }) {
+            self.effort = Some(effort);
+        }
+        if let Some(model) = tapped.model.filter(|model| {
+            !model.is_empty()
+                && model.len() <= 80
+                && model
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.[]".contains(c))
+        }) {
+            self.live_model = Some(model);
+        }
+        // A tap with only a model or an effort leaves the limits as they are.
+        if !tapped.limits.is_empty()
+            && tapped.limits.len() <= 4
             && tapped
                 .limits
                 .iter()
                 .all(|limit| (0.0..=1000.0).contains(&limit.used_percent))
-            && self.limits_at.is_none_or(|at| tapped.at >= at)
         {
             self.limits = tapped.limits;
             self.limits_at = Some(tapped.at);
@@ -325,12 +362,19 @@ impl ClaudeUsage {
 
 impl LineSink for ClaudeUsage {
     fn reset(&mut self) {
-        // The limits come from the tap, not from the rewritten transcript.
+        // The limits and the effort come from the tap, not from the rewritten
+        // transcript.
         let limits = std::mem::take(&mut self.limits);
         let limits_at = self.limits_at;
+        let effort = self.effort.take();
+        let live_model = self.live_model.take();
+        let tapped_at = self.tapped_at;
         *self = Self::default();
         self.limits = limits;
         self.limits_at = limits_at;
+        self.effort = effort;
+        self.live_model = live_model;
+        self.tapped_at = tapped_at;
     }
 
     fn line(&mut self, line: &[u8]) {
@@ -440,6 +484,9 @@ impl CodexUsage {
             limits: self.limits.clone(),
             plan: self.plan.clone(),
             limits_at: self.limits_at,
+            // Codex names its effort in the transcript; the thread reads it there.
+            effort: None,
+            live_model: None,
         }
     }
 }
@@ -1128,6 +1175,35 @@ mod tests {
         assert_eq!(snapshot.limits_at, Some(20));
         usage.reset();
         assert_eq!(usage.snapshot().limits.len(), 1);
+    }
+
+    #[test]
+    fn the_tap_names_claudes_effort_without_dropping_the_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        let mut usage = ClaudeUsage::default();
+        std::fs::write(&path, r#"{"limits":[{"windowMinutes":10080,"usedPercent":18.0,"resetsAt":null}],"at":20,"model":"claude-opus-5-5","effort":"xhigh"}"#).unwrap();
+        usage.read_limits(&path);
+        // A later status with no limits, only a new effort.
+        std::fs::write(
+            &path,
+            r#"{"limits":[],"at":30,"model":"claude-sonnet-5-5","effort":"high"}"#,
+        )
+        .unwrap();
+        usage.read_limits(&path);
+        let snapshot = usage.snapshot();
+        assert_eq!(snapshot.effort.as_deref(), Some("high"));
+        assert_eq!(snapshot.live_model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(snapshot.limits.len(), 1);
+        assert_eq!(snapshot.limits_at, Some(20));
+        // An older file changes nothing; odd names are not taken.
+        std::fs::write(&path, r#"{"limits":[],"at":25,"effort":"low"}"#).unwrap();
+        usage.read_limits(&path);
+        std::fs::write(&path, r#"{"limits":[],"at":40,"effort":"<b>"}"#).unwrap();
+        usage.read_limits(&path);
+        assert_eq!(usage.snapshot().effort.as_deref(), Some("high"));
+        usage.reset();
+        assert_eq!(usage.snapshot().effort.as_deref(), Some("high"));
     }
 
     /// Reads a real transcript: ANBO_USAGE_PROBE="claude|<cwd>|<session>".

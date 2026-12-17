@@ -19,6 +19,7 @@ import { modelLabel } from "./chatItems";
 import {
   type Attachment,
   attachmentFor,
+  CLAUDE_EFFORTS,
   CLAUDE_MODELS,
   composeMessage,
   interruptAgent,
@@ -458,11 +459,16 @@ export function ThreadComposer({
             {modelOpen ? (
               <div
                 role="menu"
-                aria-label="Model"
+                aria-label="Model and effort"
                 onKeyDown={closeOnEscape}
                 onBlur={closeOnLeave}
-                className="absolute right-0 bottom-full z-20 mb-1 w-60 rounded-lg border border-border/70 bg-popover p-1 shadow-lg"
+                className="absolute right-0 bottom-full z-20 mb-1 w-64 rounded-lg border border-border/70 bg-popover p-1 shadow-lg"
               >
+                {modelChoices.length ? (
+                  <div className="px-2 pt-1 pb-0.5 text-note text-muted-foreground">
+                    Model
+                  </div>
+                ) : null}
                 {modelChoices.map((choice) => {
                   const current = !!label?.startsWith(choice.label);
                   return (
@@ -485,6 +491,39 @@ export function ThreadComposer({
                     </button>
                   );
                 })}
+                {agent === "claude" ? (
+                  <>
+                    <div className="mt-1 border-border/60 border-t px-2 pt-1.5 pb-0.5 text-note text-muted-foreground">
+                      Effort
+                    </div>
+                    {CLAUDE_EFFORTS.map((choice) => {
+                      const current = effort === choice.level;
+                      return (
+                        <button
+                          key={choice.level}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={current}
+                          onClick={() => {
+                            setModelOpen(false);
+                            if (current) return;
+                            runCommand(`/effort ${choice.level}`);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-chrome hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                        >
+                          <span className="flex-1">{choice.label}</span>
+                          {current ? (
+                            <HugeiconsIcon icon={Tick02Icon} size={12} />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                    <p className="px-2 pt-1 pb-1.5 text-note text-muted-foreground leading-snug">
+                      Claude Code keeps the model and effort you pick as its
+                      default for new sessions too (Max: this session only).
+                    </p>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   role="menuitem"
@@ -507,9 +546,7 @@ export function ThreadComposer({
                   className="flex w-full flex-col items-start rounded-md px-2 py-1 text-left text-chrome hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
                 >
                   <span>
-                    {agent === "claude"
-                      ? "More models and effort…"
-                      : "Model and effort…"}
+                    {agent === "claude" ? "More models…" : "Model and effort…"}
                   </span>
                   <span className="text-note text-muted-foreground">
                     Opens {name}'s own menu in its terminal

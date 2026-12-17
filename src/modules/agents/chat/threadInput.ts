@@ -184,6 +184,15 @@ export const SLASH_COMMANDS: Record<ThreadAgent, SlashCommand[]> = {
   ],
 };
 
+/** Effort levels Claude Code takes with `/effort <level>`. */
+export const CLAUDE_EFFORTS: { level: string; label: string }[] = [
+  { level: "low", label: "Low" },
+  { level: "medium", label: "Medium" },
+  { level: "high", label: "High" },
+  { level: "xhigh", label: "Extra high" },
+  { level: "max", label: "Max" },
+];
+
 /** Models Claude Code switches to by name with `/model <name>`. */
 export const CLAUDE_MODELS: { alias: string; label: string }[] = [
   { alias: "opus", label: "Opus" },
