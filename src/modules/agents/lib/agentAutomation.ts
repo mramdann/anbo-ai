@@ -64,6 +64,8 @@ export type AgentDescriptor = {
   active: boolean;
   startedAt: number;
   lastActivityAt: number;
+  /** Its own worktree, when it works in one: folder and branch. */
+  worktree?: { path: string; branch: string };
 };
 
 export type AgentSpawnHandle = {
@@ -74,6 +76,7 @@ export type AgentSpawnHandle = {
   spaceId: string;
   workspace: string;
   activated?: boolean;
+  worktree?: { path: string; branch: string };
 };
 
 type ServiceDependencies = {
@@ -96,6 +99,7 @@ type ServiceDependencies = {
   spawn: (
     workspace: ResolvedWorkspace,
     agent: string,
+    options?: { worktree?: boolean },
   ) => AgentSpawnHandle | null | Promise<AgentSpawnHandle | null>;
   subscribeSessions: (
     listener: (
@@ -241,6 +245,9 @@ export function collectWorkspaceAgents(
           active: session.tabId === activeTabId,
           startedAt: session.startedAt,
           lastActivityAt: session.lastActivityAt,
+          ...(tab.worktree && {
+            worktree: { path: tab.worktree.path, branch: tab.worktree.branch },
+          }),
         },
       ];
     })
@@ -276,6 +283,9 @@ export function collectWorkspaceAgents(
           active: tab.id === activeTabId,
           startedAt: 0,
           lastActivityAt: 0,
+          ...(tab.worktree && {
+            worktree: { path: tab.worktree.path, branch: tab.worktree.branch },
+          }),
         };
       }),
   );
@@ -1266,7 +1276,9 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
         }
         let spawned: AgentSpawnHandle | null;
         try {
-          spawned = await deps.spawn(resolved.workspace, requestedAgent);
+          spawned = await deps.spawn(resolved.workspace, requestedAgent, {
+            worktree: params.worktree === true,
+          });
         } catch (cause) {
           const message = String(cause);
           return automationError(

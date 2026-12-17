@@ -1694,6 +1694,32 @@ describe("agent spawning", () => {
     expect(spawn).toHaveBeenCalledWith(
       { id: "space-a", root: "C:/work/alpha" },
       "unknown",
+      { worktree: false },
+    );
+    service.dispose();
+  });
+
+  it("asks for a worktree when the caller wants one", async () => {
+    const spawn = vi.fn(() => null);
+    const service = createAgentAutomationService({
+      getTabs: () => [],
+      getSpaces: () => [space()],
+      getSessions: () => ({}),
+      getActiveTabId: () => null,
+      getBuffer: () => "",
+      write: () => true,
+      spawn,
+      subscribeSessions: () => () => {},
+    });
+    await service.handle({
+      requestId: "spawn-3",
+      method: "agent_spawn",
+      params: { workspace: "space-a", agent: "claude", worktree: true },
+    });
+    expect(spawn).toHaveBeenCalledWith(
+      { id: "space-a", root: "C:/work/alpha" },
+      "claude",
+      { worktree: true },
     );
     service.dispose();
   });

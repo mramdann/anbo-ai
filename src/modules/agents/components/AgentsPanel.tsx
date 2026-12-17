@@ -14,10 +14,12 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  GitBranchIcon,
   MoreHorizontalIcon,
   PinIcon,
   PlusSignIcon,
@@ -308,6 +310,7 @@ function AgentRow({
 }) {
   const { session, thread } = row;
   const usage = useAgentUsageStore((s) => s.byLeaf[row.leafId]);
+  const worktree = useLeafWorktree(row.leafId);
   const summary = usage ? usageSummary(usage) : [];
   const meta = useThreadMeta((s) => s.meta[row.key]);
   const autoTitle = useThreadMeta((s) => s.autoTitles[row.key]);
@@ -392,6 +395,14 @@ function AgentRow({
                 aria-label="Pinned"
               />
             ) : null}
+            {worktree ? (
+              <HugeiconsIcon
+                icon={GitBranchIcon}
+                size={11}
+                className="shrink-0 text-primary"
+                aria-label={`In its own worktree, branch ${worktree.branch}`}
+              />
+            ) : null}
           </span>
           <span className="flex items-center gap-1 text-note text-muted-foreground">
             <AgentIcon agent={row.agent} size={12} className="shrink-0" />
@@ -418,6 +429,14 @@ function AgentRow({
               ? ` · snoozed until ${new Date(snoozed).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
               : ""}
           </span>
+          {worktree ? (
+            <span
+              className="col-span-2 col-start-2 truncate text-note text-muted-foreground"
+              title={worktree.path}
+            >
+              {worktree.branch}
+            </span>
+          ) : null}
           {summary.length > 0 ? (
             <span className="col-span-2 col-start-2 truncate text-note tabular-nums text-muted-foreground/80">
               {summary.join(" · ")}

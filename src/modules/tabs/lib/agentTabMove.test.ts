@@ -184,6 +184,46 @@ describe("agent tab creation", () => {
     ).toBe(true);
   });
 
+  it("starts each agent in its own worktree under the name picked ahead", () => {
+    const worktree = (name: string) => ({
+      path: `/repo-worktrees/${name}`,
+      branch: `anbo/${name}`,
+      repoRoot: "/repo",
+      base: "abc123",
+    });
+    const tabs = createAgentTerminalTabs({
+      spaceId: "a",
+      cwd: "/repo",
+      agent: { launcherId: "claude", icon: "claude", label: "Claude" },
+      tabIds: [1, 2],
+      agentLeafIds: [101, 102],
+      names: ["Vega", "Orion"],
+      cwds: ["/repo-worktrees/Vega", "/repo-worktrees/Orion"],
+      worktrees: [worktree("Vega"), worktree("Orion")],
+    });
+    expect(tabs.map((tab) => tab.agent?.name)).toEqual(["Vega", "Orion"]);
+    expect(tabs.map((tab) => tab.cwd)).toEqual([
+      "/repo-worktrees/Vega",
+      "/repo-worktrees/Orion",
+    ]);
+    expect(
+      tabs.map((tab) => tab.paneTree.kind === "leaf" && tab.paneTree.cwd),
+    ).toEqual(["/repo-worktrees/Vega", "/repo-worktrees/Orion"]);
+    expect(tabs[1].worktree?.branch).toBe("anbo/Orion");
+
+    // A name another launch took meanwhile gives way to a free one.
+    const again = createAgentTerminalTabs({
+      spaceId: "a",
+      cwd: "/repo",
+      agent: { launcherId: "claude", icon: "claude", label: "Claude" },
+      tabIds: [3],
+      agentLeafIds: [103],
+      names: ["Vega"],
+      occupiedNames: ["Vega"],
+    });
+    expect(again[0].agent?.name).not.toBe("Vega");
+  });
+
   it("rejects mismatched tab and leaf allocations", () => {
     expect(() =>
       createAgentTerminalTabs({

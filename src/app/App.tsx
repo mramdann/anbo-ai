@@ -24,14 +24,11 @@ import {
   AgentNotificationsBridge,
   AgentsPanel,
   AgentsRailBadge,
-  type LeafThread,
-  type PastSessionRef,
-  registerThreadActions,
   agentMcpFlavour,
   buildAgentForkCommand,
   buildAgentLaunchCommand,
-  buildAgentResumeCommand,
   buildAgentRestoreCommand,
+  buildAgentResumeCommand,
   canLaunchAgentRequest,
   collectAgentResumeLeaves,
   configuredAgentLaunchRequest,
@@ -39,10 +36,13 @@ import {
   createManualAgentResumeState,
   findAgentLauncher,
   isUnverifiedAgentResume,
+  type LeafThread,
   launcherResumeAgent,
   MAX_PARALLEL_OPENCODE_AGENTS,
   nextAttentionTarget,
+  type PastSessionRef,
   pollCodexSession,
+  registerThreadActions,
   resumeMcpFlavour,
   sameAgentFamily,
   shouldWarmAgentTabOnReopen,
@@ -60,12 +60,18 @@ import {
   type TerminalAutomationMethod,
 } from "@/modules/agents/lib/agentAutomationProtocol";
 import { agentIdFor } from "@/modules/agents/lib/agentIdentity";
+import { allocateAgentTabNames } from "@/modules/agents/lib/agentTabName";
+import {
+  type AgentWorktree,
+  createAgentWorktree,
+} from "@/modules/agents/lib/agentWorktree";
 import { claudeStatuslineSettings } from "@/modules/agents/lib/claudeStatusline";
 import { admitAgentResume } from "@/modules/agents/lib/resumeAdmission";
 import { AgentSessionDiscoveryQueue } from "@/modules/agents/lib/sessionDiscoveryQueue";
+import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
+import { useWorktreeTabs } from "@/modules/agents/lib/useWorktreeTabs";
 import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
-import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
 import {
   AgentRunBridge,
   AiPanelDock,
@@ -202,7 +208,10 @@ import {
 import { openNextBeside } from "@/modules/tabs/lib/openBeside";
 import { runtimeTabIdAllocator } from "@/modules/tabs/lib/runtimeId";
 import { savedBackgroundAreas } from "@/modules/tabs/lib/savedDockArea";
-import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import {
+  DEFAULT_SPACE_ID,
+  occupiedNamesInSpace,
+} from "@/modules/tabs/lib/useTabs";
 import { readWorkspaceDockviewLayout } from "@/modules/tabs/lib/workspaceDockviewPersistence";
 import { workspaceLayoutStorage } from "@/modules/tabs/lib/workspaceLayoutStore";
 import {
@@ -594,6 +603,8 @@ export default function App() {
       workspaceEnv,
     [spaceEnvironments, workspaceEnv],
   );
+  // Agents' worktrees: the leaf map, and the offer to remove one (r176).
+  useWorktreeTabs(tabs, workspaceForSpace);
   const browserWorkspaceContext = useCallback(
     (spaceId: string) => {
       const space = spaceEnvironments.find(
@@ -1637,6 +1648,46 @@ export default function App() {
         throw error;
       }
       const agentCwd = target.cwd;
+      // "New worktree": each agent gets its own branch and folder, named
+      // after it, made before its tab so it starts there (round 176).
+      let names: string[] | undefined;
+      let worktrees: AgentWorktree[] | undefined;
+      if (request.worktree) {
+        const from = target.cwd ?? target.root;
+        if (target.workspace.kind !== "local" || !from) {
+          toast.error("No worktree", {
+            description:
+              "A worktree per agent needs a local folder in a Git repository.",
+          });
+          return null;
+        }
+        names = allocateAgentTabNames(
+          {
+            launcherId: launcher.id,
+            icon: launcher.icon,
+            label: launcher.label,
+          },
+          request.instances,
+          occupiedNamesInSpace(tabsRef.current, target.spaceId),
+        );
+        const made: AgentWorktree[] = [];
+        try {
+          for (const name of names) {
+            const { copied: _copied, ...worktree } = await createAgentWorktree(
+              from,
+              name,
+              target.workspace,
+            );
+            made.push(worktree);
+          }
+        } catch (error) {
+          toast.error("Could not make a worktree", {
+            description: `${String(error)}${made.length ? ` (made already: ${made.map((w) => w.branch).join(", ")})` : ""}`,
+          });
+          return null;
+        }
+        worktrees = made;
+      }
       // A custom launcher resumes as the CLI its icon names, with its own
       // command, so its flags (another account's settings, say) come back too.
       const resumeAgent = launcherResumeAgent(launcher);
@@ -1701,7 +1752,13 @@ export default function App() {
         },
         request.instances,
         agentResumes,
-        { spaceId: target.spaceId, activate: activated },
+        {
+          spaceId: target.spaceId,
+          activate: activated,
+          names,
+          cwds: worktrees?.map((worktree) => worktree.path),
+          worktrees,
+        },
       );
       if (placement)
         automationTabSelection.created(target.spaceId, tabIds[0], placement);
@@ -1715,37 +1772,51 @@ export default function App() {
         customCliAgents,
       );
       const mcpEnabled = mcpFlavour !== null;
-      const mcpReady =
-        mcpFlavour && target.root
-          ? invoke("agent_configure_mcp", {
-              agent: mcpFlavour,
-              workspaceRoot: target.root,
-              workspace: targetWorkspace,
-              enabled: mcpEnabled,
-            })
-              .then(() => mcpEnabled)
-              .catch((error) => {
-                console.warn(
-                  `[anbo] could not configure ${mcpFlavour} MCP:`,
-                  error,
-                );
-                toast.error("Anbo MCP setup failed", {
-                  description: `${mcpFlavour}: ${String(error)}`,
-                });
-                return false;
-              })
-          : Promise.resolve(false);
+      // A CLI reads Anbo's MCP file from its own project folder: an agent in
+      // a worktree has its folder wired, the others share the workspace's.
+      const mcpRootFor = (index: number) =>
+        worktrees?.[index]?.path ?? target.root;
+      const mcpReadyByRoot = new Map<string, Promise<boolean>>();
+      const mcpReady = (root: string | null | undefined): Promise<boolean> => {
+        if (!mcpFlavour || !root) return Promise.resolve(false);
+        let ready = mcpReadyByRoot.get(root);
+        if (!ready) {
+          ready = invoke("agent_configure_mcp", {
+            agent: mcpFlavour,
+            workspaceRoot: root,
+            workspace: targetWorkspace,
+            enabled: mcpEnabled,
+          })
+            .then(() => mcpEnabled)
+            .catch((error) => {
+              console.warn(
+                `[anbo] could not configure ${mcpFlavour} MCP:`,
+                error,
+              );
+              toast.error("Anbo MCP setup failed", {
+                description: `${mcpFlavour}: ${String(error)}`,
+              });
+              return false;
+            });
+          mcpReadyByRoot.set(root, ready);
+        }
+        return ready;
+      };
+      for (let index = 0; index < request.instances; index++) {
+        void mcpReady(mcpRootFor(index));
+      }
 
       const launch = async () => {
-        const mcpConfigured = await mcpReady;
-        const claudeSettings =
-          mcpConfigured &&
-          mcpFlavour === "claude" &&
-          target.root &&
-          targetWorkspace.kind === "local"
-            ? await claudeStatuslineSettings(target.root, accountDir)
-            : null;
         const launchOne = async (leafId: number, index: number) => {
+          const root = mcpRootFor(index);
+          const mcpConfigured = await mcpReady(root);
+          const claudeSettings =
+            mcpConfigured &&
+            mcpFlavour === "claude" &&
+            root &&
+            targetWorkspace.kind === "local"
+              ? await claudeStatuslineSettings(root, accountDir)
+              : null;
           const resume = agentResumes[index];
           const threadCli =
             resumeAgent === "claude" || resumeAgent === "codex"
@@ -1764,11 +1835,11 @@ export default function App() {
             buildAgentLaunchCommand(resume, command.command);
           const launchCommand = withAgentAccount(
             resumeAgent,
-            mcpConfigured && mcpFlavour && target.root
+            mcpConfigured && mcpFlavour && root
               ? withAgentMcpRuntime(
                   mcpFlavour,
                   baseLaunchCommand,
-                  target.root,
+                  root,
                   targetWorkspace.kind === "local",
                   claudeSettings,
                 )
@@ -1790,7 +1861,7 @@ export default function App() {
       void launch().catch((error) => {
         toast.error("Agent launch failed", { description: String(error) });
       });
-      return { tabIds, leafIds: agentLeafIds, activated };
+      return { tabIds, leafIds: agentLeafIds, activated, worktrees };
     },
   );
 
@@ -1944,6 +2015,8 @@ export default function App() {
   const { sourceControl, toggleSourceControl, openGitGraphFromContext } =
     useSourceControlContext({
       explorerRoot,
+      agentWorktree:
+        activeTab?.kind === "terminal" ? activeTab.worktree?.path : null,
       cycleSidebarView,
       openCommitHistoryTab,
     });
@@ -2344,7 +2417,7 @@ export default function App() {
             subscribeInput: subscribeTerminalInput,
             warm: (tabId) => warmTabRef.current(tabId),
             getResumeStatus: () => useAgentResumeStatus.getState().status,
-            spawn: async (workspace, agent) => {
+            spawn: async (workspace, agent, options) => {
               const space = useSpaces
                 .getState()
                 .spaces.find(
@@ -2362,7 +2435,11 @@ export default function App() {
               if (!request) return null;
               // A spawned Codex starts without its update question (R66-1).
               const launched = await launchAgentGroupAtRef.current(
-                { ...request, command: spawnedAgentCommand(request.command) },
+                {
+                  ...request,
+                  command: spawnedAgentCommand(request.command),
+                  ...(options?.worktree && { worktree: true }),
+                },
                 {
                   spaceId: space.id,
                   root: space.root,
@@ -2382,6 +2459,12 @@ export default function App() {
                 spaceId: space.id,
                 workspace: space.root,
                 activated: launched.activated,
+                ...(launched.worktrees?.[0] && {
+                  worktree: {
+                    path: launched.worktrees[0].path,
+                    branch: launched.worktrees[0].branch,
+                  },
+                }),
               };
             },
             subscribeSessions: (listener) =>

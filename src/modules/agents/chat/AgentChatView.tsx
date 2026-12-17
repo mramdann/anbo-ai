@@ -4,6 +4,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
 import { readTerminalScreen } from "@/modules/terminal";
 import { useLeafView } from "@/modules/terminal/lib/leafView";
@@ -18,8 +19,14 @@ import {
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { toast } from "sonner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  DROPDOWN_KIT,
+  ThreadMenuItems,
+  type ThreadMenuTarget,
+} from "../components/ThreadMenus";
+import { AgentIcon } from "../lib/agentIcon";
 import {
   type AgentUsage,
   formatTokens,
@@ -27,12 +34,6 @@ import {
   usageSummary,
   useAgentUsageStore,
 } from "../lib/agentUsage";
-import {
-  DROPDOWN_KIT,
-  ThreadMenuItems,
-  type ThreadMenuTarget,
-} from "../components/ThreadMenus";
-import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
 import {
   FIND_IN_THREAD_EVENT,
@@ -50,6 +51,8 @@ import {
   modelLabel,
   pendingQuestion,
 } from "./chatItems";
+import { effortLabel } from "./modelChoices";
+import { startSideChat } from "./sideChat";
 import {
   AttentionBanner,
   PromptCard,
@@ -57,27 +60,7 @@ import {
   TodoCard,
 } from "./ThreadCards";
 import { ThreadComposer } from "./ThreadComposer";
-import {
-  type PanelState,
-  SubagentThread,
-  ThreadSidePanel,
-  usePanelBusy,
-} from "./ThreadSidePanel";
-import { startSideChat } from "./sideChat";
-import {
-  type Load,
-  ScrollToEnd,
-  type ThreadProps,
-  useChatTranscript,
-  useStickToBottom,
-} from "./threadTranscript";
-import { effortLabel } from "./modelChoices";
 import { revealItem, ThreadFindBar, ThreadRail } from "./ThreadNav";
-import {
-  type BranchActions,
-  ThreadTimeline,
-  type ToolView,
-} from "./ThreadTimeline";
 import {
   BackgroundLine,
   GoalRow,
@@ -86,7 +69,17 @@ import {
   stopReading,
   useReadAloud,
 } from "./ThreadRows";
-import { type CliProblem, cliProblemOf, liveTailOf } from "./threadExtras";
+import {
+  type PanelState,
+  SubagentThread,
+  ThreadSidePanel,
+  usePanelBusy,
+} from "./ThreadSidePanel";
+import {
+  type BranchActions,
+  ThreadTimeline,
+  type ToolView,
+} from "./ThreadTimeline";
 import {
   type ClaudeMode,
   declineOption,
@@ -95,6 +88,7 @@ import {
   samePrompt,
   type TerminalPrompt,
 } from "./terminalPrompt";
+import { type CliProblem, cliProblemOf, liveTailOf } from "./threadExtras";
 import {
   answerTerminalPrompt,
   cancelTerminalPrompt,
@@ -103,6 +97,13 @@ import {
   setClaudeMode,
   terminalPromptOf,
 } from "./threadInput";
+import {
+  type Load,
+  ScrollToEnd,
+  type ThreadProps,
+  useChatTranscript,
+  useStickToBottom,
+} from "./threadTranscript";
 
 type Props = ThreadProps;
 
@@ -394,6 +395,9 @@ function ThreadHeader({
   const usage = useAgentUsageStore((s) => s.byLeaf[leafId]);
   const usageText = usage ? usageSummary(usage).join(" · ") : null;
   const label = modelLabel(model);
+  // An agent in its own worktree shows its branch at any width (r176).
+  const worktree = useLeafWorktree(leafId);
+  const branch = info?.branch ?? worktree?.branch ?? null;
   const origin = info?.derivedFrom[info.derivedFrom.length - 1];
   const key = threadKey(agent, sessionId, leafId);
   useEffect(() => {
@@ -422,13 +426,21 @@ function ThreadHeader({
       <span className="shrink-0 text-chrome text-muted-foreground">
         · {status}
       </span>
-      {info?.branch ? (
+      {worktree ? (
         <span
-          className="hidden min-w-0 shrink items-center gap-1 truncate text-note text-muted-foreground @[40rem]/thread:inline-flex"
-          title={`Git branch: ${info.branch}`}
+          className="inline-flex max-w-56 shrink-0 items-center gap-1 rounded bg-primary/10 px-1 text-note text-primary"
+          title={`Own worktree: ${worktree.path}\nBranch ${branch}${worktree.baseBranch ? `, from ${worktree.baseBranch}` : ""}${worktree.base ? ` at ${worktree.base.slice(0, 8)}` : ""}`}
         >
           <HugeiconsIcon icon={GitBranchIcon} size={11} className="shrink-0" />
-          <span className="truncate">{info.branch}</span>
+          <span className="truncate">{branch}</span>
+        </span>
+      ) : branch ? (
+        <span
+          className="hidden min-w-0 shrink items-center gap-1 truncate text-note text-muted-foreground @[40rem]/thread:inline-flex"
+          title={`Git branch: ${branch}`}
+        >
+          <HugeiconsIcon icon={GitBranchIcon} size={11} className="shrink-0" />
+          <span className="truncate">{branch}</span>
         </span>
       ) : null}
       {info?.prs.map((pr) => (

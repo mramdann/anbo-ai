@@ -113,6 +113,8 @@ export type AgentLaunchRequest = {
   resumeSessionId?: string;
   /** Starts a new session that goes on from this one: the CLI's own fork. */
   forkSessionId?: string;
+  /** Each agent in its own worktree on a branch `anbo/<name>` (round 176). */
+  worktree?: boolean;
 };
 
 export const MAX_PARALLEL_OPENCODE_AGENTS = 2;

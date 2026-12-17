@@ -1,17 +1,18 @@
 import { basename } from "@/lib/path";
 import { isMarkdownPath } from "@/lib/utils";
-import type { ExternalBrowser } from "@/modules/browser/external/model";
 import {
   type AgentTabIdentity,
   type AgentTabNameRequest,
   allocateAgentTabNames,
   sameAgentFamily,
 } from "@/modules/agents/lib/agentTabName";
+import type { AgentWorktree } from "@/modules/agents/lib/agentWorktree";
 import type { AgentInstanceCount } from "@/modules/agents/lib/launcher";
 import type {
   AgentResumeState,
   PersistedAgentResume,
 } from "@/modules/agents/lib/resume";
+import type { ExternalBrowser } from "@/modules/browser/external/model";
 import {
   planSpacePause,
   spaceResumeTabIds,
@@ -22,7 +23,12 @@ import {
   useResumePending,
 } from "@/modules/spaces/lib/resumeGateStore";
 import {
+  tabClosedUnasked,
+  tabShownUnasked,
+} from "@/modules/terminal/lib/focusGuard";
+import {
   adoptLeafAgentResume,
+  armLeafAgentResume,
   deactivateLeafAgentResume,
   findLeafCwd,
   hasLeaf,
@@ -32,7 +38,6 @@ import {
   type PaneDirection,
   type PaneNode,
   pinLeafAgentResumeSession,
-  armLeafAgentResume,
   rearmLeafAgentResume,
   removeLeaf,
   replaceLeafAgentResume,
@@ -40,10 +45,6 @@ import {
   siblingLeafOf,
   swapLeafInDirection,
 } from "@/modules/terminal/lib/panes";
-import {
-  tabClosedUnasked,
-  tabShownUnasked,
-} from "@/modules/terminal/lib/focusGuard";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { noteTabClosed } from "./closedTabs";
@@ -78,6 +79,8 @@ export type TerminalTab = TabBase & {
   customTitle?: string;
   /** Stable CLI identity and automatically allocated workspace callsign. */
   agent?: AgentTabIdentity;
+  /** The agent's own worktree and branch, when launched in one (r176). */
+  worktree?: AgentWorktree;
 };
 
 export type EditorTab = TabBase & {
@@ -200,7 +203,7 @@ function titleFromUrl(url: string): string {
   }
 }
 
-function occupiedNamesInSpace(
+export function occupiedNamesInSpace(
   tabs: readonly Tab[],
   spaceId: string,
   excludeTabId?: number,
@@ -252,6 +255,9 @@ export function createAgentTerminalTabs({
   agentLeafIds,
   agentResumes = [],
   occupiedNames = [],
+  names: chosenNames,
+  cwds = [],
+  worktrees = [],
 }: {
   spaceId: string;
   cwd: string | undefined;
@@ -260,6 +266,11 @@ export function createAgentTerminalTabs({
   agentLeafIds: readonly number[];
   agentResumes?: ReadonlyArray<PersistedAgentResume | undefined>;
   occupiedNames?: readonly string[];
+  /** Names picked ahead, as a worktree's branch is named after its agent. */
+  names?: readonly string[];
+  /** A folder per agent, in place of `cwd`: each one's own worktree. */
+  cwds?: ReadonlyArray<string | undefined>;
+  worktrees?: ReadonlyArray<AgentWorktree | undefined>;
 }): TerminalTab[] {
   if (
     tabIds.length < 1 ||
@@ -268,27 +279,37 @@ export function createAgentTerminalTabs({
   ) {
     throw new RangeError("Agent launch requires one to four tab and leaf IDs.");
   }
-  const names = allocateAgentTabNames(agent, tabIds.length, occupiedNames);
-  return tabIds.map(
-    (tabId, index) =>
-      ({
-        id: tabId,
-        kind: "terminal",
-        spaceId,
-        title: names[index],
-        agent: { ...agent, name: names[index] },
-        cwd,
-        paneTree: {
-          kind: "leaf",
-          id: agentLeafIds[index],
-          cwd,
-          ...(agentResumes[index] && {
-            agentResume: agentResumes[index],
-          }),
-        },
-        activeLeafId: agentLeafIds[index],
-      }) satisfies TerminalTab,
-  );
+  // A name picked ahead stands unless another launch took it meanwhile.
+  const taken = new Set(occupiedNames.map((name) => name.toLowerCase()));
+  const keep =
+    chosenNames?.length === tabIds.length &&
+    chosenNames.every((name) => name && !taken.has(name.toLowerCase()))
+      ? chosenNames
+      : null;
+  const names =
+    keep ?? allocateAgentTabNames(agent, tabIds.length, occupiedNames);
+  return tabIds.map((tabId, index) => {
+    const own = cwds[index] ?? cwd;
+    const worktree = worktrees[index];
+    return {
+      id: tabId,
+      kind: "terminal",
+      spaceId,
+      title: names[index],
+      agent: { ...agent, name: names[index] },
+      cwd: own,
+      paneTree: {
+        kind: "leaf",
+        id: agentLeafIds[index],
+        cwd: own,
+        ...(agentResumes[index] && {
+          agentResume: agentResumes[index],
+        }),
+      },
+      activeLeafId: agentLeafIds[index],
+      ...(worktree && { worktree }),
+    } satisfies TerminalTab;
+  });
 }
 
 export function adoptDetectedAgentIdentity(
@@ -1123,7 +1144,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       agent: AgentTabNameRequest,
       instances: AgentInstanceCount,
       agentResumes: Array<PersistedAgentResume | undefined> = [],
-      options: { spaceId?: string; activate?: boolean } = {},
+      options: {
+        spaceId?: string;
+        activate?: boolean;
+        names?: readonly string[];
+        cwds?: ReadonlyArray<string | undefined>;
+        worktrees?: ReadonlyArray<AgentWorktree | undefined>;
+      } = {},
     ) => {
       if (!Number.isInteger(instances) || instances < 1 || instances > 4) {
         throw new RangeError("Agent instance count must be between 1 and 4.");
@@ -1146,6 +1173,9 @@ export function useTabs(initial?: Partial<TerminalTab>) {
           agentLeafIds,
           agentResumes,
           occupiedNames: occupiedNamesInSpace(current, spaceId),
+          names: options.names,
+          cwds: options.cwds,
+          worktrees: options.worktrees,
         });
         return [...current, ...created];
       });

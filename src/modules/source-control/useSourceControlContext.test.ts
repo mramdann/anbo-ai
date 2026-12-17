@@ -8,6 +8,15 @@ describe("workspaceSourceControlPath", () => {
     );
   });
 
+  it("follows the worktree of the agent tab in front", () => {
+    expect(
+      workspaceSourceControlPath("C:/work/repo", "C:/work/repo-worktrees/Vega"),
+    ).toBe("C:/work/repo-worktrees/Vega");
+    expect(workspaceSourceControlPath("C:/work/repo", null)).toBe(
+      "C:/work/repo",
+    );
+  });
+
   it("does not inherit a cwd for an unconfigured space", () => {
     expect(workspaceSourceControlPath(null)).toBeNull();
   });

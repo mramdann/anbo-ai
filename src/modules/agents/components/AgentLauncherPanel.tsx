@@ -2,8 +2,10 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -34,6 +36,8 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  FolderOpenIcon,
+  GitBranchIcon,
   PencilEdit02Icon,
   PlayIcon,
   Refresh01Icon,
@@ -64,6 +68,8 @@ export function AgentLauncherPanel({
   const hydrated = usePreferencesStore((s) => s.hydrated);
   const [agentId, setAgentId] = useState<AgentLauncherId>("claude");
   const [instances, setInstances] = useState<AgentInstanceCount>(1);
+  // Where the agents work: this folder, or each in its own new worktree.
+  const [worktree, setWorktree] = useState(false);
   const [drafts, setDrafts] = useState<AgentLaunchCommands>(storedCommands);
   const hydratedRef = useRef(hydrated);
   const persistedRef = useRef(storedCommands);
@@ -231,6 +237,7 @@ export function AgentLauncherPanel({
       agent: selectedId,
       command: result.command,
       instances,
+      ...(worktree && { worktree: true }),
     });
   };
 
@@ -433,6 +440,14 @@ export function AgentLauncherPanel({
                   className="h-10 gap-1 rounded-xl rounded-l-none border-l border-primary-foreground/20 px-3 font-mono text-[12px]"
                 >
                   ×{instances}
+                  {worktree ? (
+                    <HugeiconsIcon
+                      icon={GitBranchIcon}
+                      size={12}
+                      strokeWidth={2}
+                      aria-label="in new worktrees"
+                    />
+                  ) : null}
                   <HugeiconsIcon
                     icon={ArrowDown01Icon}
                     size={12}
@@ -456,6 +471,21 @@ export function AgentLauncherPanel({
                       {count} {count === 1 ? "instance" : "instances"}
                     </DropdownMenuRadioItem>
                   ))}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-note text-muted-foreground">
+                  Work in
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={worktree ? "worktree" : "folder"}
+                  onValueChange={(value) => setWorktree(value === "worktree")}
+                >
+                  <DropdownMenuRadioItem value="folder">
+                    This folder
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="worktree">
+                    New worktree each
+                  </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -569,6 +599,48 @@ export function AgentLauncherPanel({
             </button>
           ))}
         </div>
+      </fieldset>
+
+      <fieldset className="mt-3">
+        <legend className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+          Work in
+        </legend>
+        <div className="grid grid-cols-2 gap-1">
+          {(
+            [
+              [false, "This folder", FolderOpenIcon],
+              [true, "New worktree", GitBranchIcon],
+            ] as const
+          ).map(([value, label, icon]) => (
+            <button
+              key={label}
+              type="button"
+              disabled={!hydrated}
+              aria-pressed={worktree === value}
+              onClick={() => setWorktree(value)}
+              title={
+                value
+                  ? "Each agent gets its own branch anbo/<name> in a folder beside the repository, from what is checked out here. Uncommitted changes stay here."
+                  : "The agents work in this folder"
+              }
+              className={cn(
+                "flex h-9 items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:pointer-events-none disabled:opacity-50",
+                worktree === value
+                  ? "border-primary/35 bg-primary/10 text-foreground"
+                  : "border-border/60 bg-background/30 text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              <HugeiconsIcon icon={icon} size={14} strokeWidth={1.75} />
+              {label}
+            </button>
+          ))}
+        </div>
+        {worktree ? (
+          <p className="mt-1.5 px-0.5 text-[11px] text-muted-foreground leading-snug">
+            Each agent works on its own branch anbo/&lt;name&gt;, beside the
+            repository. Uncommitted changes here do not go with it.
+          </p>
+        ) : null}
       </fieldset>
 
       <div className="mt-3">

@@ -1,0 +1,71 @@
+import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { leafIds } from "@/modules/terminal/lib/panes";
+import type { WorkspaceEnv } from "@/modules/workspace";
+import { useEffect, useRef } from "react";
+import { toast } from "sonner";
+import {
+  type AgentWorktree,
+  removalSummary,
+  removeAgentWorktree,
+  useAgentWorktrees,
+} from "./agentWorktree";
+
+type Held = { worktree: AgentWorktree; name: string; spaceId: string };
+
+/**
+ * Keeps the leaf -> worktree map in step with the tabs, and offers to remove
+ * an agent's worktree once its last tab closes. Nothing is removed unasked:
+ * the folder and its branch stay until the user says so, and git refuses
+ * while uncommitted work is in it.
+ */
+export function useWorktreeTabs(
+  tabs: readonly Tab[],
+  workspaceForSpace: (spaceId: string) => WorkspaceEnv,
+) {
+  const held = useRef(new Map<string, Held>());
+  const workspaceRef = useRef(workspaceForSpace);
+  workspaceRef.current = workspaceForSpace;
+
+  useEffect(() => {
+    const byLeaf: Record<number, AgentWorktree> = {};
+    const now = new Map<string, Held>();
+    for (const tab of tabs) {
+      if (tab.kind !== "terminal" || !tab.worktree) continue;
+      for (const id of leafIds(tab.paneTree)) byLeaf[id] = tab.worktree;
+      now.set(tab.worktree.path, {
+        worktree: tab.worktree,
+        name: tab.customTitle ?? tab.agent?.name ?? "Agent",
+        spaceId: tab.spaceId,
+      });
+    }
+    useAgentWorktrees.getState().sync(byLeaf);
+    for (const [path, gone] of held.current) {
+      if (!now.has(path))
+        offerRemoval(gone, workspaceRef.current(gone.spaceId));
+    }
+    held.current = now;
+  }, [tabs]);
+}
+
+function offerRemoval({ worktree, name }: Held, workspace: WorkspaceEnv) {
+  toast(`${name}'s worktree is kept`, {
+    description: `${worktree.branch} in ${worktree.path}`,
+    duration: 15_000,
+    action: {
+      label: "Remove",
+      onClick: () => {
+        void removeAgentWorktree(worktree.path, workspace).then(
+          (removal) =>
+            toast.success(`Removed ${name}'s worktree`, {
+              description: removalSummary(worktree, removal),
+            }),
+          (error) =>
+            toast.error(`${name}'s worktree is kept`, {
+              description: String(error),
+              duration: 15_000,
+            }),
+        );
+      },
+    },
+  });
+}

@@ -349,7 +349,12 @@ dormant one, so never start another in its place.
 rather than typing over a running task. On a busy machine an agent can take a
 long message in more slowly than your timeout: the result then says
 `delivery: "typing"`, and Anbo finishes typing it and presses Enter itself, so
-do not send it again. `agent_spawn` starts a new one; once a CLI you spawned
+do not send it again. `agent_spawn` starts a new one; with `worktree: true` it
+works in its own git worktree, a branch `anbo/<its name>` in a folder beside
+the repository, so agents changing the same repository do not overwrite each
+other (`agent_list` shows each one's `worktree`; uncommitted changes in the
+workspace do not go with it, and its commits stay on its branch for the user
+to merge). Once a CLI you spawned
 has ended, its terminal stays in `terminal_list` as yours and `terminal_close`
 closes it. One stuck at a question of its own, such as an update or trust
 prompt, never takes `/exit`: `terminal_close` with `force: true` on its

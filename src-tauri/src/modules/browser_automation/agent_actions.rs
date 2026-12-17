@@ -161,8 +161,23 @@ fn validate_params(method: &str, params: &mut Value) -> Result<u64, (String, Str
                     "agent contains control characters".to_string(),
                 ));
             }
+            if params
+                .get("worktree")
+                .is_some_and(|worktree| !worktree.is_boolean())
+            {
+                return Err((
+                    error_codes::INVALID_REQUEST.to_string(),
+                    "worktree must be true or false".to_string(),
+                ));
+            }
             let timeout = clamped_integer(params, "timeout", 100, MAX_HELD_MS)?.unwrap_or(15_000);
-            Ok(timeout + 2_000)
+            // Making a worktree checks out the repository first.
+            let checkout = if params.get("worktree") == Some(&Value::Bool(true)) {
+                60_000
+            } else {
+                0
+            };
+            Ok(timeout + 2_000 + checkout)
         }
         "agent_read" | "terminal_read" => {
             optional_bounded_string(params, "cursor", MAX_CURSOR_BYTES)?;
@@ -334,6 +349,19 @@ mod tests {
             json!({ "workspace": "C:/repo", "agent": "custom:sample-cli" })
         )
         .is_ok());
+        // A worktree is a yes or no, and its checkout gets more time.
+        assert_eq!(
+            check(
+                "agent_spawn",
+                json!({ "workspace": "C:/repo", "agent": "claude", "worktree": true })
+            ),
+            Ok(77_000)
+        );
+        assert!(check(
+            "agent_spawn",
+            json!({ "workspace": "C:/repo", "agent": "claude", "worktree": "yes" })
+        )
+        .is_err());
         assert!(check(
             "agent_send",
             json!({ "workspace": "C:/repo", "agentId": "agent:one:1", "message": "bad\u{0007}" })

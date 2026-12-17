@@ -1,24 +1,31 @@
 import { basename } from "@/lib/path";
 import {
+  type AgentTabIdentity,
+  allocateAgentTabNames,
+  normalizeAgentTabIdentity,
+} from "@/modules/agents/lib/agentTabName";
+import {
+  type AgentWorktree,
+  normalizeAgentWorktree,
+} from "@/modules/agents/lib/agentWorktree";
+import {
   type AgentResumeState,
   createAgentRestoreFallback,
   normalizePersistedAgentResume,
   type PersistedAgentResume,
 } from "@/modules/agents/lib/resume";
-import { savedExternalBrowser, type ExternalBrowser } from "@/modules/browser/external/model";
 import {
-  allocateAgentTabNames,
-  normalizeAgentTabIdentity,
-  type AgentTabIdentity,
-} from "@/modules/agents/lib/agentTabName";
+  type ExternalBrowser,
+  savedExternalBrowser,
+} from "@/modules/browser/external/model";
+import { isTabLayoutKey, tabLayoutKey } from "@/modules/tabs/lib/tabLayoutKey";
 import type {
+  BrowserTab,
   EditorTab,
   MarkdownTab,
-  BrowserTab,
   Tab,
   TerminalTab,
 } from "@/modules/tabs/lib/useTabs";
-import { isTabLayoutKey, tabLayoutKey } from "@/modules/tabs/lib/tabLayoutKey";
 import {
   adoptLeafAgentResume,
   isLeaf,
@@ -46,6 +53,7 @@ export type SerializedTab = SerializedTabKey &
         blocks?: boolean;
         customTitle?: string;
         agent?: AgentTabIdentity;
+        worktree?: AgentWorktree;
       }
     | { kind: "editor"; path: string }
     | { kind: "browser"; url: string; external?: ExternalBrowser }
@@ -156,11 +164,23 @@ function serializeTab(tab: Tab): SerializedTab | null {
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
         ...(tab.agent && { agent: tab.agent }),
+        ...(tab.worktree && { worktree: tab.worktree }),
       };
     case "editor":
       return { kind: "editor", key: tabLayoutKey(tab), path: tab.path };
     case "browser":
-      return { kind: "browser", key: tabLayoutKey(tab), url: tab.url, ...(tab.external && { external: savedExternalBrowser(tab.external) ?? { browser: "chrome", profileId: "", name: "Reconnect profile" } }) };
+      return {
+        kind: "browser",
+        key: tabLayoutKey(tab),
+        url: tab.url,
+        ...(tab.external && {
+          external: savedExternalBrowser(tab.external) ?? {
+            browser: "chrome",
+            profileId: "",
+            name: "Reconnect profile",
+          },
+        }),
+      };
     case "markdown":
       return { kind: "markdown", key: tabLayoutKey(tab), path: tab.path };
     default:
@@ -236,6 +256,7 @@ function hydrateTab(
     case "terminal": {
       const { tree, activeLeafId, firstLeafCwd } = hydrateTree(s.tree, allocId);
       const agent = normalizeAgentTabIdentity(s.agent);
+      const worktree = normalizeAgentWorktree(s.worktree);
       const fallback = agent
         ? createAgentRestoreFallback(agent.launcherId)
         : undefined;
@@ -258,6 +279,7 @@ function hydrateTab(
         ...(s.blocks && { blocks: true }),
         ...(s.customTitle !== undefined && { customTitle: s.customTitle }),
         ...(agent && { agent }),
+        ...(worktree && { worktree }),
       } satisfies TerminalTab;
     }
     case "editor":
@@ -279,7 +301,14 @@ function hydrateTab(
         cold: true,
         title: titleFromUrl(s.url),
         url: s.url,
-        ...(s.external && { external: savedExternalBrowser(s.external) ?? { browser: "chrome", profileId: "", name: "Reconnect profile" }, loading: false }),
+        ...(s.external && {
+          external: savedExternalBrowser(s.external) ?? {
+            browser: "chrome",
+            profileId: "",
+            name: "Reconnect profile",
+          },
+          loading: false,
+        }),
       } satisfies BrowserTab;
     case "markdown":
       return {

@@ -5,6 +5,8 @@ import { useSourceControl } from "./useSourceControl";
 
 type Params = {
   explorerRoot: string | null;
+  /** The worktree of the agent tab in front, if it works in one. */
+  agentWorktree?: string | null;
   cycleSidebarView: (view: SidebarViewId) => void;
   openCommitHistoryTab: (args: {
     repoRoot: string;
@@ -14,20 +16,27 @@ type Params = {
 
 export function workspaceSourceControlPath(
   explorerRoot: string | null,
+  agentWorktree?: string | null,
 ): string | null {
-  return explorerRoot;
+  return agentWorktree || explorerRoot;
 }
 
 /**
  * Keeps source control scoped to the configured workspace root. Terminal `cd`
- * and editor selection must not move the repository context away from it.
+ * and editor selection must not move the repository context away from it; an
+ * agent working in its own worktree does, while its tab is in front, since
+ * its changes and branch live there and nowhere else.
  */
 export function useSourceControlContext({
   explorerRoot,
+  agentWorktree,
   cycleSidebarView,
   openCommitHistoryTab,
 }: Params) {
-  const sourceControlContextPath = workspaceSourceControlPath(explorerRoot);
+  const sourceControlContextPath = workspaceSourceControlPath(
+    explorerRoot,
+    agentWorktree,
+  );
   const sourceControl = useSourceControl(sourceControlContextPath, true);
 
   const toggleSourceControl = useCallback(() => {
