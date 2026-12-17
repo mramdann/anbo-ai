@@ -9,6 +9,7 @@ import {
   Image01Icon,
   Loading03Icon,
   MusicNote01Icon,
+  PlayListAddIcon,
   StopIcon,
   Video01Icon,
 } from "@hugeicons/core-free-icons";
@@ -578,7 +579,11 @@ export function ThreadComposer({
     return true;
   };
 
-  const canSend = !!composeMessage(text, attachments) && !sending;
+  const hasMessage = !!composeMessage(text, attachments);
+  const canSend = hasMessage && !sending;
+  // As T3: while the agent works, Stop takes the send button's place until
+  // there is something to queue.
+  const stopInPlace = working && !hasMessage && !sending;
 
   // T3's shortcuts while the composer has focus: Ctrl+Shift+M the model,
   // Ctrl+Shift+A the permissions, Ctrl+Shift+, and . the effort.
@@ -1050,7 +1055,7 @@ export function ThreadComposer({
               signal={modelSignal}
             />
           </div>
-          {working ? (
+          {stopInPlace ? (
             forceStop ? (
               <button
                 type="button"
@@ -1079,25 +1084,32 @@ export function ThreadComposer({
                 <HugeiconsIcon icon={StopIcon} size={13} />
               </button>
             )
-          ) : null}
-          <button
-            type="button"
-            onClick={(event) => void send(event.ctrlKey)}
-            disabled={!canSend}
-            aria-label={working ? "Queue" : "Send"}
-            title={
-              working
-                ? "Queue it for after this turn (Enter). Ctrl+Enter sends it now."
-                : "Send (Enter). Alt+Enter sends and opens the next thread."
-            }
-            className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"
-          >
-            <HugeiconsIcon
-              icon={sending ? Loading03Icon : ArrowUp02Icon}
-              size={15}
-              className={sending ? "motion-safe:animate-spin" : undefined}
-            />
-          </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(event) => void send(event.ctrlKey)}
+              disabled={!canSend}
+              aria-label={working ? "Queue" : "Send"}
+              title={
+                working
+                  ? "Queue it for after this turn (Enter). Ctrl+click or Ctrl+Enter sends it now."
+                  : "Send (Enter). Alt+Enter sends and opens the next thread."
+              }
+              className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"
+            >
+              <HugeiconsIcon
+                icon={
+                  sending
+                    ? Loading03Icon
+                    : working
+                      ? PlayListAddIcon
+                      : ArrowUp02Icon
+                }
+                size={15}
+                className={sending ? "motion-safe:animate-spin" : undefined}
+              />
+            </button>
+          )}
         </div>
       </div>
     </div>
