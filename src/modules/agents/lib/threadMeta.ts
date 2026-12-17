@@ -16,7 +16,48 @@ export type ThreadMeta = {
   snoozedUntil?: number;
   /** When it was archived: its tab was closed and it lists with the past. */
   archivedAt?: number;
+  /** Side chats asked beside it (round 175), oldest first. */
+  sideChats?: SideChatRef[];
 };
+
+/** A side chat: a fork of the thread's session that answers beside it. */
+export type SideChatRef = {
+  id: string;
+  /** Known once Claude Code started its fork. */
+  sessionId?: string;
+  /** Its first question. */
+  title: string;
+  createdAt: number;
+};
+
+/** The most side chats one thread keeps; the oldest go first. */
+const MAX_SIDE_CHATS = 30;
+
+function tidySideChats(list: unknown): SideChatRef[] | undefined {
+  if (!Array.isArray(list)) return undefined;
+  const kept = list
+    .filter(
+      (entry): entry is SideChatRef =>
+        !!entry &&
+        typeof entry === "object" &&
+        typeof entry.id === "string" &&
+        entry.id.length > 0 &&
+        entry.id.length <= 64 &&
+        typeof entry.title === "string" &&
+        typeof entry.createdAt === "number" &&
+        (entry.sessionId === undefined ||
+          (typeof entry.sessionId === "string" &&
+            /^[0-9a-f-]{36}$/i.test(entry.sessionId))),
+    )
+    .map((entry) => ({
+      id: entry.id,
+      ...(entry.sessionId && { sessionId: entry.sessionId }),
+      title: entry.title.trim().slice(0, 200) || "Side chat",
+      createdAt: entry.createdAt,
+    }))
+    .slice(-MAX_SIDE_CHATS);
+  return kept.length > 0 ? kept : undefined;
+}
 
 export type ThreadKey = string;
 
@@ -43,6 +84,9 @@ type ThreadMetaState = {
   snooze: (key: ThreadKey, until: number | null) => void;
   setArchived: (key: ThreadKey, archived: boolean) => void;
   noteAutoTitle: (key: ThreadKey, title: string | null | undefined) => void;
+  addSideChat: (key: ThreadKey, chat: SideChatRef) => void;
+  setSideChatSession: (key: ThreadKey, id: string, sessionId: string) => void;
+  removeSideChat: (key: ThreadKey, id: string) => void;
 };
 
 function tidy(entry: ThreadMeta): ThreadMeta | null {
@@ -52,6 +96,8 @@ function tidy(entry: ThreadMeta): ThreadMeta | null {
   if (entry.snoozedUntil && entry.snoozedUntil > Date.now())
     next.snoozedUntil = entry.snoozedUntil;
   if (entry.archivedAt) next.archivedAt = entry.archivedAt;
+  const sideChats = tidySideChats(entry.sideChats);
+  if (sideChats) next.sideChats = sideChats;
   return Object.keys(next).length > 0 ? next : null;
 }
 
@@ -114,6 +160,22 @@ export const useThreadMeta = create<ThreadMetaState>((set, get) => {
       update(key, {
         archivedAt: archived ? Date.now() : undefined,
         ...(archived && { pinnedAt: undefined, snoozedUntil: undefined }),
+      }),
+    addSideChat: (key, chat) =>
+      update(key, {
+        sideChats: [...(get().meta[key]?.sideChats ?? []), chat],
+      }),
+    setSideChatSession: (key, id, sessionId) =>
+      update(key, {
+        sideChats: (get().meta[key]?.sideChats ?? []).map((chat) =>
+          chat.id === id ? { ...chat, sessionId } : chat,
+        ),
+      }),
+    removeSideChat: (key, id) =>
+      update(key, {
+        sideChats: (get().meta[key]?.sideChats ?? []).filter(
+          (chat) => chat.id !== id,
+        ),
       }),
     noteAutoTitle: (key, title) => {
       const clean = title?.trim();

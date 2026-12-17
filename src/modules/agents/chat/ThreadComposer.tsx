@@ -46,6 +46,13 @@ import {
   sendThreadMessage,
   type ThreadAgent,
 } from "./threadInput";
+import { sideQuestion } from "./sideChat";
+
+/** Anbo's own commands for a side chat, ahead of the CLI's. */
+const SIDE_COMMANDS = [
+  { name: "/btw", hint: "Ask a side question in a chat beside this one" },
+  { name: "/side", hint: "Open a side chat beside this one" },
+];
 
 const MAX_MESSAGE_CHARS = 8_000;
 const MAX_ATTACHMENTS = 20;
@@ -98,6 +105,7 @@ export function ThreadComposer({
   insert,
   offline = false,
   compactHint = false,
+  onSideChat,
 }: {
   agent: ThreadAgent;
   name: string;
@@ -136,6 +144,8 @@ export function ThreadComposer({
   /** The session sat idle a long while with a large context: compacting
    *  first saves reading it all again. */
   compactHint?: boolean;
+  /** `/btw` and `/side`: a question for a side chat, which may be empty. */
+  onSideChat?: (question: string) => void;
 }) {
   const [text, setText] = useState(() => draftOf(leafId).text);
   const [focused, setFocused] = useState(true);
@@ -323,7 +333,7 @@ export function ThreadComposer({
       const query = token.query.toLowerCase();
       // Claude's own list, skills included, once it has answered; the
       // short list before that and for Codex.
-      const listed =
+      let listed =
         agent === "claude" && catalog.commands.length
           ? catalog.commands.map((command) => ({
               name: `/${command.name}`,
@@ -332,6 +342,7 @@ export function ThreadComposer({
                 : command.description,
             }))
           : SLASH_COMMANDS[agent];
+      if (onSideChat) listed = [...SIDE_COMMANDS, ...listed];
       const starts = listed.filter((command) =>
         command.name.slice(1).toLowerCase().startsWith(query),
       );
@@ -420,6 +431,13 @@ export function ThreadComposer({
   };
 
   const send = async (now = false): Promise<boolean> => {
+    // A side question goes to a side chat, not to the agent.
+    const side = onSideChat ? sideQuestion(text) : null;
+    if (side !== null && onSideChat) {
+      onSideChat(side ? composeMessage(side, attachments) : "");
+      clearDraft();
+      return true;
+    }
     const message = composeMessage(text, attachments);
     if (!message || sending) return false;
     if (offline) {

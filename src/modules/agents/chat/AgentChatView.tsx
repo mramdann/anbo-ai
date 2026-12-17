@@ -5,22 +5,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
-import { ptyIdForLeaf, readTerminalScreen } from "@/modules/terminal";
+import { readTerminalScreen } from "@/modules/terminal";
 import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
   ComputerTerminal01Icon,
   GitBranchIcon,
   GitPullRequestIcon,
   MoreHorizontalIcon,
   Search01Icon,
+  SidebarRightIcon,
   ViewIcon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { toast } from "sonner";
-import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   type AgentUsage,
@@ -45,15 +43,12 @@ import { type ThreadKey, threadKey, useThreadMeta } from "../lib/threadMeta";
 import { useAgentResumeStatus } from "../store/agentResumeStatus";
 import { useAgentStore } from "../store/agentStore";
 import {
-  applyBatch,
   buildTurns,
-  type ChatBatch,
   type ChatItem,
   type ChatList,
   latestTodos,
   modelLabel,
   pendingQuestion,
-  type SubagentMeta,
 } from "./chatItems";
 import {
   AttentionBanner,
@@ -62,6 +57,20 @@ import {
   TodoCard,
 } from "./ThreadCards";
 import { ThreadComposer } from "./ThreadComposer";
+import {
+  type PanelState,
+  SubagentThread,
+  ThreadSidePanel,
+  usePanelBusy,
+} from "./ThreadSidePanel";
+import { startSideChat } from "./sideChat";
+import {
+  type Load,
+  ScrollToEnd,
+  type ThreadProps,
+  useChatTranscript,
+  useStickToBottom,
+} from "./threadTranscript";
 import { effortLabel } from "./modelChoices";
 import { revealItem, ThreadFindBar, ThreadRail } from "./ThreadNav";
 import {
@@ -95,122 +104,10 @@ import {
   terminalPromptOf,
 } from "./threadInput";
 
-type Props = {
-  leafId: number;
-  spaceId: string;
-  agent: "claude" | "codex";
-  /** Unknown until the agent's first answer writes its transcript. */
-  sessionId: string | null;
-  /** A fork with no session of its own yet reads the one it came from. */
-  forkedFrom?: string | null;
-  accountDir: string | null;
-  cwd: string | null;
-  className?: string;
-};
+type Props = ThreadProps;
 
 /** Turns drawn at first; older ones come in steps of the same size. */
 const PAGE = 40;
-
-type Load = "loading" | "ready" | "waiting";
-
-/**
- * Follows a transcript while mounted: the session's own, or with `subagent`
- * the transcript of the subagent that tool call started. The watch is started
- * again when the agent's process changes, since closing a PTY ends its
- * watches.
- */
-function useChatTranscript(
-  props: Props,
-  processKey: number | undefined,
-  subagent: string | null = null,
-) {
-  const { leafId, agent, accountDir, cwd } = props;
-  const sessionId = props.sessionId ?? props.forkedFrom ?? null;
-  const [list, setList] = useState<ChatList>({ items: [], truncated: false });
-  const [load, setLoad] = useState<Load>("loading");
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: processKey restarts the watch on purpose
-  useEffect(() => {
-    if (!cwd || !sessionId) {
-      setList({ items: [], truncated: false });
-      setLoad("waiting");
-      return;
-    }
-    let disposed = false;
-    let key: string | null = null;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    setList({ items: [], truncated: false });
-    setLoad("loading");
-
-    const start = (attempt: number) => {
-      if (disposed) return;
-      const ptyId = ptyIdForLeaf(leafId);
-      const again = () => {
-        retry = setTimeout(
-          () => start(attempt + 1),
-          Math.min(10_000, 1_000 * (attempt + 1)),
-        );
-      };
-      if (ptyId === null) {
-        again();
-        return;
-      }
-      const current = crypto.randomUUID();
-      key = current;
-      const channel = new Channel<ChatBatch>();
-      channel.onmessage = (batch) => {
-        if (disposed || key !== current) return;
-        setList((previous) => applyBatch(previous, batch));
-        setLoad("ready");
-      };
-      const watch = subagent
-        ? invoke("anbo_watch_agent_subchat", {
-            key: current,
-            ptyId,
-            cwd,
-            sessionId,
-            accountDir,
-            toolUseId: subagent,
-            onBatch: channel,
-          })
-        : invoke("anbo_watch_agent_chat", {
-            key: current,
-            ptyId,
-            cwd,
-            agent,
-            sessionId,
-            accountDir,
-            onBatch: channel,
-          });
-      watch
-        .then(() => {
-          if (disposed || key !== current) {
-            void invoke("anbo_unwatch_agent_chat", { key: current }).catch(
-              () => {},
-            );
-            return;
-          }
-          setLoad("ready");
-        })
-        .catch(() => {
-          if (disposed || key !== current) return;
-          key = null;
-          // Before its first answer a session has no transcript yet, and a
-          // subagent's file comes a moment after its call.
-          setLoad("waiting");
-          again();
-        });
-    };
-    start(0);
-    return () => {
-      disposed = true;
-      clearTimeout(retry);
-      if (key) void invoke("anbo_unwatch_agent_chat", { key }).catch(() => {});
-    };
-  }, [leafId, agent, sessionId, accountDir, cwd, processKey, subagent]);
-
-  return { list, load };
-}
 
 /** How often the terminal is read for a menu while the agent may wait. */
 const PROMPT_POLL_MS = 600;
@@ -305,42 +202,6 @@ const resumePlans = new Map<
   number,
   { at: number; timer: ReturnType<typeof setTimeout> }
 >();
-
-/** Keeps a scroller at its bottom while the user has not scrolled up. */
-function useStickToBottom() {
-  const scroller = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
-  const [away, setAway] = useState(false);
-  // After every render: while stuck to the end, new rows stay in view.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (element && stick.current) element.scrollTop = element.scrollHeight;
-  });
-  return {
-    scroller,
-    away,
-    onScroll: (event: React.UIEvent<HTMLDivElement>) => {
-      const element = event.currentTarget;
-      const atEnd =
-        element.scrollHeight - element.scrollTop - element.clientHeight < 48;
-      stick.current = atEnd;
-      setAway(!atEnd);
-    },
-    toEnd: () => {
-      stick.current = true;
-      setAway(false);
-      const element = scroller.current;
-      if (element) element.scrollTop = element.scrollHeight;
-    },
-    /** Puts the scroller back where the user left it. */
-    restore: (top: number) => {
-      stick.current = false;
-      setAway(true);
-      const element = scroller.current;
-      if (element) element.scrollTop = top;
-    },
-  };
-}
 
 /** A limit's window, what it used and when it resets, as a sentence. */
 function limitLine(limit: AgentUsage["limits"][number], now: number): string {
@@ -504,6 +365,9 @@ function ThreadHeader({
   onToolView,
   onFind,
   onShowTerminal,
+  panelOpen,
+  panelBusy,
+  onPanel,
 }: {
   agent: string;
   name: string;
@@ -520,6 +384,10 @@ function ThreadHeader({
   onToolView: (view: ToolView) => void;
   onFind: () => void;
   onShowTerminal: () => void;
+  panelOpen: boolean;
+  /** Subagents and side chats at work. */
+  panelBusy: number;
+  onPanel: () => void;
 }) {
   const view =
     TOOL_VIEWS.find((entry) => entry.view === toolView) ?? TOOL_VIEWS[0];
@@ -631,6 +499,24 @@ function ThreadHeader({
       </button>
       <button
         type="button"
+        onClick={onPanel}
+        aria-label="Subagents and side chats"
+        aria-pressed={panelOpen}
+        title={`Subagents and side chats${panelBusy ? `: ${panelBusy} at work` : ""} (Ctrl+Alt+B)`}
+        className={cn(
+          "relative grid size-6 shrink-0 place-items-center rounded-md hover:bg-accent hover:text-foreground",
+          panelOpen ? "bg-accent text-foreground" : "text-muted-foreground",
+        )}
+      >
+        <HugeiconsIcon icon={SidebarRightIcon} size={13} />
+        {panelBusy ? (
+          <span className="-right-0.5 -top-0.5 absolute grid h-3 min-w-3 place-items-center rounded-full bg-primary px-0.5 text-[9px] text-primary-foreground leading-none">
+            {panelBusy}
+          </span>
+        ) : null}
+      </button>
+      <button
+        type="button"
         onClick={onShowTerminal}
         title="Show this agent's terminal"
         className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -736,90 +622,6 @@ function EmptyState({
 /** How long a sent message may go unanswered before the thread says so. */
 const QUIET_AFTER_MS = 15_000;
 
-function ScrollToEnd({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="-translate-x-1/2 absolute bottom-2 left-1/2 z-10 inline-flex items-center gap-1 rounded-full border border-border/70 bg-popover px-2.5 py-1 text-chrome text-muted-foreground shadow-md hover:text-foreground"
-    >
-      <HugeiconsIcon icon={ArrowDown01Icon} size={12} />
-      Latest
-    </button>
-  );
-}
-
-function SubagentThread({
-  props,
-  processKey,
-  item,
-  parentName,
-  onBack,
-}: {
-  props: Props;
-  processKey: number | undefined;
-  item: ChatItem;
-  parentName: string;
-  onBack: () => void;
-}) {
-  const meta = item.meta as SubagentMeta;
-  const { list, load } = useChatTranscript(props, processKey, item.id);
-  const turns = useMemo(() => buildTurns(list.items), [list.items]);
-  const running = item.status === "running";
-  const { scroller, away, onScroll, toEnd } = useStickToBottom();
-  return (
-    <>
-      <div className="flex h-9 shrink-0 items-center gap-2 border-border/50 border-b px-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <HugeiconsIcon icon={ArrowLeft01Icon} size={12} />
-          {parentName}
-        </button>
-        <span className="min-w-0 truncate text-body text-foreground">
-          {meta.description || "Subagent"}
-        </span>
-        {meta.agentType ? (
-          <span className="shrink-0 text-chrome text-muted-foreground">
-            · {meta.agentType}
-          </span>
-        ) : null}
-      </div>
-      <div className="relative min-h-0 flex-1">
-        <div
-          ref={scroller}
-          onScroll={onScroll}
-          className="panel-scrollbar h-full overflow-y-auto"
-        >
-          <div className="mx-auto w-full max-w-[46rem] px-5 py-5">
-            {load !== "ready" && list.items.length === 0 ? (
-              <div className="py-16 text-center text-chrome text-muted-foreground">
-                {load === "loading"
-                  ? "Reading the subagent's work…"
-                  : "The subagent's work shows here once it starts."}
-              </div>
-            ) : null}
-            <ThreadTimeline
-              turns={turns}
-              cwd={props.cwd}
-              working={running}
-              onOpenSubagent={() => {}}
-            />
-          </div>
-        </div>
-        {away ? <ScrollToEnd onClick={toEnd} /> : null}
-      </div>
-      <div className="mx-auto w-full max-w-[46rem] px-5 pb-4">
-        <div className="rounded-xl border border-border/60 bg-card/40 px-3 py-2 text-chrome text-muted-foreground">
-          This subagent runs on its own. Its result goes back to {parentName}.
-        </div>
-      </div>
-    </>
-  );
-}
-
 export default function AgentChatView(props: Props) {
   const { leafId, spaceId, agent, cwd, className } = props;
   const session = useAgentStore((s) => s.sessions[leafId]);
@@ -827,6 +629,8 @@ export default function AgentChatView(props: Props) {
   const { list, load } = useChatTranscript(props, session?.startedAt);
   const name = session?.name || displayAgent(agent);
   const [subagent, setSubagent] = useState<string | null>(null);
+  const [panel, setPanel] = useState<PanelState | null>(null);
+  const panelBusy = usePanelBusy(agent, props.sessionId, leafId, list.items);
   // Claude's status line names its model and effort as they are now, also
   // after a resume; the transcript is the fallback when there is no tap.
   const tapped = useAgentUsageStore((s) =>
@@ -1230,6 +1034,51 @@ export default function AgentChatView(props: Props) {
     event.clipboardData.setData("text/plain", parts.join("\n\n"));
   };
 
+  // The side panel: subagents at work, and side chats (round 175).
+  const togglePanel = () =>
+    setPanel((open) =>
+      open
+        ? null
+        : {
+            tab:
+              list.items.some((item) => item.meta?.kind === "subagent") ||
+              agent !== "claude"
+                ? "subagents"
+                : "side",
+          },
+    );
+  // Side chats fork this thread's Claude session.
+  const sideChats = agent === "claude" && !!props.sessionId && !!cwd;
+  const openSideChat = (question: string) => {
+    if (!question || !props.sessionId || !cwd) {
+      setPanel({ tab: "side", side: "new" });
+      return;
+    }
+    const id = startSideChat({
+      threadKey: threadKey(agent, props.sessionId, leafId),
+      cwd,
+      parentSessionId: props.sessionId,
+      text: question,
+      model,
+      effort,
+      accountDir: props.accountDir,
+    });
+    setPanel({ tab: "side", side: id });
+  };
+  const askInSideChat = (text: string) =>
+    setPanel({
+      tab: "side",
+      side: "new",
+      seed: {
+        text: text
+          .trim()
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n"),
+        at: Date.now(),
+      },
+    });
+
   const showTerminal = () => {
     showTerminalFor(leafId, true);
     // The answer is typed there, so the terminal takes the keys.
@@ -1247,6 +1096,16 @@ export default function AgentChatView(props: Props) {
       ref={section}
       data-agent-thread=""
       onKeyDown={(event) => {
+        if (
+          event.ctrlKey &&
+          event.altKey &&
+          !event.shiftKey &&
+          event.key.toLowerCase() === "b"
+        ) {
+          event.preventDefault();
+          togglePanel();
+          return;
+        }
         if (
           event.altKey &&
           (event.key === "PageUp" || event.key === "PageDown")
@@ -1305,230 +1164,264 @@ export default function AgentChatView(props: Props) {
       onCopy={copyAsMarkdown}
       aria-label={`Thread with ${name}`}
       className={cn(
-        "@container/thread flex min-h-0 flex-col bg-background",
+        "@container/thread relative flex min-h-0 flex-row bg-background",
         className,
       )}
     >
-      {subagentItem?.meta?.kind === "subagent" ? (
-        <SubagentThread
-          props={props}
-          processKey={session?.startedAt}
-          item={subagentItem}
-          parentName={name}
-          onBack={() => setSubagent(null)}
-        />
-      ) : (
-        <>
-          <ThreadHeader
-            agent={agent}
-            name={name}
-            leafId={leafId}
-            sessionId={props.sessionId}
-            forkPending={!props.sessionId && !!props.forkedFrom}
-            accountDir={props.accountDir}
-            model={model}
-            effort={effort}
-            status={status}
-            info={list.info}
-            toolView={toolView}
-            onToolView={(view) => {
-              lastToolView = view;
-              setToolView(view);
-            }}
-            onFind={() => setFinding(true)}
-            onShowTerminal={showTerminal}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {subagentItem?.meta?.kind === "subagent" ? (
+          <SubagentThread
+            props={props}
+            processKey={session?.startedAt}
+            item={subagentItem}
+            parentName={name}
+            onBack={() => setSubagent(null)}
           />
-          {finding ? (
-            <ThreadFindBar
-              key={findSeed}
-              initialQuery={findSeed}
-              items={list.items}
-              onReveal={reveal}
-              onClose={() => {
-                setFinding(false);
-                section.current
-                  ?.querySelector<HTMLTextAreaElement>("[data-thread-composer]")
-                  ?.focus({ preventScroll: true });
-              }}
-            />
-          ) : null}
-          <div className="relative min-h-0 flex-1">
-            <div
-              ref={scroller}
-              onScroll={keepPlace}
-              className="panel-scrollbar h-full overflow-y-auto"
-            >
-              <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-5 px-5 py-5">
-                {list.truncated || hidden > 0 ? (
-                  <div className="flex justify-center">
-                    {hidden > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setShown((count) => count + PAGE)}
-                        className="rounded-md px-2 py-1 text-note text-muted-foreground hover:bg-accent hover:text-foreground"
-                      >
-                        Show earlier messages
-                      </button>
-                    ) : (
-                      <span className="text-note text-muted-foreground">
-                        Earlier messages are in the terminal's history
-                      </span>
-                    )}
-                  </div>
-                ) : null}
-                {load !== "ready" && list.items.length === 0 ? (
-                  <EmptyState
-                    load={load}
-                    name={name}
-                    agent={agent}
-                    quiet={quiet}
-                    offline={offline}
-                    onShowTerminal={showTerminal}
-                  />
-                ) : null}
-                <ThreadTimeline
-                  turns={turns}
-                  cwd={cwd}
-                  working={working}
-                  toolView={toolView}
-                  liveTail={liveTail}
-                  noteActions={noteActions}
-                  onOpenSubagent={(item) => setSubagent(item.id)}
-                  onQuote={(text) => setInsert({ text, at: Date.now() })}
-                  branch={branch}
-                />
-                <QueuedBubbles texts={queuedTexts} />
-              </div>
-            </div>
-            <ThreadRail prompts={prompts} current={railAt} onGo={reveal} />
-            {away ? <ScrollToEnd onClick={toEnd} /> : null}
-          </div>
-          <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-2 px-5 pb-4">
-            <span className="sr-only" aria-live="polite">
-              {announce}
-            </span>
-            {reading ? (
-              <div className="flex justify-center">
-                <ReadAloudBar />
-              </div>
-            ) : null}
-            <BackgroundLine items={background} cwd={cwd} />
-            {list.info?.goal ? (
-              <GoalRow
-                goal={list.info.goal}
-                disabled={offline || waiting}
-                onClear={() => void say("/goal clear").catch(() => {})}
-              />
-            ) : null}
-            {mcpSignIn ? (
-              <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-chrome text-foreground/90">
-                <span className="min-w-0 flex-1">
-                  The MCP server {mcpSignIn} needs you to sign in before {name}{" "}
-                  can use it.
-                </span>
-                <button
-                  type="button"
-                  disabled={offline || waiting}
-                  onClick={() => {
-                    void say("/mcp").catch(() => {});
-                    showTerminal();
-                  }}
-                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent disabled:opacity-40"
-                >
-                  <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
-                  Sign in (/mcp)
-                </button>
-              </div>
-            ) : null}
-            {problem ? (
-              <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-chrome text-foreground/90">
-                <span className="min-w-0 flex-1">
-                  {problem === "missing"
-                    ? `${displayAgent(agent)} is not installed here, or its folder is not on PATH. Install it, then open a new tab.`
-                    : `${displayAgent(agent)} is not signed in. Sign in from its terminal.`}
-                </span>
-                {problem === "signin" ? (
-                  <button
-                    type="button"
-                    onClick={noteActions.onSignIn}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent"
-                  >
-                    <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
-                    Sign in
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={showTerminal}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent"
-                  >
-                    <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
-                    Show terminal
-                  </button>
-                )}
-              </div>
-            ) : null}
-            {todos ? <TodoCard todos={todos} /> : null}
-            {question && showQuestion ? (
-              <QuestionCard
-                leafId={leafId}
-                name={name}
-                item={question.item}
-                meta={question.meta}
-                onShowTerminal={showTerminal}
-              />
-            ) : prompt ? (
-              <PromptCard
-                leafId={leafId}
-                name={name}
-                prompt={prompt}
-                pending={pending}
-                mode={mode}
-                onShowTerminal={showTerminal}
-              />
-            ) : attention ? (
-              <AttentionBanner name={name} onShowTerminal={showTerminal} />
-            ) : offline ? (
-              <NotRunning
-                name={name}
-                onShowTerminal={showTerminal}
-                onResume={
-                  props.sessionId
-                    ? () => threadActions()?.restartThread(leafId)
-                    : undefined
-                }
-              />
-            ) : null}
-            <ThreadComposer
+        ) : (
+          <>
+            <ThreadHeader
               agent={agent}
               name={name}
-              spaceId={spaceId}
               leafId={leafId}
-              cwd={cwd}
-              working={working}
-              waiting={waiting}
-              onDecline={decline}
+              sessionId={props.sessionId}
+              forkPending={!props.sessionId && !!props.forkedFrom}
+              accountDir={props.accountDir}
               model={model}
               effort={effort}
-              modelMenu={
-                prompt && isModelPrompt(prompt)
-                  ? () => cancelTerminalPrompt(leafId, prompt)
-                  : null
-              }
-              mode={mode}
-              onClaudeMode={(next) => setClaudeMode(leafId, next)}
-              history={history}
-              insert={insert}
-              offline={offline}
-              compactHint={compactHint}
-              onSent={() => {
-                toEnd();
-                setSentAt(Date.now());
+              status={status}
+              info={list.info}
+              toolView={toolView}
+              onToolView={(view) => {
+                lastToolView = view;
+                setToolView(view);
               }}
+              onFind={() => setFinding(true)}
+              onShowTerminal={showTerminal}
+              panelOpen={!!panel}
+              panelBusy={panelBusy}
+              onPanel={togglePanel}
             />
-          </div>
-        </>
-      )}
+            {finding ? (
+              <ThreadFindBar
+                key={findSeed}
+                initialQuery={findSeed}
+                items={list.items}
+                onReveal={reveal}
+                onClose={() => {
+                  setFinding(false);
+                  section.current
+                    ?.querySelector<HTMLTextAreaElement>(
+                      "[data-thread-composer]",
+                    )
+                    ?.focus({ preventScroll: true });
+                }}
+              />
+            ) : null}
+            <div className="relative min-h-0 flex-1">
+              <div
+                ref={scroller}
+                onScroll={keepPlace}
+                className="panel-scrollbar h-full overflow-y-auto"
+              >
+                <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-5 px-5 py-5">
+                  {list.truncated || hidden > 0 ? (
+                    <div className="flex justify-center">
+                      {hidden > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setShown((count) => count + PAGE)}
+                          className="rounded-md px-2 py-1 text-note text-muted-foreground hover:bg-accent hover:text-foreground"
+                        >
+                          Show earlier messages
+                        </button>
+                      ) : (
+                        <span className="text-note text-muted-foreground">
+                          Earlier messages are in the terminal's history
+                        </span>
+                      )}
+                    </div>
+                  ) : null}
+                  {load !== "ready" && list.items.length === 0 ? (
+                    <EmptyState
+                      load={load}
+                      name={name}
+                      agent={agent}
+                      quiet={quiet}
+                      offline={offline}
+                      onShowTerminal={showTerminal}
+                    />
+                  ) : null}
+                  <ThreadTimeline
+                    turns={turns}
+                    cwd={cwd}
+                    working={working}
+                    toolView={toolView}
+                    liveTail={liveTail}
+                    noteActions={noteActions}
+                    onOpenSubagent={(item) =>
+                      setPanel({ tab: "subagents", subagent: item.id })
+                    }
+                    onAskSide={sideChats ? askInSideChat : undefined}
+                    onQuote={(text) => setInsert({ text, at: Date.now() })}
+                    branch={branch}
+                  />
+                  <QueuedBubbles texts={queuedTexts} />
+                </div>
+              </div>
+              <ThreadRail prompts={prompts} current={railAt} onGo={reveal} />
+              {away ? <ScrollToEnd onClick={toEnd} /> : null}
+            </div>
+            <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-2 px-5 pb-4">
+              <span className="sr-only" aria-live="polite">
+                {announce}
+              </span>
+              {reading ? (
+                <div className="flex justify-center">
+                  <ReadAloudBar />
+                </div>
+              ) : null}
+              <BackgroundLine items={background} cwd={cwd} />
+              {list.info?.goal ? (
+                <GoalRow
+                  goal={list.info.goal}
+                  disabled={offline || waiting}
+                  onClear={() => void say("/goal clear").catch(() => {})}
+                />
+              ) : null}
+              {mcpSignIn ? (
+                <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-chrome text-foreground/90">
+                  <span className="min-w-0 flex-1">
+                    The MCP server {mcpSignIn} needs you to sign in before{" "}
+                    {name} can use it.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={offline || waiting}
+                    onClick={() => {
+                      void say("/mcp").catch(() => {});
+                      showTerminal();
+                    }}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent disabled:opacity-40"
+                  >
+                    <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+                    Sign in (/mcp)
+                  </button>
+                </div>
+              ) : null}
+              {problem ? (
+                <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-chrome text-foreground/90">
+                  <span className="min-w-0 flex-1">
+                    {problem === "missing"
+                      ? `${displayAgent(agent)} is not installed here, or its folder is not on PATH. Install it, then open a new tab.`
+                      : `${displayAgent(agent)} is not signed in. Sign in from its terminal.`}
+                  </span>
+                  {problem === "signin" ? (
+                    <button
+                      type="button"
+                      onClick={noteActions.onSignIn}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent"
+                    >
+                      <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+                      Sign in
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={showTerminal}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 text-chrome hover:bg-accent"
+                    >
+                      <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+                      Show terminal
+                    </button>
+                  )}
+                </div>
+              ) : null}
+              {todos ? <TodoCard todos={todos} /> : null}
+              {question && showQuestion ? (
+                <QuestionCard
+                  leafId={leafId}
+                  name={name}
+                  item={question.item}
+                  meta={question.meta}
+                  onShowTerminal={showTerminal}
+                />
+              ) : prompt ? (
+                <PromptCard
+                  leafId={leafId}
+                  name={name}
+                  prompt={prompt}
+                  pending={pending}
+                  mode={mode}
+                  onShowTerminal={showTerminal}
+                />
+              ) : attention ? (
+                <AttentionBanner name={name} onShowTerminal={showTerminal} />
+              ) : offline ? (
+                <NotRunning
+                  name={name}
+                  onShowTerminal={showTerminal}
+                  onResume={
+                    props.sessionId
+                      ? () => threadActions()?.restartThread(leafId)
+                      : undefined
+                  }
+                />
+              ) : null}
+              <ThreadComposer
+                agent={agent}
+                name={name}
+                spaceId={spaceId}
+                leafId={leafId}
+                cwd={cwd}
+                working={working}
+                waiting={waiting}
+                onDecline={decline}
+                model={model}
+                effort={effort}
+                modelMenu={
+                  prompt && isModelPrompt(prompt)
+                    ? () => cancelTerminalPrompt(leafId, prompt)
+                    : null
+                }
+                mode={mode}
+                onClaudeMode={(next) => setClaudeMode(leafId, next)}
+                history={history}
+                insert={insert}
+                offline={offline}
+                compactHint={compactHint}
+                onSideChat={sideChats ? openSideChat : undefined}
+                onSent={() => {
+                  toEnd();
+                  setSentAt(Date.now());
+                }}
+              />
+            </div>
+          </>
+        )}
+      </div>
+      {panel ? (
+        <ThreadSidePanel
+          props={props}
+          processKey={session?.startedAt}
+          items={list.items}
+          name={name}
+          model={model}
+          effort={effort}
+          state={panel}
+          onState={setPanel}
+          onClose={() => {
+            setPanel(null);
+            section.current
+              ?.querySelector<HTMLTextAreaElement>("[data-thread-composer]")
+              ?.focus({ preventScroll: true });
+          }}
+          onOpenSubagentMain={(id) => {
+            setSubagent(id);
+            setPanel(null);
+          }}
+          onAddToChat={(text) => setInsert({ text, at: Date.now() })}
+        />
+      ) : null}
     </section>
   );
 }

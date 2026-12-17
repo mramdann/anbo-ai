@@ -150,11 +150,14 @@ function MessageActions({
   item,
   align,
   onQuote,
+  onAskSide,
   branch,
 }: {
   item: ChatItem;
   align: "start" | "end";
   onQuote?: (text: string) => void;
+  /** Opens a side chat on this reply or the part of it selected. */
+  onAskSide?: (text: string) => void;
   branch?: BranchActions;
 }) {
   return (
@@ -181,6 +184,20 @@ function MessageActions({
           className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
         >
           <HugeiconsIcon icon={QuoteDownIcon} size={12} />
+        </button>
+      ) : null}
+      {align === "start" && onAskSide ? (
+        <button
+          type="button"
+          aria-label="Ask in side chat"
+          title="Ask in side chat (about the selection, or the whole reply)"
+          onClick={() => {
+            const picked = window.getSelection()?.toString().trim();
+            onAskSide(picked || item.text);
+          }}
+          className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
+        >
+          <HugeiconsIcon icon={BubbleChatQuestionIcon} size={12} />
         </button>
       ) : null}
       {align === "end" && branch?.editFrom ? (
@@ -282,11 +299,14 @@ const AssistantText = memo(function AssistantText({
   item,
   quiet,
   onQuote,
+  onAskSide,
   branch,
 }: {
   item: ChatItem;
   quiet?: boolean;
   onQuote?: (text: string) => void;
+  /** Opens a side chat on this reply or the part of it selected. */
+  onAskSide?: (text: string) => void;
   branch?: BranchActions;
 }) {
   return (
@@ -311,6 +331,7 @@ const AssistantText = memo(function AssistantText({
           item={item}
           align="start"
           onQuote={onQuote}
+          onAskSide={onAskSide}
           branch={branch}
         />
       )}
@@ -724,6 +745,7 @@ const TurnView = memo(function TurnView({
   liveTail,
   onOpenSubagent,
   onQuote,
+  onAskSide,
   branch,
 }: {
   turn: Extract<Turn, { kind: "turn" }>;
@@ -734,13 +756,19 @@ const TurnView = memo(function TurnView({
   liveTail?: { status: string | null; lines: string[] } | null;
   onOpenSubagent: (item: ChatItem) => void;
   onQuote?: (text: string) => void;
+  /** Opens a side chat on this reply or the part of it selected. */
+  onAskSide?: (text: string) => void;
   branch?: BranchActions;
 }) {
-  const busy = live
-    ? turn.work.filter(
-        (entry) => entry.kind === "subagent" && entry.item.status === "running",
-      ).length
-    : 0;
+  // The subagents at work in the live turn, shown as avatars as T3 does.
+  const atWork = live
+    ? turn.work.flatMap((entry) =>
+        entry.kind === "subagent" && entry.item.status === "running"
+          ? [entry.item]
+          : [],
+      )
+    : [];
+  const busy = atWork.length;
   const [open, setOpen] = useState(false);
   const now = useNow(live);
   const hasWork = turn.work.length > 0;
@@ -799,33 +827,61 @@ const TurnView = memo(function TurnView({
           ) : null
         ) : hasWork || live || stopped ? (
           <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              onClick={() => setOpen((value) => !value)}
-              aria-expanded={live || open}
-              disabled={live || !hasWork}
-              className={cn(
-                "flex w-fit items-center gap-1.5 rounded px-1 py-0.5 text-chrome text-muted-foreground",
-                !live && hasWork && "hover:bg-accent/60 hover:text-foreground",
-              )}
-            >
-              {live ? (
-                <Shimmer as="span">{label}</Shimmer>
-              ) : (
-                <span>{label}</span>
-              )}
-              {facts.length && !live ? (
-                <span className="text-muted-foreground/70">
-                  · {facts.join(" · ")}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setOpen((value) => !value)}
+                aria-expanded={live || open}
+                disabled={live || !hasWork}
+                className={cn(
+                  "flex w-fit items-center gap-1.5 rounded px-1 py-0.5 text-chrome text-muted-foreground",
+                  !live &&
+                    hasWork &&
+                    "hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                {live ? (
+                  <Shimmer as="span">{label}</Shimmer>
+                ) : (
+                  <span>{label}</span>
+                )}
+                {facts.length && !live ? (
+                  <span className="text-muted-foreground/70">
+                    · {facts.join(" · ")}
+                  </span>
+                ) : null}
+                {!live && hasWork ? (
+                  <HugeiconsIcon
+                    icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+                    size={11}
+                  />
+                ) : null}
+              </button>
+              {busy ? (
+                <span className="-space-x-1 flex items-center">
+                  {atWork.slice(0, 5).map((item) => {
+                    const meta = item.meta as SubagentMeta;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onOpenSubagent(item)}
+                        aria-label={`Open subagent ${meta.description || "at work"}`}
+                        title={`${meta.description || "Subagent"}${meta.agentType ? ` (${meta.agentType})` : ""}: open its work`}
+                        className="grid size-5 place-items-center rounded-full border border-background bg-muted text-muted-foreground hover:z-10 hover:text-foreground"
+                      >
+                        <HugeiconsIcon icon={Robot01Icon} size={11} />
+                      </button>
+                    );
+                  })}
+                  {busy > 5 ? (
+                    <span className="pl-1.5 text-note text-muted-foreground">
+                      +{busy - 5}
+                    </span>
+                  ) : null}
                 </span>
               ) : null}
-              {!live && hasWork ? (
-                <HugeiconsIcon
-                  icon={open ? ArrowDown01Icon : ArrowRight01Icon}
-                  size={11}
-                />
-              ) : null}
-            </button>
+            </div>
             {live || open ? (
               <WorkList
                 work={turn.work}
@@ -852,6 +908,7 @@ const TurnView = memo(function TurnView({
             key={item.id}
             item={item}
             onQuote={onQuote}
+            onAskSide={onAskSide}
             branch={live ? undefined : branch}
           />
         ))}
@@ -879,6 +936,7 @@ export function ThreadTimeline({
   noteActions,
   onOpenSubagent,
   onQuote,
+  onAskSide,
   branch,
 }: {
   turns: Turn[];
@@ -890,6 +948,8 @@ export function ThreadTimeline({
   noteActions?: NoteActions;
   onOpenSubagent: (item: ChatItem) => void;
   onQuote?: (text: string) => void;
+  /** Opens a side chat on this reply or the part of it selected. */
+  onAskSide?: (text: string) => void;
   branch?: BranchActions;
 }) {
   let day = "";
@@ -937,6 +997,7 @@ export function ThreadTimeline({
             liveTail={last ? liveTail : null}
             onOpenSubagent={onOpenSubagent}
             onQuote={onQuote}
+            onAskSide={onAskSide}
             branch={branch}
           />,
         ];

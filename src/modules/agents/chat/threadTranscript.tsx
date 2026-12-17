@@ -1,0 +1,176 @@
+import { ptyIdForLeaf } from "@/modules/terminal";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { applyBatch, type ChatBatch, type ChatList } from "./chatItems";
+
+/** What a thread view gets from its pane. */
+export type ThreadProps = {
+  leafId: number;
+  spaceId: string;
+  agent: "claude" | "codex";
+  /** Unknown until the agent's first answer writes its transcript. */
+  sessionId: string | null;
+  /** A fork with no session of its own yet reads the one it came from. */
+  forkedFrom?: string | null;
+  accountDir: string | null;
+  cwd: string | null;
+  className?: string;
+};
+
+/** Which transcript to follow: a thread's, or a side chat's. */
+export type TranscriptSource = Pick<
+  ThreadProps,
+  "leafId" | "agent" | "accountDir" | "cwd" | "sessionId" | "forkedFrom"
+>;
+
+export type Load = "loading" | "ready" | "waiting";
+
+/**
+ * Follows a transcript while mounted: the session's own, or with `subagent`
+ * the transcript of the subagent that tool call started. The watch is started
+ * again when the agent's process changes, since closing a PTY ends its
+ * watches.
+ */
+export function useChatTranscript(
+  props: TranscriptSource,
+  processKey: number | undefined,
+  subagent: string | null = null,
+) {
+  const { leafId, agent, accountDir, cwd } = props;
+  const sessionId = props.sessionId ?? props.forkedFrom ?? null;
+  const [list, setList] = useState<ChatList>({ items: [], truncated: false });
+  const [load, setLoad] = useState<Load>("loading");
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: processKey restarts the watch on purpose
+  useEffect(() => {
+    if (!cwd || !sessionId) {
+      setList({ items: [], truncated: false });
+      setLoad("waiting");
+      return;
+    }
+    let disposed = false;
+    let key: string | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    setList({ items: [], truncated: false });
+    setLoad("loading");
+
+    const start = (attempt: number) => {
+      if (disposed) return;
+      const ptyId = ptyIdForLeaf(leafId);
+      const again = () => {
+        retry = setTimeout(
+          () => start(attempt + 1),
+          Math.min(10_000, 1_000 * (attempt + 1)),
+        );
+      };
+      if (ptyId === null) {
+        again();
+        return;
+      }
+      const current = crypto.randomUUID();
+      key = current;
+      const channel = new Channel<ChatBatch>();
+      channel.onmessage = (batch) => {
+        if (disposed || key !== current) return;
+        setList((previous) => applyBatch(previous, batch));
+        setLoad("ready");
+      };
+      const watch = subagent
+        ? invoke("anbo_watch_agent_subchat", {
+            key: current,
+            ptyId,
+            cwd,
+            sessionId,
+            accountDir,
+            toolUseId: subagent,
+            onBatch: channel,
+          })
+        : invoke("anbo_watch_agent_chat", {
+            key: current,
+            ptyId,
+            cwd,
+            agent,
+            sessionId,
+            accountDir,
+            onBatch: channel,
+          });
+      watch
+        .then(() => {
+          if (disposed || key !== current) {
+            void invoke("anbo_unwatch_agent_chat", { key: current }).catch(
+              () => {},
+            );
+            return;
+          }
+          setLoad("ready");
+        })
+        .catch(() => {
+          if (disposed || key !== current) return;
+          key = null;
+          // Before its first answer a session has no transcript yet, and a
+          // subagent's file comes a moment after its call.
+          setLoad("waiting");
+          again();
+        });
+    };
+    start(0);
+    return () => {
+      disposed = true;
+      clearTimeout(retry);
+      if (key) void invoke("anbo_unwatch_agent_chat", { key }).catch(() => {});
+    };
+  }, [leafId, agent, sessionId, accountDir, cwd, processKey, subagent]);
+
+  return { list, load };
+}
+
+/** Keeps a scroller at its bottom while the user has not scrolled up. */
+export function useStickToBottom() {
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [away, setAway] = useState(false);
+  // After every render: while stuck to the end, new rows stay in view.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element && stick.current) element.scrollTop = element.scrollHeight;
+  });
+  return {
+    scroller,
+    away,
+    onScroll: (event: React.UIEvent<HTMLDivElement>) => {
+      const element = event.currentTarget;
+      const atEnd =
+        element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+      stick.current = atEnd;
+      setAway(!atEnd);
+    },
+    toEnd: () => {
+      stick.current = true;
+      setAway(false);
+      const element = scroller.current;
+      if (element) element.scrollTop = element.scrollHeight;
+    },
+    /** Puts the scroller back where the user left it. */
+    restore: (top: number) => {
+      stick.current = false;
+      setAway(true);
+      const element = scroller.current;
+      if (element) element.scrollTop = top;
+    },
+  };
+}
+
+export function ScrollToEnd({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="-translate-x-1/2 absolute bottom-2 left-1/2 z-10 inline-flex items-center gap-1 rounded-full border border-border/70 bg-popover px-2.5 py-1 text-chrome text-muted-foreground shadow-md hover:text-foreground"
+    >
+      <HugeiconsIcon icon={ArrowDown01Icon} size={12} />
+      Latest
+    </button>
+  );
+}
