@@ -1,30 +1,40 @@
 import { cn } from "@/lib/utils";
 import { setThreadDropHandler } from "@/modules/terminal/lib/leafView";
 import {
-  ArrowDown01Icon,
   ArrowUp02Icon,
   Attachment01Icon,
+  Folder01Icon,
   Cancel01Icon,
   File01Icon,
   Image01Icon,
   Loading03Icon,
   StopIcon,
-  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { modelLabel } from "./chatItems";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ModelPicker } from "./ModelPicker";
+import { useClaudeCatalog } from "./modelChoices";
+import {
+  draftOf,
+  keepDraft,
+  keepQueue,
+  keepStash,
+  type QueuedMessage,
+  queued,
+  queueOf,
+  stashOf,
+} from "./threadDrafts";
+import { PermissionPicker } from "./PermissionPicker";
+import type { ClaudeMode } from "./terminalPrompt";
 import {
   type Attachment,
   attachmentFor,
-  CLAUDE_EFFORTS,
-  CLAUDE_MODELS,
   composeMessage,
+  forceStopAgent,
   interruptAgent,
   LONG_PASTE,
-  openModelMenu,
   SLASH_COMMANDS,
   saveAttachment,
   sendThreadMessage,
@@ -51,7 +61,7 @@ function tokenAtCaret(
   caret: number,
 ): { kind: "slash" | "mention"; from: number; query: string } | null {
   const before = text.slice(0, caret);
-  const slash = /^\/([\w-]*)$/.exec(before);
+  const slash = /^\/([\w:.-]*)$/.exec(before);
   if (slash) return { kind: "slash", from: 0, query: slash[1] };
   const mention = /(^|\s)@([^\s@]*)$/.exec(before);
   if (mention)
@@ -71,10 +81,15 @@ export function ThreadComposer({
   cwd,
   working,
   waiting,
+  onDecline,
   model,
   effort,
+  mode,
+  onClaudeMode,
   onSent,
-  onShowTerminal,
+  history,
+  insert,
+  offline = false,
 }: {
   agent: ThreadAgent;
   name: string;
@@ -85,25 +100,117 @@ export function ThreadComposer({
   /** The agent waits for an answer in its terminal: what is typed now would
    *  land in that prompt, not as a message. */
   waiting: boolean;
+  /** Says no to the permission the agent asks for, with this message. */
+  onDecline?: ((message: string) => Promise<void>) | null;
   model?: string;
   effort?: string;
+  mode?: string;
+  onClaudeMode: (mode: ClaudeMode) => Promise<boolean>;
   onSent: () => void;
-  onShowTerminal: () => void;
+  /** Messages the user sent in this thread, oldest first, for ArrowUp. */
+  history: string[];
+  /** Text to add to the draft, such as a quoted reply. */
+  insert?: { text: string; at: number } | null;
+  /** No agent runs in this tab: a message would reach its shell, which would
+   *  run it as a command, so nothing is sent. */
+  offline?: boolean;
 }) {
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [text, setText] = useState(() => draftOf(leafId).text);
+  const [attachments, setAttachments] = useState<Attachment[]>(
+    () => draftOf(leafId).attachments,
+  );
+  const [queue, setQueue] = useState<QueuedMessage[]>(() => queueOf(leafId));
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [stash, setStash] = useState(() => stashOf(leafId));
+  const [stashOpen, setStashOpen] = useState(false);
+  const [stopAt, setStopAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [wantCommands, setWantCommands] = useState(false);
+  const catalog = useClaudeCatalog(agent === "claude" && wantCommands);
+  // Where ArrowUp is in the history: -1 is the draft itself.
+  const recall = useRef({ at: -1, draft: "" });
+  const inlinePaste = useRef(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [active, setActive] = useState(0);
-  const [modelOpen, setModelOpen] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const modelBox = useRef<HTMLDivElement>(null);
+  const [modelSignal, setModelSignal] = useState<{
+    kind: "open" | "down" | "up";
+    at: number;
+  } | null>(null);
+  const [accessSignal, setAccessSignal] = useState(0);
   const searchGeneration = useRef(0);
 
   useEffect(() => {
     input.current?.focus({ preventScroll: true });
   }, []);
+
+  // A quote from the thread goes at the end of the draft, as a Markdown quote.
+  useEffect(() => {
+    if (!insert?.text) return;
+    const quote = insert.text
+      .trim()
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n");
+    setText((draft) => `${draft ? `${draft.trimEnd()}\n\n` : ""}${quote}\n\n`);
+    requestAnimationFrame(() => {
+      const field = input.current;
+      if (!field) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(field.value.length, field.value.length);
+    });
+  }, [insert]);
+
+  // The draft and the queue outlive this view.
+  useEffect(
+    () => keepDraft(leafId, { text, attachments }),
+    [leafId, text, attachments],
+  );
+  useEffect(() => keepQueue(leafId, queue), [leafId, queue]);
+  useEffect(() => keepStash(leafId, stash), [leafId, stash]);
+
+  // Stop turns into Force stop when the agent goes on after it.
+  useEffect(() => {
+    if (!working) {
+      setStopAt(null);
+      return;
+    }
+    if (stopAt === null) return;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [working, stopAt]);
+  const forceStop = stopAt !== null && working && now - stopAt > 4000;
+
+  // The queue goes out one message at a time, each once the agent has
+  // finished its turn and waits for nothing.
+  const flushing = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on the agent's state
+  useEffect(() => {
+    if (
+      offline ||
+      working ||
+      waiting ||
+      queuePaused ||
+      !queue.length ||
+      flushing.current
+    )
+      return;
+    const [first, ...rest] = queue;
+    flushing.current = true;
+    setQueue(rest);
+    void sendThreadMessage(spaceId, leafId, first.message)
+      .then(onSent)
+      .catch((caught) => {
+        setQueue((list) => [first, ...list]);
+        setQueuePaused(true);
+        setError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => {
+        flushing.current = false;
+      });
+  }, [offline, working, waiting, queuePaused, queue.length]);
 
   useLayoutEffect(() => {
     const element = input.current;
@@ -141,15 +248,35 @@ export function ThreadComposer({
       return;
     }
     if (token.kind === "slash") {
+      setWantCommands(true);
       const query = token.query.toLowerCase();
-      const items = SLASH_COMMANDS[agent]
-        .filter((command) => command.name.slice(1).startsWith(query))
-        .map((command) => ({
-          key: command.name,
-          label: command.name,
-          hint: command.hint,
-          insert: `${command.name} `,
-        }));
+      // Claude's own list, skills included, once it has answered; the
+      // short list before that and for Codex.
+      const listed =
+        agent === "claude" && catalog.commands.length
+          ? catalog.commands.map((command) => ({
+              name: `/${command.name}`,
+              hint: command.hint
+                ? `${command.hint} · ${command.description}`
+                : command.description,
+            }))
+          : SLASH_COMMANDS[agent];
+      const starts = listed.filter((command) =>
+        command.name.slice(1).toLowerCase().startsWith(query),
+      );
+      const inside = query
+        ? listed.filter(
+            (command) =>
+              !command.name.slice(1).toLowerCase().startsWith(query) &&
+              command.name.toLowerCase().includes(query),
+          )
+        : [];
+      const items = [...starts, ...inside].slice(0, 60).map((command) => ({
+        key: command.name,
+        label: command.name,
+        hint: command.hint,
+        insert: `${command.name} `,
+      }));
       setMenu(
         items.length ? { kind: "slash", from: 0, to: caret, items } : null,
       );
@@ -197,10 +324,38 @@ export function ThreadComposer({
     });
   };
 
-  const send = async () => {
+  const clearDraft = () => {
+    setText("");
+    setAttachments([]);
+    setMenu(null);
+    recall.current = { at: -1, draft: "" };
+  };
+
+  /** Holds the message until the agent finishes its turn. */
+  const enqueue = () => {
+    const message = composeMessage(text, attachments);
+    if (!message) return;
+    setQueue((list) => [...list, queued(message)]);
+    setQueuePaused(false);
+    clearDraft();
+  };
+
+  const send = async (now = false) => {
     const message = composeMessage(text, attachments);
     if (!message || sending) return;
-    if (waiting) {
+    if (offline) {
+      setError(
+        `${name} is not running in this tab, so nothing was sent: its shell would run the message as a command. Your message stays here.`,
+      );
+      return;
+    }
+    // While the agent works, a message waits its turn unless the user steers
+    // with Ctrl+Enter: then it goes in now, as typing in the terminal would.
+    if (working && !now && !waiting) {
+      enqueue();
+      return;
+    }
+    if (waiting && !onDecline) {
       setError(
         `${name} is waiting for an answer in the terminal. Answer it first; your message stays here.`,
       );
@@ -209,33 +364,15 @@ export function ThreadComposer({
     setSending(true);
     setError(null);
     try {
-      await sendThreadMessage(spaceId, leafId, message);
-      setText("");
-      setAttachments([]);
-      setMenu(null);
+      if (waiting && onDecline) await onDecline(message);
+      else await sendThreadMessage(spaceId, leafId, message);
+      clearDraft();
       onSent();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSending(false);
       input.current?.focus({ preventScroll: true });
-    }
-  };
-
-  // The model menu closes when focus leaves the chip and its menu, not when
-  // it moves from the chip to an item.
-  const closeOnLeave = (event: React.FocusEvent) => {
-    if (!modelBox.current?.contains(event.relatedTarget as Node | null))
-      setModelOpen(false);
-  };
-
-  const closeOnEscape = (event: React.KeyboardEvent) => {
-    if (event.key === "Escape" && modelOpen) {
-      event.stopPropagation();
-      setModelOpen(false);
-      modelBox.current
-        ?.querySelector<HTMLButtonElement>("button[aria-haspopup]")
-        ?.focus({ preventScroll: true });
     }
   };
 
@@ -256,7 +393,11 @@ export function ThreadComposer({
   const paste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const files = [...event.clipboardData.files];
     const pastedText = event.clipboardData.getData("text/plain");
-    if (!files.length && pastedText.length < LONG_PASTE) return;
+    if (
+      !files.length &&
+      (pastedText.length < LONG_PASTE || inlinePaste.current)
+    )
+      return;
     event.preventDefault();
     setError(null);
     try {
@@ -297,15 +438,79 @@ export function ThreadComposer({
     input.current?.focus({ preventScroll: true });
   };
 
-  const label = modelLabel(model);
+  const pickFolder = async () => {
+    const picked = await openDialog({ multiple: false, directory: true }).catch(
+      () => null,
+    );
+    if (!picked) return;
+    addAttachments([attachmentFor(String(picked))]);
+    input.current?.focus({ preventScroll: true });
+  };
+
+  /** ArrowUp and ArrowDown walk through the messages sent here. */
+  const walkHistory = (step: -1 | 1): boolean => {
+    if (!history.length) return false;
+    const state = recall.current;
+    if (state.at === -1 && step === 1) return false;
+    if (state.at === -1) state.draft = text;
+    const from = state.at === -1 ? history.length : state.at;
+    const next = from + step;
+    if (next < 0) return true;
+    if (next >= history.length) {
+      state.at = -1;
+      setText(state.draft);
+      return true;
+    }
+    state.at = next;
+    setText(history[next]);
+    return true;
+  };
+
   const canSend = !!composeMessage(text, attachments) && !sending;
-  const modelChoices = useMemo(
-    () => (agent === "claude" ? CLAUDE_MODELS : []),
-    [agent],
-  );
+
+  // T3's shortcuts while the composer has focus: Ctrl+Shift+M the model,
+  // Ctrl+Shift+A the permissions, Ctrl+Shift+, and . the effort.
+  const shortcut = (event: React.KeyboardEvent) => {
+    // Ctrl+Shift+V pastes long text as text, not as a file.
+    inlinePaste.current =
+      event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "v";
+    // Ctrl+S stashes the draft, as T3 does.
+    if (
+      event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === "s"
+    ) {
+      event.preventDefault();
+      if (text.trim() || attachments.length) {
+        setStash((list) => [...list, { text, attachments }]);
+        clearDraft();
+      }
+      return;
+    }
+    if (!event.ctrlKey || !event.shiftKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    // Ctrl+Shift+E stays Anbo's sidebar key; the effort column is in the
+    // Ctrl+Shift+M menu.
+    const kind =
+      key === "m"
+        ? "open"
+        : key === "," || key === "<"
+          ? "down"
+          : key === "." || key === ">"
+            ? "up"
+            : null;
+    if (kind) {
+      event.preventDefault();
+      setModelSignal({ kind, at: Date.now() });
+    } else if (key === "a") {
+      event.preventDefault();
+      setAccessSignal(Date.now());
+    }
+  };
 
   return (
-    <div className="relative">
+    <div className="relative" onKeyDownCapture={shortcut}>
       {error ? (
         <p className="mb-1 px-1 text-note text-destructive">{error}</p>
       ) : null}
@@ -347,6 +552,89 @@ export function ThreadComposer({
                 </span>
               ) : null}
             </button>
+          ))}
+        </div>
+      ) : null}
+      {queue.length ? (
+        <div className="mb-1.5 flex flex-col gap-0.5 rounded-xl border border-border/60 bg-card/60 p-1">
+          <div className="flex items-center gap-2 px-2 pt-0.5 text-note text-muted-foreground">
+            <span className="min-w-0 flex-1">
+              {queuePaused
+                ? `Queue paused: ${queue.length} waiting`
+                : `Queued for after this turn: ${queue.length}`}
+            </span>
+            {queuePaused ? (
+              <button
+                type="button"
+                onClick={() => setQueuePaused(false)}
+                className="rounded px-1.5 py-0.5 text-foreground hover:bg-accent"
+              >
+                Resume
+              </button>
+            ) : null}
+          </div>
+          {queue.map((entry, at) => (
+            <div
+              key={entry.id}
+              className="group flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-chrome hover:bg-accent/50"
+            >
+              <span className="min-w-0 flex-1 truncate">{entry.message}</span>
+              <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                <button
+                  type="button"
+                  title="Send it now, into this turn"
+                  disabled={waiting}
+                  onClick={() => {
+                    setQueue((list) => list.filter((e) => e.id !== entry.id));
+                    void sendThreadMessage(spaceId, leafId, entry.message).then(
+                      onSent,
+                    );
+                  }}
+                  className="rounded px-1.5 py-0.5 text-note hover:bg-accent disabled:opacity-40"
+                >
+                  Send now
+                </button>
+                <button
+                  type="button"
+                  title="Edit it in the box below"
+                  onClick={() => {
+                    setQueue((list) => list.filter((e) => e.id !== entry.id));
+                    setText(entry.message);
+                    input.current?.focus({ preventScroll: true });
+                  }}
+                  className="rounded px-1.5 py-0.5 text-note hover:bg-accent"
+                >
+                  Edit
+                </button>
+                {at > 0 ? (
+                  <button
+                    type="button"
+                    title="Move up"
+                    aria-label="Move up"
+                    onClick={() =>
+                      setQueue((list) => {
+                        const next = list.slice();
+                        [next[at - 1], next[at]] = [next[at], next[at - 1]];
+                        return next;
+                      })
+                    }
+                    className="rounded px-1.5 py-0.5 text-note hover:bg-accent"
+                  >
+                    ↑
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="Remove from the queue"
+                  onClick={() =>
+                    setQueue((list) => list.filter((e) => e.id !== entry.id))
+                  }
+                  className="grid size-5 place-items-center rounded hover:bg-accent"
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} size={10} />
+                </button>
+              </span>
+            </div>
           ))}
         </div>
       ) : null}
@@ -422,12 +710,60 @@ export function ThreadComposer({
                 return;
               }
             }
+            if (
+              (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+              !event.shiftKey &&
+              !event.altKey &&
+              !event.ctrlKey
+            ) {
+              const field = event.currentTarget;
+              const atEdge =
+                event.key === "ArrowUp"
+                  ? field.selectionStart === 0 && field.selectionEnd === 0
+                  : field.selectionStart === field.value.length;
+              const fresh = !text || recall.current.at !== -1;
+              if (
+                atEdge &&
+                fresh &&
+                walkHistory(event.key === "ArrowUp" ? -1 : 1)
+              )
+                event.preventDefault();
+              return;
+            }
+            if (
+              event.key === "Escape" &&
+              working &&
+              !text &&
+              !attachments.length
+            ) {
+              event.preventDefault();
+              interruptAgent(leafId);
+              setStopAt(Date.now());
+              setQueuePaused(true);
+              return;
+            }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              void send();
+              if (event.ctrlKey && !text.trim() && queue.length) {
+                // Ctrl+Enter with nothing typed: the first queued one now.
+                const [first, ...rest] = queue;
+                setQueue(rest);
+                void sendThreadMessage(spaceId, leafId, first.message).then(
+                  onSent,
+                );
+                return;
+              }
+              void send(event.ctrlKey);
             }
           }}
-          placeholder={`Message ${name}. @ files, / commands`}
+          data-thread-composer=""
+          placeholder={
+            offline
+              ? `${name} is not running in this tab`
+              : waiting && onDecline
+                ? `Say no, and tell ${name} what to do instead`
+                : `Message ${name}. @ files, / commands`
+          }
           aria-label={`Message ${name}`}
           className="max-h-56 min-h-6 w-full resize-none bg-transparent text-main leading-6 text-foreground outline-none placeholder:text-muted-foreground"
         />
@@ -441,139 +777,131 @@ export function ThreadComposer({
           >
             <HugeiconsIcon icon={Attachment01Icon} size={15} />
           </button>
-          <div ref={modelBox} className="relative ml-auto">
-            <button
-              type="button"
-              onClick={() => setModelOpen((value) => !value)}
-              onKeyDown={closeOnEscape}
-              onBlur={closeOnLeave}
-              aria-expanded={modelOpen}
-              aria-haspopup="menu"
-              title="Model and effort"
-              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <span className="text-foreground/90">{label ?? "Model"}</span>
-              {effort ? <span>{effort}</span> : null}
-              <HugeiconsIcon icon={ArrowDown01Icon} size={11} />
-            </button>
-            {modelOpen ? (
-              <div
-                role="menu"
-                aria-label="Model and effort"
-                onKeyDown={closeOnEscape}
-                onBlur={closeOnLeave}
-                className="absolute right-0 bottom-full z-20 mb-1 w-64 rounded-lg border border-border/70 bg-popover p-1 shadow-lg"
+          <button
+            type="button"
+            onClick={() => void pickFolder()}
+            aria-label="Attach a folder"
+            title="Attach a folder"
+            className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <HugeiconsIcon icon={Folder01Icon} size={15} />
+          </button>
+          {stash.length ? (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setStashOpen((value) => !value)}
+                aria-expanded={stashOpen}
+                title="Stashed drafts (Ctrl+S stashes the draft)"
+                className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-note text-muted-foreground hover:bg-accent hover:text-foreground"
               >
-                {modelChoices.length ? (
-                  <div className="px-2 pt-1 pb-0.5 text-note text-muted-foreground">
-                    Model
-                  </div>
-                ) : null}
-                {modelChoices.map((choice) => {
-                  const current = !!label?.startsWith(choice.label);
-                  return (
-                    <button
-                      key={choice.alias}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={current}
-                      onClick={() => {
-                        setModelOpen(false);
-                        if (current) return;
-                        runCommand(`/model ${choice.alias}`);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-chrome hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                    >
-                      <span className="flex-1">{choice.label}</span>
-                      {current ? (
-                        <HugeiconsIcon icon={Tick02Icon} size={12} />
-                      ) : null}
-                    </button>
-                  );
-                })}
-                {agent === "claude" ? (
-                  <>
-                    <div className="mt-1 border-border/60 border-t px-2 pt-1.5 pb-0.5 text-note text-muted-foreground">
-                      Effort
-                    </div>
-                    {CLAUDE_EFFORTS.map((choice) => {
-                      const current = effort === choice.level;
-                      return (
+                Stash
+                <span className="rounded bg-muted px-1 text-foreground">
+                  {stash.length}
+                </span>
+              </button>
+              {stashOpen ? (
+                <div className="absolute bottom-full left-0 z-30 mb-1 w-72 rounded-lg border border-border/70 bg-popover p-1 shadow-lg">
+                  {stash
+                    .map((draft, at) => ({ draft, at }))
+                    .reverse()
+                    .map(({ draft, at }) => (
+                      <div
+                        key={at}
+                        className="flex items-center gap-1 rounded-md px-2 py-1 text-chrome hover:bg-accent/60"
+                      >
                         <button
-                          key={choice.level}
                           type="button"
-                          role="menuitemradio"
-                          aria-checked={current}
                           onClick={() => {
-                            setModelOpen(false);
-                            if (current) return;
-                            runCommand(`/effort ${choice.level}`);
+                            setStash((list) => {
+                              const next = list.filter((_, i) => i !== at);
+                              // The draft being replaced is stashed in turn.
+                              return text.trim() || attachments.length
+                                ? [...next, { text, attachments }]
+                                : next;
+                            });
+                            setText(draft.text);
+                            setAttachments(draft.attachments);
+                            setStashOpen(false);
+                            input.current?.focus({ preventScroll: true });
                           }}
-                          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-chrome hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                          className="min-w-0 flex-1 truncate text-left"
                         >
-                          <span className="flex-1">{choice.label}</span>
-                          {current ? (
-                            <HugeiconsIcon icon={Tick02Icon} size={12} />
-                          ) : null}
+                          {draft.text.trim() ||
+                            `${draft.attachments.length} file(s)`}
                         </button>
-                      );
-                    })}
-                    <p className="px-2 pt-1 pb-1.5 text-note text-muted-foreground leading-snug">
-                      Claude Code keeps the model and effort you pick as its
-                      default for new sessions too (Max: this session only).
-                    </p>
-                  </>
-                ) : null}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setModelOpen(false);
-                    if (waiting) {
-                      onShowTerminal();
-                      return;
-                    }
-                    void openModelMenu(spaceId, leafId)
-                      .then(onShowTerminal)
-                      .catch((caught) =>
-                        setError(
-                          caught instanceof Error
-                            ? caught.message
-                            : String(caught),
-                        ),
-                      );
-                  }}
-                  className="flex w-full flex-col items-start rounded-md px-2 py-1 text-left text-chrome hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                >
-                  <span>
-                    {agent === "claude" ? "More models…" : "Model and effort…"}
-                  </span>
-                  <span className="text-note text-muted-foreground">
-                    Opens {name}'s own menu in its terminal
-                  </span>
-                </button>
-              </div>
-            ) : null}
+                        <button
+                          type="button"
+                          aria-label="Delete this stashed draft"
+                          onClick={() =>
+                            setStash((list) => list.filter((_, i) => i !== at))
+                          }
+                          className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent"
+                        >
+                          <HugeiconsIcon icon={Cancel01Icon} size={10} />
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          <PermissionPicker
+            agent={agent}
+            mode={mode}
+            disabled={working || waiting}
+            onClaudeMode={onClaudeMode}
+            onCommand={runCommand}
+            signal={accessSignal}
+          />
+          <div className="ml-auto">
+            <ModelPicker
+              agent={agent}
+              model={model}
+              effort={effort}
+              disabled={waiting}
+              onCommand={runCommand}
+              signal={modelSignal}
+            />
           </div>
           {working ? (
-            <button
-              type="button"
-              onClick={() => interruptAgent(leafId)}
-              aria-label="Stop"
-              title="Stop (Esc in the terminal)"
-              className="grid size-7 shrink-0 place-items-center rounded-full bg-foreground text-background hover:bg-foreground/85"
-            >
-              <HugeiconsIcon icon={StopIcon} size={13} />
-            </button>
+            forceStop ? (
+              <button
+                type="button"
+                onClick={() => {
+                  forceStopAgent(leafId);
+                  setStopAt(Date.now());
+                }}
+                title={`${name} went on after Stop. Force stop sends Ctrl+C.`}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-destructive px-2.5 text-chrome text-white hover:bg-destructive/90"
+              >
+                <HugeiconsIcon icon={StopIcon} size={12} />
+                Force stop
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  interruptAgent(leafId);
+                  setStopAt(Date.now());
+                  setQueuePaused(true);
+                }}
+                aria-label="Stop"
+                title="Stop (Esc)"
+                className="grid size-7 shrink-0 place-items-center rounded-full bg-foreground text-background hover:bg-foreground/85"
+              >
+                <HugeiconsIcon icon={StopIcon} size={13} />
+              </button>
+            )
           ) : null}
           <button
             type="button"
-            onClick={() => void send()}
+            onClick={(event) => void send(event.ctrlKey)}
             disabled={!canSend}
-            aria-label="Send"
+            aria-label={working ? "Queue" : "Send"}
             title={
               working
-                ? "Send now; the agent takes it after its turn"
+                ? "Queue it for after this turn (Enter). Ctrl+Enter sends it now."
                 : "Send (Enter)"
             }
             className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"

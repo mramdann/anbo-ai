@@ -113,6 +113,11 @@ pub struct ChatBatch {
     /// Codex's reasoning effort for the current turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// What the agent may do without asking: Claude's permission mode
+    /// ("default", "acceptEdits", "plan", "bypassPermissions", "auto"), or
+    /// Codex's ("read-only", "auto", "full-access").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +143,7 @@ pub(crate) struct ChatReader {
     codex_items: bool,
     model: Option<String>,
     effort: Option<String>,
+    mode: Option<String>,
     context_changed: bool,
     /// Reads a subagent's own transcript, whose records are all marked as a
     /// side chain; the main transcript leaves those out.
@@ -174,6 +180,7 @@ impl ChatReader {
             codex_items: false,
             model: None,
             effort: None,
+            mode: None,
             context_changed: false,
             sidechain: false,
             tasks: Vec::new(),
@@ -206,6 +213,21 @@ impl ChatReader {
                 self.effort = Some(effort);
                 self.context_changed = true;
             }
+        }
+    }
+
+    /// The permission mode, as a plain word.
+    fn set_mode(&mut self, mode: &str) {
+        let mode = mode.trim();
+        if mode.is_empty()
+            || mode.len() > 24
+            || !mode.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return;
+        }
+        if self.mode.as_deref() != Some(mode) {
+            self.mode = Some(mode.to_string());
+            self.context_changed = true;
         }
     }
 
@@ -313,8 +335,15 @@ impl ChatReader {
                 .map(|text| clip(&text, OUTPUT_LIMIT))
                 .filter(|text| !text.is_empty());
         }
+        // The plan file stays the plan: its write result carries a diff too.
+        let plan = item
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("kind"))
+            .and_then(Value::as_str)
+            == Some("plan");
         if let Some(result) = result {
-            if is_edit(tool) {
+            if is_edit(tool) && !plan {
                 if let Some(meta) = structured_patch_meta(result) {
                     item.meta = Some(meta);
                 }
@@ -464,6 +493,7 @@ impl ChatReader {
                 items: self.items.iter().cloned().collect(),
                 model: self.model.clone(),
                 effort: self.effort.clone(),
+                mode: self.mode.clone(),
             });
         }
         let mut seqs = std::mem::take(&mut self.changed);
@@ -480,11 +510,18 @@ impl ChatReader {
             items,
             model: context.then(|| self.model.clone()).flatten(),
             effort: context.then(|| self.effort.clone()).flatten(),
+            mode: context.then(|| self.mode.clone()).flatten(),
         })
     }
 
     fn claude(&mut self, record: &Value) {
         if flag(record, "isSidechain") && !self.sidechain {
+            return;
+        }
+        if let Some(mode) = record.get("permissionMode").and_then(Value::as_str) {
+            self.set_mode(mode);
+        }
+        if record.get("type").and_then(Value::as_str) == Some("permission-mode") {
             return;
         }
         let at = timestamp(record);
@@ -670,6 +707,16 @@ impl ChatReader {
             self.effort = Some(level.clone());
             self.context_changed = true;
             self.note(&format!("Effort: {level}"), at);
+        } else if !output.is_empty() {
+            // Any other command's answer, such as /fast or /cost: its first
+            // lines, as the CLI printed them.
+            let lines: Vec<&str> = output
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .take(3)
+                .collect();
+            self.note(&clip(&lines.join(" · "), 300), at);
         }
     }
 
@@ -683,6 +730,20 @@ impl ChatReader {
         };
         let kind = payload.get("type").and_then(Value::as_str);
         if record.get("type").and_then(Value::as_str) == Some("turn_context") {
+            let sandbox = payload
+                .pointer("/sandbox_policy/type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let approval = payload
+                .get("approval_policy")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match (sandbox, approval) {
+                ("danger-full-access", _) => self.set_mode("full-access"),
+                ("read-only", _) => self.set_mode("read-only"),
+                ("workspace-write", _) => self.set_mode("auto"),
+                _ => {}
+            }
             self.set_context(
                 payload.get("model").and_then(Value::as_str),
                 payload
@@ -729,7 +790,8 @@ impl ChatReader {
                         chat.tool = Some(if server.is_empty() {
                             tool.to_string()
                         } else {
-                            format!("{server}.{tool}")
+                            // Named as Claude names MCP tools, so both read alike.
+                            format!("mcp__{server}__{tool}")
                         });
                         chat.status = Some(if failed {
                             ToolStatus::Error
@@ -857,6 +919,7 @@ impl LineSink for ChatReader {
                 memchr_find(line, br#""type":"user""#)
                     || memchr_find(line, br#""type":"assistant""#)
                     || memchr_find(line, br#""compactMetadata""#)
+                    || memchr_find(line, br#""type":"permission-mode""#)
             }
             Cli::Codex => {
                 memchr_find(line, br#""item_completed""#)
@@ -1046,6 +1109,15 @@ fn is_subagent(tool: &str) -> bool {
 }
 
 /// What a Claude tool call carries for its row before it finishes.
+/** A plan file Claude Code keeps: `<config>/plans/<name>.md`. */
+fn is_plan_file(path: &str) -> bool {
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    parts.len() >= 3
+        && parts[parts.len() - 2] == "plans"
+        && parts[parts.len() - 3].eq_ignore_ascii_case(".claude")
+        && parts[parts.len() - 1].ends_with(".md")
+}
+
 fn claude_tool_meta(name: &str, input: &Value) -> Option<Value> {
     let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
     match name {
@@ -1067,6 +1139,15 @@ fn claude_tool_meta(name: &str, input: &Value) -> Option<Value> {
             }
             Some(edit_meta(text("file_path"), lines))
         }
+        // Claude Code 2.1.35x writes its plan to ~/.claude/plans/ before it
+        // asks to leave plan mode, and that ask stays out of the transcript
+        // until it is answered: the plan shows from this write meanwhile.
+        "Write" if is_plan_file(text("file_path")) && !text("content").trim().is_empty() => {
+            Some(serde_json::json!({
+                "kind": "plan",
+                "plan": clip(text("content").trim(), 40_000),
+            }))
+        }
         "Write" => Some(edit_meta(
             text("file_path"),
             text("content")
@@ -1074,6 +1155,13 @@ fn claude_tool_meta(name: &str, input: &Value) -> Option<Value> {
                 .map(|line| format!("+{line}"))
                 .collect(),
         )),
+        // The plan Claude proposes in plan mode, whole: the thread shows it
+        // as a card to read, copy or keep.
+        "ExitPlanMode" => {
+            let plan = text("plan");
+            (!plan.trim().is_empty())
+                .then(|| serde_json::json!({ "kind": "plan", "plan": clip(plan.trim(), 40_000) }))
+        }
         "Agent" | "Task" => Some(serde_json::json!({
             "kind": "subagent",
             "description": one_line(text("description")),
@@ -1780,6 +1868,99 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_file_write_shows_as_the_plan() {
+        assert!(is_plan_file(r"C:\Users\me\.claude\plans\calm-storm.md"));
+        assert!(is_plan_file("/home/me/.claude/plans/calm-storm.md"));
+        assert!(!is_plan_file("/home/me/project/plans/calm-storm.md"));
+        assert!(!is_plan_file("/home/me/.claude/plans/notes.txt"));
+        let meta = claude_tool_meta(
+            "Write",
+            &serde_json::json!({"file_path": "/home/me/.claude/plans/a.md", "content": "# Plan\n1. Read"}),
+        )
+        .unwrap();
+        assert_eq!(meta["kind"], "plan");
+        assert_eq!(meta["plan"], "# Plan\n1. Read");
+        let edit = claude_tool_meta(
+            "Write",
+            &serde_json::json!({"file_path": "/home/me/project/a.md", "content": "x"}),
+        )
+        .unwrap();
+        assert_eq!(edit["kind"], "edit");
+    }
+
+    #[test]
+    fn the_plan_file_write_result_keeps_the_plan() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        let path = r"C:\Users\me\.claude\plans\calm-storm.md";
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"assistant","uuid":"a1","message":{"role":"assistant",
+                    "model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1",
+                    "name":"Write","input":{"file_path": path,"content":"# Plan\n1. Read"}}]}}),
+                serde_json::json!({"type":"user","uuid":"u2","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t1","content":"File created"}]},
+                    "toolUseResult":{"type":"create","filePath": path,"content":"# Plan\n1. Read","structuredPatch":[]}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        let item = batch.items.iter().find(|item| item.id == "t1").unwrap();
+        assert_eq!(item.meta.as_ref().unwrap()["kind"], "plan");
+    }
+
+    #[test]
+    fn a_proposed_plan_is_kept_whole() {
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"assistant","uuid":"a1","message":{"role":"assistant",
+                "model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1",
+                "name":"ExitPlanMode","input":{"plan":"# Plan\n\n1. Read app.ts\n2. Fix the bug"}}]}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        let meta = batch.items[0].meta.as_ref().unwrap();
+        assert_eq!(meta["kind"], "plan");
+        assert_eq!(meta["plan"], "# Plan\n\n1. Read app.ts\n2. Fix the bug");
+    }
+
+    #[test]
+    fn the_permission_mode_follows_both_clis() {
+        let mut claude = ChatReader::for_agent("claude").unwrap();
+        feed(
+            &mut claude,
+            &[
+                serde_json::json!({"type":"permission-mode","permissionMode":"plan","sessionId":"s"}),
+                serde_json::json!({"type":"user","uuid":"u1","permissionMode":"acceptEdits",
+                    "message":{"role":"user","content":"hi"}}),
+            ],
+        );
+        assert_eq!(
+            claude.take_batch().unwrap().mode.as_deref(),
+            Some("acceptEdits")
+        );
+        feed(
+            &mut claude,
+            &[serde_json::json!({"type":"permission-mode","permissionMode":"rm -rf"})],
+        );
+        assert!(claude.take_batch().is_none());
+
+        let mut codex = ChatReader::for_agent("codex").unwrap();
+        feed(
+            &mut codex,
+            &[
+                serde_json::json!({"type":"turn_context","payload":{"model":"gpt-6-luna",
+                "approval_policy":"never","sandbox_policy":{"type":"danger-full-access"}}}),
+            ],
+        );
+        assert_eq!(
+            codex.take_batch().unwrap().mode.as_deref(),
+            Some("full-access")
+        );
+    }
+
+    #[test]
     fn codex_reads_completed_items_and_shell_calls() {
         let mut reader = ChatReader::for_agent("codex").unwrap();
         feed(
@@ -1809,7 +1990,10 @@ mod tests {
                 (ChatKind::Assistant, "All green.".into()),
             ]
         );
-        assert_eq!(first.items[2].tool.as_deref(), Some("anbo.browser_open"));
+        assert_eq!(
+            first.items[2].tool.as_deref(),
+            Some("mcp__anbo__browser_open")
+        );
         assert_eq!(first.items[2].status, Some(ToolStatus::Done));
 
         feed(

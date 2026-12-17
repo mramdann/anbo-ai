@@ -13,27 +13,36 @@ import {
   FileViewIcon,
   Globe02Icon,
   Loading03Icon,
+  McpServerIcon,
   Robot01Icon,
   Search01Icon,
   SparklesIcon,
   Tick02Icon,
   BubbleChatQuestionIcon,
   BrowserIcon,
+  FloppyDiskIcon,
+  NoteIcon,
+  QuoteDownIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { currentWorkspaceEnv } from "@/modules/workspace/env";
+import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useState } from "react";
 import {
   type ChatItem,
+  dayLabel,
   type EditMeta,
   formatDuration,
   groupTitle,
+  mcpTool,
   relativeSummary,
   type SubagentMeta,
   type ToolKind,
   type Turn,
   type WorkEntry,
+  workSummary,
 } from "./chatItems";
 import { splitAttachments } from "./threadInput";
 
@@ -47,8 +56,30 @@ const KIND_ICON: Record<ToolKind, typeof Tick02Icon> = {
   subagent: Robot01Icon,
   todos: Tick02Icon,
   question: BubbleChatQuestionIcon,
+  plan: NoteIcon,
+  mcp: McpServerIcon,
   other: SparklesIcon,
 };
+
+/** A tool's name; an MCP tool shows its server, as T3 does. */
+function ToolName({ tool }: { tool: string | undefined }) {
+  const mcp = mcpTool(tool);
+  if (!mcp) return <span className="shrink-0 text-foreground/80">{tool}</span>;
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1"
+      title={`MCP tool ${mcp.name} on ${mcp.server}`}
+    >
+      <HugeiconsIcon
+        icon={McpServerIcon}
+        size={11}
+        className="text-muted-foreground"
+      />
+      <span className="text-muted-foreground">{mcp.server}</span>
+      <span className="text-foreground/80">{mcp.name}</span>
+    </span>
+  );
+}
 
 /** A clock that ticks once a second while `on`. */
 export function useNow(on: boolean): number {
@@ -93,9 +124,11 @@ function CopyButton({ text }: { text: string }) {
 function MessageActions({
   item,
   align,
+  onQuote,
 }: {
   item: ChatItem;
   align: "start" | "end";
+  onQuote?: (text: string) => void;
 }) {
   return (
     <div
@@ -106,6 +139,20 @@ function MessageActions({
     >
       <span>{clockTime(item.at)}</span>
       <CopyButton text={item.text} />
+      {onQuote ? (
+        <button
+          type="button"
+          aria-label="Reply to this"
+          title="Reply to this (quotes the selection, or the whole reply)"
+          onClick={() => {
+            const picked = window.getSelection()?.toString().trim();
+            onQuote(picked || item.text);
+          }}
+          className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
+        >
+          <HugeiconsIcon icon={QuoteDownIcon} size={12} />
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -117,21 +164,27 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
   const long = text.length > LONG_MESSAGE;
   const [open, setOpen] = useState(false);
   return (
-    <div className="group/message flex flex-col items-end gap-1">
+    <div
+      data-thread-item={item.id}
+      data-thread-user=""
+      className="group/message flex flex-col items-end gap-1"
+    >
       {files.length ? (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1">
           {files.map((file) => (
-            <span
+            <button
+              type="button"
               key={file.path}
-              title={file.path}
-              className="inline-flex max-w-56 items-center gap-1 rounded-md border border-border/60 bg-card/50 px-1.5 py-0.5 text-chrome text-muted-foreground"
+              title={`Open ${file.path}`}
+              onClick={() => openFile(file.path)}
+              className="inline-flex max-w-56 items-center gap-1 rounded-md border border-border/60 bg-card/50 px-1.5 py-0.5 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <HugeiconsIcon
                 icon={file.image ? Image01Icon : File01Icon}
                 size={12}
               />
               <span className="truncate">{file.name}</span>
-            </span>
+            </button>
           ))}
         </div>
       ) : null}
@@ -157,12 +210,14 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
 const AssistantText = memo(function AssistantText({
   item,
   quiet,
+  onQuote,
 }: {
   item: ChatItem;
   quiet?: boolean;
+  onQuote?: (text: string) => void;
 }) {
   return (
-    <div className="group/message min-w-0">
+    <div data-thread-item={item.id} className="group/message min-w-0">
       <div
         className={cn(
           "thread-md min-w-0",
@@ -173,7 +228,9 @@ const AssistantText = memo(function AssistantText({
       >
         <MessageResponse>{item.text}</MessageResponse>
       </div>
-      {quiet ? null : <MessageActions item={item} align="start" />}
+      {quiet ? null : (
+        <MessageActions item={item} align="start" onQuote={onQuote} />
+      )}
     </div>
   );
 });
@@ -278,7 +335,7 @@ const ToolRow = memo(function ToolRow({
         className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-chrome enabled:hover:bg-accent/60"
       >
         <StatusIcon status={item.status} />
-        <span className="shrink-0 text-foreground/80">{item.tool}</span>
+        <ToolName tool={item.tool} />
         <span className="min-w-0 truncate font-mono text-note text-muted-foreground">
           {summary}
         </span>
@@ -427,6 +484,81 @@ export function SubagentCard({
   );
 }
 
+/** The plan Claude proposed, to read, copy or keep in the workspace. */
+function PlanCard({ item, cwd }: { item: ChatItem; cwd: string | null }) {
+  const plan = item.meta?.kind === "plan" ? item.meta.plan : item.text;
+  const [open, setOpen] = useState(true);
+  const [saved, setSaved] = useState<string | null>(null);
+  const save = async () => {
+    if (!cwd) return;
+    // Local time, as the user reads it: plan-20261217-1504.md.
+    const now = new Date();
+    const two = (value: number) => String(value).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}`;
+    const slash = cwd.includes("\\") || !cwd.includes("/") ? "\\" : "/";
+    const path = `${cwd.replace(/[\\/]+$/, "")}${slash}plan-${stamp}.md`;
+    try {
+      await invoke("fs_write_file", {
+        path,
+        content: plan,
+        workspace: currentWorkspaceEnv(),
+        protected: true,
+      });
+      setSaved(path);
+    } catch (caught) {
+      setSaved(
+        `Not saved: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    }
+  };
+  return (
+    <div className="rounded-lg border border-border/70 bg-card/40">
+      <div className="flex items-center gap-2 px-3 py-1.5 text-chrome">
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <HugeiconsIcon
+            icon={NoteIcon}
+            size={13}
+            className="shrink-0 text-muted-foreground"
+          />
+          <span className="text-foreground">Proposed plan</span>
+          <HugeiconsIcon
+            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+            size={11}
+            className="text-muted-foreground"
+          />
+        </button>
+        <CopyButton text={plan} />
+        {cwd ? (
+          <button
+            type="button"
+            aria-label="Save the plan in the workspace"
+            title="Save it as a .md file in the workspace"
+            onClick={() => void save()}
+            className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <HugeiconsIcon icon={FloppyDiskIcon} size={12} />
+          </button>
+        ) : null}
+      </div>
+      {open ? (
+        <div className="thread-md max-h-[28rem] overflow-y-auto border-border/60 border-t px-3 py-2 text-body text-foreground panel-scrollbar">
+          <MessageResponse>{plan}</MessageResponse>
+        </div>
+      ) : null}
+      {saved ? (
+        <p className="border-border/60 border-t px-3 py-1 text-note text-muted-foreground">
+          {saved.startsWith("Not saved") ? saved : `Saved: ${saved}`}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function WorkList({
   work,
   cwd,
@@ -455,6 +587,8 @@ function WorkList({
               onOpen={onOpenSubagent}
             />
           );
+        if (entry.kind === "plan")
+          return <PlanCard key={entry.item.id} item={entry.item} cwd={cwd} />;
         return (
           <WorkGroup
             key={entry.id}
@@ -469,18 +603,25 @@ function WorkList({
   );
 }
 
+/** How much of a turn's tool calls a thread shows, as T3's choice. */
+export type ToolView = "all" | "failed" | "none";
+
 const TurnView = memo(function TurnView({
   turn,
   cwd,
   live,
   stopped,
+  toolView,
   onOpenSubagent,
+  onQuote,
 }: {
   turn: Extract<Turn, { kind: "turn" }>;
   cwd: string | null;
   live: boolean;
   stopped: boolean;
+  toolView: ToolView;
   onOpenSubagent: (item: ChatItem) => void;
+  onQuote?: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const now = useNow(live);
@@ -489,14 +630,24 @@ const TurnView = memo(function TurnView({
     turn.startedAt !== undefined
       ? (live ? now : (turn.endedAt ?? turn.startedAt)) - turn.startedAt
       : undefined;
-  const subagents = turn.work.filter((entry) => entry.kind === "subagent");
+  // Subagents and plans stay in view when the turn is folded.
+  const pinned = turn.work.filter(
+    (entry) => entry.kind === "subagent" || entry.kind === "plan",
+  );
+  const summary = workSummary(turn.work);
   const facts = [
-    turn.tools ? `${turn.tools} tool call${turn.tools === 1 ? "" : "s"}` : null,
+    summary || null,
     turn.subagents
       ? `${turn.subagents} subagent${turn.subagents === 1 ? "" : "s"}`
       : null,
     turn.failed ? `${turn.failed} failed` : null,
   ].filter(Boolean);
+  // "Failed only": the groups with a failed call, and the cards.
+  const failedWork = turn.work.filter(
+    (entry) =>
+      entry.kind !== "group" ||
+      entry.items.some((item) => item.status === "error"),
+  );
   const label = live
     ? `Working${span !== undefined ? ` for ${formatDuration(span)}` : ""}`
     : stopped && !hasWork
@@ -505,7 +656,25 @@ const TurnView = memo(function TurnView({
   return (
     <div className="flex flex-col gap-2">
       {turn.user ? <UserMessage item={turn.user} /> : null}
-      {hasWork || live || stopped ? (
+      {toolView === "none" && !live ? (
+        pinned.length ? (
+          <WorkList
+            work={pinned}
+            cwd={cwd}
+            live={false}
+            onOpenSubagent={onOpenSubagent}
+          />
+        ) : null
+      ) : toolView === "failed" && !live ? (
+        failedWork.length ? (
+          <WorkList
+            work={failedWork}
+            cwd={cwd}
+            live={false}
+            onOpenSubagent={onOpenSubagent}
+          />
+        ) : null
+      ) : hasWork || live || stopped ? (
         <div className="flex flex-col gap-1">
           <button
             type="button"
@@ -537,64 +706,93 @@ const TurnView = memo(function TurnView({
               live={live}
               onOpenSubagent={onOpenSubagent}
             />
-          ) : subagents.length ? (
-            <div className="flex flex-col gap-1">
-              {subagents.map((entry) =>
-                entry.kind === "subagent" ? (
-                  <SubagentCard
-                    key={entry.item.id}
-                    item={entry.item}
-                    onOpen={onOpenSubagent}
-                  />
-                ) : null,
-              )}
-            </div>
+          ) : pinned.length ? (
+            <WorkList
+              work={pinned}
+              cwd={cwd}
+              live={false}
+              onOpenSubagent={onOpenSubagent}
+            />
           ) : null}
         </div>
       ) : null}
       {turn.answer.map((item) => (
-        <AssistantText key={item.id} item={item} />
+        <AssistantText key={item.id} item={item} onQuote={onQuote} />
       ))}
     </div>
   );
 });
 
+function DayDivider({ label }: { label: string }) {
+  return (
+    <div className="flex items-center gap-2 text-note text-muted-foreground/80">
+      <span className="h-px flex-1 bg-border/50" />
+      {label}
+      <span className="h-px flex-1 bg-border/50" />
+    </div>
+  );
+}
+
 export function ThreadTimeline({
   turns,
   cwd,
   working,
+  toolView = "all",
   onOpenSubagent,
+  onQuote,
 }: {
   turns: Turn[];
   cwd: string | null;
   working: boolean;
+  toolView?: ToolView;
   onOpenSubagent: (item: ChatItem) => void;
+  onQuote?: (text: string) => void;
 }) {
+  let day = "";
   return (
     <div className="flex flex-col gap-5">
       {turns.map((turn, at) => {
+        const when =
+          turn.kind === "note"
+            ? turn.item.at
+            : (turn.user?.at ?? turn.startedAt);
+        const label = when ? dayLabel(when) : "";
+        // A line where the day changes, as T3 dates its rows.
+        const divider =
+          label && label !== day ? (
+            <DayDivider
+              key={`day:${turn.kind === "note" ? turn.item.id : turn.id}`}
+              label={label}
+            />
+          ) : null;
+        if (label) day = label;
         if (turn.kind === "note")
-          return (
+          return [
+            divider,
             <div
               key={turn.item.id}
+              data-thread-item={turn.item.id}
               className="flex items-center gap-2 text-note text-muted-foreground"
             >
               <span className="h-px flex-1 bg-border/70" />
               {turn.item.text}
               <span className="h-px flex-1 bg-border/70" />
-            </div>
-          );
+            </div>,
+          ];
         const last = at === turns.length - 1;
-        return (
+        return [
+          divider,
           <TurnView
             key={turn.id}
             turn={turn}
             cwd={cwd}
             live={last && working && !turn.stopped}
             stopped={turn.stopped}
+            toolView={toolView}
             onOpenSubagent={onOpenSubagent}
-          />
-        );
+            onQuote={onQuote}
+          />,
+        ];
       })}
     </div>
   );

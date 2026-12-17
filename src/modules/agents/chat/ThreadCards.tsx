@@ -8,12 +8,18 @@ import {
   CircleIcon,
   ComputerTerminal01Icon,
   Loading03Icon,
+  SecurityCheckIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChatItem, QuestionMeta, TodoMeta } from "./chatItems";
-import { answerQuestion } from "./threadInput";
+import {
+  isPermissionPrompt,
+  optionKey,
+  type TerminalPrompt,
+} from "./terminalPrompt";
+import { answerQuestion, answerTerminalPrompt } from "./threadInput";
 
 export function TodoCard({ todos }: { todos: TodoMeta }) {
   const [open, setOpen] = useState(false);
@@ -122,6 +128,34 @@ export function QuestionCard({
     !!first &&
     !first.multiSelect &&
     first.options.length > 0;
+  const pick = async (index: number) => {
+    if (busy || !first) return;
+    setBusy(true);
+    setFailed(false);
+    const ok = await answerQuestion(
+      leafId,
+      first.question,
+      first.options.map((choice) => choice.label),
+      index,
+    );
+    if (!ok) {
+      setBusy(false);
+      setFailed(true);
+    }
+  };
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  useEffect(() => {
+    if (!simple) return;
+    const onKey = (event: KeyboardEvent) => {
+      const index = optionKey(event);
+      if (index === null || index >= (first?.options.length ?? 0)) return;
+      event.preventDefault();
+      void pickRef.current(index);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [simple, first]);
   return (
     <div className="rounded-lg border border-primary/40 bg-primary/5 px-3 py-2.5">
       <div className="flex items-start gap-2">
@@ -149,20 +183,7 @@ export function QuestionCard({
                   key={index}
                   type="button"
                   disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setFailed(false);
-                    const ok = await answerQuestion(
-                      leafId,
-                      first.question,
-                      first.options.map((choice) => choice.label),
-                      index,
-                    );
-                    if (!ok) {
-                      setBusy(false);
-                      setFailed(true);
-                    }
-                  }}
+                  onClick={() => void pick(index)}
                   className="flex min-w-0 items-start gap-2 rounded-md border border-border/60 bg-background/60 px-2.5 py-1.5 text-left hover:border-primary/50 hover:bg-accent/60 disabled:opacity-60"
                 >
                   <span className="mt-px font-mono text-note text-muted-foreground">
@@ -196,6 +217,143 @@ export function QuestionCard({
               Or type another answer in the terminal.
             </span>
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A menu the agent shows in its terminal (a tool permission, a folder trust
+ * question, an update offer, a model picker), with its own options as
+ * buttons. For a permission it also names the tool call that waits, as the
+ * transcript has it.
+ */
+export function PromptCard({
+  leafId,
+  name,
+  prompt,
+  pending,
+  onShowTerminal,
+}: {
+  leafId: number;
+  name: string;
+  prompt: TerminalPrompt;
+  /** The tool call the agent waits to run, if the transcript shows one. */
+  pending: ChatItem | null;
+  onShowTerminal: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const key = `${prompt.title}|${prompt.options.map((option) => option.label).join("|")}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new menu starts clean
+  useEffect(() => {
+    setBusy(false);
+    setFailed(false);
+  }, [key]);
+  const permission = isPermissionPrompt(prompt);
+  const tool = permission ? pending : null;
+  const pick = async (index: number) => {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    const ok = await answerTerminalPrompt(leafId, prompt, index);
+    if (!ok) {
+      setBusy(false);
+      setFailed(true);
+    }
+  };
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const index = optionKey(event);
+      if (index === null || index >= prompt.options.length) return;
+      event.preventDefault();
+      void pickRef.current(index);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [prompt.options.length]);
+  return (
+    <div className="rounded-lg border border-primary/40 bg-primary/5 px-3 py-2.5">
+      <div className="flex items-start gap-2">
+        <HugeiconsIcon
+          icon={permission ? SecurityCheckIcon : BubbleChatQuestionIcon}
+          size={14}
+          className="mt-0.5 shrink-0 text-primary"
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-note text-muted-foreground uppercase tracking-wide">
+              {permission ? `${name} asks for approval` : `${name} asks`}
+            </span>
+            {tool ? (
+              <span className="text-chrome text-foreground">{tool.tool}</span>
+            ) : null}
+            {prompt.context.length ? (
+              <pre className="panel-scrollbar mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/30 px-2 py-1.5 font-mono text-note text-muted-foreground">
+                {prompt.context.join("\n")}
+              </pre>
+            ) : tool?.text ? (
+              <pre className="mt-0.5 whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/30 px-2 py-1.5 font-mono text-note text-muted-foreground">
+                {tool.text}
+              </pre>
+            ) : null}
+            {prompt.title ? (
+              <span className="text-body text-foreground">{prompt.title}</span>
+            ) : null}
+          </div>
+          <div className="flex flex-col gap-1">
+            {prompt.options.map((option) => (
+              <button
+                key={option.index}
+                type="button"
+                disabled={busy}
+                onClick={() => void pick(option.index)}
+                className={cn(
+                  "flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1.5 text-left disabled:opacity-60",
+                  option.index === prompt.selected
+                    ? "border-primary/50 bg-primary/10 hover:bg-primary/15"
+                    : "border-border/60 bg-background/60 hover:border-primary/50 hover:bg-accent/60",
+                )}
+              >
+                <span className="mt-px font-mono text-note text-muted-foreground">
+                  {option.index + 1}
+                </span>
+                <span className="flex min-w-0 flex-col">
+                  <span className="text-body text-foreground">
+                    {option.label}
+                  </span>
+                  {option.detail ? (
+                    <span className="text-chrome text-muted-foreground">
+                      {option.detail}
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 text-note text-muted-foreground">
+            <span className="min-w-0 flex-1">
+              {failed
+                ? `${name}'s terminal shows something else now. Answer it there.`
+                : permission
+                  ? "Keys 1 to 9 pick. To say no and what to do instead, type it below."
+                  : "Keys 1 to 9 pick. Answered in the terminal."}
+            </span>
+            {failed ? (
+              <TerminalButton onClick={onShowTerminal} />
+            ) : (
+              <button
+                type="button"
+                onClick={onShowTerminal}
+                className="shrink-0 underline-offset-2 hover:text-foreground hover:underline"
+              >
+                Show terminal
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

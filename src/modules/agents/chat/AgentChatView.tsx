@@ -5,6 +5,9 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ComputerTerminal01Icon,
+  Search01Icon,
+  ViewIcon,
+  ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -12,6 +15,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usageSummary, useAgentUsageStore } from "../lib/agentUsage";
 import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
+import { useAgentResumeStatus } from "../store/agentResumeStatus";
 import { useAgentStore } from "../store/agentStore";
 import {
   applyBatch,
@@ -24,9 +28,30 @@ import {
   pendingQuestion,
   type SubagentMeta,
 } from "./chatItems";
-import { AttentionBanner, QuestionCard, TodoCard } from "./ThreadCards";
+import {
+  AttentionBanner,
+  PromptCard,
+  QuestionCard,
+  TodoCard,
+} from "./ThreadCards";
 import { ThreadComposer } from "./ThreadComposer";
-import { ThreadTimeline } from "./ThreadTimeline";
+import { effortLabel } from "./modelChoices";
+import { revealItem, ThreadFindBar, ThreadRail } from "./ThreadNav";
+import { ThreadTimeline, type ToolView } from "./ThreadTimeline";
+import {
+  type ClaudeMode,
+  declineOption,
+  isPermissionPrompt,
+  samePrompt,
+  type TerminalPrompt,
+} from "./terminalPrompt";
+import {
+  answerTerminalPrompt,
+  claudeModeOf,
+  sendThreadMessage,
+  setClaudeMode,
+  terminalPromptOf,
+} from "./threadInput";
 
 type Props = {
   leafId: number;
@@ -142,6 +167,48 @@ function useChatTranscript(
   return { list, load };
 }
 
+/** How often the terminal is read for a menu while the agent may wait. */
+const PROMPT_POLL_MS = 600;
+
+/**
+ * The menu the agent's terminal shows (a permission, a trust question, a
+ * picker), read while `active`: only while the agent is not busy or waits
+ * for the user, so a working agent costs nothing.
+ */
+function useTerminalScreen(
+  leafId: number,
+  active: boolean,
+  claude: boolean,
+): { prompt: TerminalPrompt | null; mode: ClaudeMode | null } {
+  const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
+  const [mode, setMode] = useState<ClaudeMode | null>(null);
+  useEffect(() => {
+    if (!active) {
+      setPrompt(null);
+      return;
+    }
+    const read = () => {
+      const next = terminalPromptOf(leafId);
+      setPrompt((previous) =>
+        previous &&
+        next &&
+        samePrompt(previous, next) &&
+        previous.selected === next.selected
+          ? previous
+          : next,
+      );
+      if (claude) {
+        const shown = claudeModeOf(leafId);
+        if (shown) setMode(shown);
+      }
+    };
+    read();
+    const timer = setInterval(read, PROMPT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [leafId, active, claude]);
+  return { prompt, mode };
+}
+
 /** Keeps a scroller at its bottom while the user has not scrolled up. */
 function useStickToBottom() {
   const scroller = useRef<HTMLDivElement>(null);
@@ -171,6 +238,15 @@ function useStickToBottom() {
   };
 }
 
+/** The last choice of tool visibility, for threads opened after it. */
+let lastToolView: ToolView = "all";
+
+const TOOL_VIEWS: { view: ToolView; label: string; next: ToolView }[] = [
+  { view: "all", label: "All tool calls", next: "failed" },
+  { view: "failed", label: "Failed tool calls only", next: "none" },
+  { view: "none", label: "Tool calls hidden", next: "all" },
+];
+
 function ThreadHeader({
   agent,
   name,
@@ -178,6 +254,9 @@ function ThreadHeader({
   model,
   effort,
   status,
+  toolView,
+  onToolView,
+  onFind,
   onShowTerminal,
 }: {
   agent: string;
@@ -186,8 +265,13 @@ function ThreadHeader({
   model?: string;
   effort?: string;
   status: string;
+  toolView: ToolView;
+  onToolView: (view: ToolView) => void;
+  onFind: () => void;
   onShowTerminal: () => void;
 }) {
+  const view =
+    TOOL_VIEWS.find((entry) => entry.view === toolView) ?? TOOL_VIEWS[0];
   const usage = useAgentUsageStore((s) => s.byLeaf[leafId]);
   const usageText = usage ? usageSummary(usage).join(" · ") : null;
   const label = modelLabel(model);
@@ -198,7 +282,7 @@ function ThreadHeader({
       <span className="shrink-0 text-chrome text-muted-foreground">
         {displayAgent(agent)}
         {label ? ` · ${label}` : ""}
-        {effort ? ` ${effort}` : ""}
+        {effort ? ` ${effortLabel(effort)}` : ""}
       </span>
       <span className="shrink-0 text-chrome text-muted-foreground">
         · {status}
@@ -210,15 +294,67 @@ function ThreadHeader({
       ) : null}
       <button
         type="button"
-        onClick={onShowTerminal}
-        title="Show this agent's terminal"
+        onClick={onFind}
+        aria-label="Find in this thread"
+        title="Find in this thread (Ctrl+F)"
         className={cn(
-          "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground",
+          "grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
           !usageText && "ml-auto",
         )}
       >
+        <HugeiconsIcon icon={Search01Icon} size={13} />
+      </button>
+      <button
+        type="button"
+        onClick={() => onToolView(view.next)}
+        aria-label={view.label}
+        title={`${view.label}. Click for: ${TOOL_VIEWS.find((entry) => entry.view === view.next)?.label}`}
+        className={cn(
+          "grid size-6 shrink-0 place-items-center rounded-md hover:bg-accent hover:text-foreground",
+          toolView === "all" ? "text-muted-foreground" : "text-primary",
+        )}
+      >
+        <HugeiconsIcon
+          icon={toolView === "none" ? ViewOffSlashIcon : ViewIcon}
+          size={13}
+        />
+      </button>
+      <button
+        type="button"
+        onClick={onShowTerminal}
+        title="Show this agent's terminal"
+        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
+      >
         <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
         Terminal
+      </button>
+    </div>
+  );
+}
+
+/** How long a tab may show no agent before the thread says none runs. */
+const START_GRACE_MS = 12_000;
+
+function NotRunning({
+  name,
+  onShowTerminal,
+}: {
+  name: string;
+  onShowTerminal: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-chrome text-muted-foreground">
+      <span className="min-w-0 flex-1">
+        {name} is not running in this tab. Its conversation stays here; start it
+        again from the terminal, or open a new one from Launch.
+      </span>
+      <button
+        type="button"
+        onClick={onShowTerminal}
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 px-2 text-chrome text-foreground hover:bg-accent"
+      >
+        <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
+        Show terminal
       </button>
     </div>
   );
@@ -229,6 +365,7 @@ function EmptyState({
   name,
   agent,
   quiet,
+  offline,
   onShowTerminal,
 }: {
   load: Load;
@@ -236,12 +373,16 @@ function EmptyState({
   agent: string;
   /** A message went out a while ago and nothing came back here. */
   quiet: boolean;
+  /** No agent runs in this tab. */
+  offline: boolean;
   onShowTerminal: () => void;
 }) {
   return (
     <div className="flex flex-col items-center gap-2 py-16 text-center text-chrome text-muted-foreground">
       <AgentIcon agent={agent} size={22} />
-      {load === "loading" ? (
+      {offline ? (
+        <span>No messages, and {name} is not running in this tab.</span>
+      ) : load === "loading" ? (
         <span>Reading {name}'s conversation…</span>
       ) : quiet ? (
         <>
@@ -387,20 +528,138 @@ export default function AgentChatView(props: Props) {
   const turns = hidden ? allTurns.slice(hidden) : allTurns;
   const todos = useMemo(() => latestTodos(list.items), [list.items]);
   const question = useMemo(() => pendingQuestion(list.items), [list.items]);
+  const history = useMemo(
+    () =>
+      list.items
+        .filter((item) => item.kind === "user" && item.text.trim())
+        .map((item) => item.text)
+        .slice(-50),
+    [list.items],
+  );
   const subagentItem = subagent
     ? list.items.find((item) => item.id === subagent)
     : undefined;
 
   const attention = session?.phase === "attention";
   const working = session?.status === "working" && !attention;
-  const status = attention
-    ? "Needs you"
-    : working
-      ? "Working"
-      : session?.status === "waiting"
-        ? "Ready"
-        : (session?.status ?? "Starting");
+  // A tab whose agent was not started again, or whose agent quit.
+  const resuming = useAgentResumeStatus((s) => s.status[leafId] === "resuming");
+  const [graceOver, setGraceOver] = useState(false);
+  useEffect(() => {
+    if (session) return;
+    setGraceOver(false);
+    const timer = setTimeout(() => setGraceOver(true), START_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [session]);
+  const offline = !session && graceOver && !resuming;
+  const status = offline
+    ? "Not running"
+    : attention
+      ? "Needs you"
+      : working
+        ? "Working"
+        : session?.status === "waiting"
+          ? "Ready"
+          : (session?.status ?? "Starting");
   const { scroller, away, onScroll, toEnd } = useStickToBottom();
+  const section = useRef<HTMLElement>(null);
+  const [toolView, setToolView] = useState<ToolView>(lastToolView);
+  const [finding, setFinding] = useState(false);
+  const [insert, setInsert] = useState<{ text: string; at: number } | null>(
+    null,
+  );
+  const [railAt, setRailAt] = useState<string | null>(null);
+  const prompts = useMemo(
+    () =>
+      turns.flatMap((turn) =>
+        turn.kind === "turn" && turn.user ? [turn.user] : [],
+      ),
+    [turns],
+  );
+
+  // Ctrl+F reaches the thread through the app's shortcut.
+  useEffect(() => {
+    const element = section.current;
+    if (!element) return;
+    const open = () => setFinding(true);
+    element.addEventListener("anbo:thread-find", open);
+    return () => element.removeEventListener("anbo:thread-find", open);
+  }, []);
+
+  /** Shows the page an item is on, then scrolls to it. */
+  const reveal = (id: string) => {
+    const turnAt = allTurns.findIndex((turn) =>
+      turn.kind === "note"
+        ? turn.item.id === id
+        : turn.user?.id === id ||
+          turn.answer.some((item) => item.id === id) ||
+          turn.work.some((entry) =>
+            entry.kind === "group"
+              ? entry.items.some((item) => item.id === id)
+              : entry.item.id === id,
+          ),
+    );
+    if (turnAt >= 0 && turnAt < hidden) setShown(allTurns.length - turnAt);
+    setRailAt(id);
+    requestAnimationFrame(() => {
+      if (!revealItem(scroller.current, id))
+        requestAnimationFrame(() => revealItem(scroller.current, id));
+    });
+  };
+
+  /** Alt+PageUp and Alt+PageDown step between the user's messages. */
+  const stepPrompt = (by: -1 | 1) => {
+    if (!prompts.length) return;
+    const at = prompts.findIndex((item) => item.id === railAt);
+    const next =
+      at < 0
+        ? by < 0
+          ? prompts.length - 1
+          : 0
+        : Math.max(0, Math.min(prompts.length - 1, at + by));
+    reveal(prompts[next].id);
+  };
+  const screen = useTerminalScreen(
+    leafId,
+    attention || !working,
+    agent === "claude",
+  );
+  const prompt = screen.prompt;
+  // The footer is fresher than the transcript, which notes a mode change only
+  // with the next message.
+  const mode = screen.mode ?? list.mode;
+  const pending = useMemo(() => {
+    for (let at = list.items.length - 1; at >= 0; at -= 1) {
+      const item = list.items[at];
+      if (item.kind === "tool") return item.status === "running" ? item : null;
+    }
+    return null;
+  }, [list.items]);
+
+  // A question with one part and plain options gets its own card; anything
+  // else Claude asks is answered through the menu its terminal shows.
+  const simpleQuestion =
+    !!question &&
+    question.meta.questions.length === 1 &&
+    !question.meta.questions[0]?.multiSelect &&
+    (question.meta.questions[0]?.options.length ?? 0) > 0;
+  const showQuestion = !!question && (simpleQuestion || !prompt);
+  const no =
+    prompt && isPermissionPrompt(prompt) ? declineOption(prompt) : null;
+  // Saying no with a message, as T3 does: the "No, and tell Claude" option,
+  // then the message once the menu has gone.
+  const decline =
+    prompt && no
+      ? async (message: string) => {
+          if (!(await answerTerminalPrompt(leafId, prompt, no.index)))
+            throw new Error(
+              `${name}'s terminal shows something else now. Answer it there.`,
+            );
+          for (let wait = 0; wait < 30 && terminalPromptOf(leafId); wait += 1)
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          await sendThreadMessage(spaceId, leafId, message);
+        }
+      : null;
 
   const showTerminal = () => {
     showTerminalFor(leafId, true);
@@ -416,6 +675,32 @@ export default function AgentChatView(props: Props) {
 
   return (
     <section
+      ref={section}
+      data-agent-thread=""
+      onKeyDown={(event) => {
+        if (
+          event.altKey &&
+          (event.key === "PageUp" || event.key === "PageDown")
+        ) {
+          event.preventDefault();
+          stepPrompt(event.key === "PageUp" ? -1 : 1);
+          return;
+        }
+        const target = event.target as HTMLElement;
+        if (
+          event.key.length !== 1 ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.metaKey ||
+          target.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) ||
+          /^[1-9]$/.test(event.key)
+        )
+          return;
+        event.currentTarget
+          .querySelector<HTMLTextAreaElement>("[data-thread-composer]")
+          ?.focus({ preventScroll: true });
+      }}
       aria-label={`Thread with ${name}`}
       className={cn(
         "@container/thread flex min-h-0 flex-col bg-background",
@@ -439,8 +724,26 @@ export default function AgentChatView(props: Props) {
             model={model}
             effort={effort}
             status={status}
+            toolView={toolView}
+            onToolView={(view) => {
+              lastToolView = view;
+              setToolView(view);
+            }}
+            onFind={() => setFinding(true)}
             onShowTerminal={showTerminal}
           />
+          {finding ? (
+            <ThreadFindBar
+              items={list.items}
+              onReveal={reveal}
+              onClose={() => {
+                setFinding(false);
+                section.current
+                  ?.querySelector<HTMLTextAreaElement>("[data-thread-composer]")
+                  ?.focus({ preventScroll: true });
+              }}
+            />
+          ) : null}
           <div className="relative min-h-0 flex-1">
             <div
               ref={scroller}
@@ -471,6 +774,7 @@ export default function AgentChatView(props: Props) {
                     name={name}
                     agent={agent}
                     quiet={quiet}
+                    offline={offline}
                     onShowTerminal={showTerminal}
                   />
                 ) : null}
@@ -478,15 +782,18 @@ export default function AgentChatView(props: Props) {
                   turns={turns}
                   cwd={cwd}
                   working={working}
+                  toolView={toolView}
                   onOpenSubagent={(item) => setSubagent(item.id)}
+                  onQuote={(text) => setInsert({ text, at: Date.now() })}
                 />
               </div>
             </div>
+            <ThreadRail prompts={prompts} current={railAt} onGo={reveal} />
             {away ? <ScrollToEnd onClick={toEnd} /> : null}
           </div>
           <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-2 px-5 pb-4">
             {todos ? <TodoCard todos={todos} /> : null}
-            {question ? (
+            {question && showQuestion ? (
               <QuestionCard
                 leafId={leafId}
                 name={name}
@@ -494,8 +801,18 @@ export default function AgentChatView(props: Props) {
                 meta={question.meta}
                 onShowTerminal={showTerminal}
               />
+            ) : prompt ? (
+              <PromptCard
+                leafId={leafId}
+                name={name}
+                prompt={prompt}
+                pending={pending}
+                onShowTerminal={showTerminal}
+              />
             ) : attention ? (
               <AttentionBanner name={name} onShowTerminal={showTerminal} />
+            ) : offline ? (
+              <NotRunning name={name} onShowTerminal={showTerminal} />
             ) : null}
             <ThreadComposer
               agent={agent}
@@ -504,14 +821,19 @@ export default function AgentChatView(props: Props) {
               leafId={leafId}
               cwd={cwd}
               working={working}
-              waiting={attention || !!question}
+              waiting={attention || !!question || !!prompt}
+              onDecline={decline}
               model={model}
               effort={effort}
+              mode={mode}
+              onClaudeMode={(next) => setClaudeMode(leafId, next)}
+              history={history}
+              insert={insert}
+              offline={offline}
               onSent={() => {
                 toEnd();
                 setSentAt(Date.now());
               }}
-              onShowTerminal={showTerminal}
             />
           </div>
         </>

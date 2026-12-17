@@ -39,6 +39,9 @@ export type QuestionMeta = {
   }[];
 };
 
+/** The plan Claude proposed in plan mode, as Markdown. */
+export type PlanMeta = { kind: "plan"; plan: string };
+
 /** A note that only marks its turn: the user stopped it. */
 export type StoppedMeta = { kind: "stopped" };
 
@@ -47,6 +50,7 @@ export type ChatMeta =
   | SubagentMeta
   | TodoMeta
   | QuestionMeta
+  | PlanMeta
   | StoppedMeta;
 
 /** One entry of an agent's chat, as the Rust transcript reader sends it. */
@@ -68,6 +72,7 @@ export type ChatBatch = {
   items: ChatItem[];
   model?: string;
   effort?: string;
+  mode?: string;
 };
 
 export type ChatList = {
@@ -78,6 +83,8 @@ export type ChatList = {
   model?: string;
   /** Codex's reasoning effort. */
   effort?: string;
+  /** What the agent may do without asking, as its transcript last said. */
+  mode?: string;
 };
 
 /** Items the view holds at most; the oldest go first. */
@@ -91,6 +98,7 @@ export const CHAT_KEEP = 600;
 export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
   const model = batch.model ?? (batch.reset ? undefined : list.model);
   const effort = batch.effort ?? (batch.reset ? undefined : list.effort);
+  const mode = batch.mode ?? (batch.reset ? undefined : list.mode);
   if (batch.reset) {
     const items = batch.items.slice(-CHAT_KEEP);
     return {
@@ -98,12 +106,13 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
       truncated: batch.truncated || items.length < batch.items.length,
       model,
       effort,
+      mode,
     };
   }
   if (batch.items.length === 0) {
-    return model === list.model && effort === list.effort
+    return model === list.model && effort === list.effort && mode === list.mode
       ? list
-      : { ...list, model, effort };
+      : { ...list, model, effort, mode };
   }
   const items = list.items.slice();
   const index = new Map(items.map((item, at) => [item.id, at]));
@@ -122,6 +131,7 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
     truncated: list.truncated || dropped > 0,
     model,
     effort,
+    mode,
   };
 }
 
@@ -173,12 +183,23 @@ export type ToolKind =
   | "subagent"
   | "todos"
   | "question"
+  | "plan"
+  | "mcp"
   | "other";
+
+/** An MCP tool's server and name, from its "mcp__server__tool" name. */
+export function mcpTool(
+  tool: string | undefined,
+): { server: string; name: string } | null {
+  const match = /^mcp__(.+?)__(.+)$/.exec(tool ?? "");
+  return match ? { server: match[1], name: match[2] } : null;
+}
 
 export function toolKind(item: ChatItem): ToolKind {
   if (item.meta?.kind === "subagent") return "subagent";
   if (item.meta?.kind === "todos") return "todos";
   if (item.meta?.kind === "question") return "question";
+  if (item.meta?.kind === "plan") return "plan";
   if (item.meta?.kind === "edit") return "edit";
   const tool = item.tool ?? "";
   const name = tool.toLowerCase();
@@ -192,6 +213,7 @@ export function toolKind(item: ChatItem): ToolKind {
     return "command";
   if (/^(webfetch|websearch|web_search|web_fetch)$/.test(name)) return "web";
   if (name.includes("browser")) return "browser";
+  if (mcpTool(tool)) return "mcp";
   return "other";
 }
 
@@ -200,6 +222,7 @@ export function toolKind(item: ChatItem): ToolKind {
 export type WorkEntry =
   | { kind: "group"; id: string; tool: ToolKind; items: ChatItem[] }
   | { kind: "subagent"; item: ChatItem }
+  | { kind: "plan"; item: ChatItem }
   | { kind: "text"; item: ChatItem };
 
 /** A prompt and what came of it. Notes stand alone. */
@@ -235,6 +258,14 @@ function groupWork(items: ChatItem[]): WorkEntry[] {
     if (tool === "todos") continue;
     if (tool === "subagent") {
       entries.push({ kind: "subagent", item });
+      continue;
+    }
+    if (tool === "plan") {
+      // One plan card per turn: the plan file Claude writes first and the
+      // plan it then proposes are the same plan, so the later one stays.
+      const earlier = entries.findIndex((entry) => entry.kind === "plan");
+      if (earlier >= 0) entries.splice(earlier, 1);
+      entries.push({ kind: "plan", item });
       continue;
     }
     const last = entries[entries.length - 1];
@@ -325,6 +356,8 @@ const GROUP_WORDS: Record<ToolKind, [string, string, string]> = {
   subagent: ["Started", "subagent", "subagents"],
   todos: ["Updated", "task list", "task lists"],
   question: ["Asked", "question", "questions"],
+  plan: ["Proposed", "plan", "plans"],
+  mcp: ["Called", "MCP tool", "MCP tools"],
   other: ["Used", "tool", "tools"],
 };
 
@@ -388,4 +421,42 @@ export function modelLabel(model: string | undefined): string | null {
     return `${family} ${version}${claude[4] ? " 1M" : ""}`;
   }
   return model;
+}
+
+/**
+ * What a turn did, in a few words: "Read 3 files, ran 2 commands". The kinds
+ * come in the order the turn first did them.
+ */
+export function workSummary(work: WorkEntry[]): string {
+  const byKind = new Map<ToolKind, ChatItem[]>();
+  for (const entry of work) {
+    if (entry.kind !== "group") continue;
+    byKind.set(entry.tool, [...(byKind.get(entry.tool) ?? []), ...entry.items]);
+  }
+  const parts = [...byKind].map(([tool, items]) => groupTitle(tool, items));
+  if (!parts.length) return "";
+  const shown = parts
+    .slice(0, 3)
+    .map((part, at) =>
+      at ? part.charAt(0).toLowerCase() + part.slice(1) : part,
+    );
+  const rest = parts.length - shown.length;
+  return `${shown.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+}
+
+/** "Today", "Yesterday" or the date, for the day a message was sent. */
+export function dayLabel(at: number, now = Date.now()): string {
+  const day = new Date(at);
+  const today = new Date(now);
+  const start = (date: Date) =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((start(today) - start(day)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return day.toLocaleDateString([], {
+    weekday: days < 7 ? "long" : undefined,
+    day: "numeric",
+    month: "long",
+    year: day.getFullYear() === today.getFullYear() ? undefined : "numeric",
+  });
 }

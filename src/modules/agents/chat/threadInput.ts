@@ -1,6 +1,13 @@
 import { readTerminalScreen, writeToSession } from "@/modules/terminal";
 import { requestTerminalAutomation } from "@/modules/terminal/lib/terminalAutomationBridge";
 import { invoke } from "@tauri-apps/api/core";
+import {
+  type ClaudeMode,
+  claudeScreenMode,
+  parseTerminalPrompt,
+  samePrompt,
+  type TerminalPrompt,
+} from "./terminalPrompt";
 
 export type ThreadAgent = "claude" | "codex";
 
@@ -120,9 +127,9 @@ export function interruptAgent(leafId: number): boolean {
   return writeToSession(leafId, "\x1b", "user");
 }
 
-/** Opens the CLI's own model menu. */
-export function openModelMenu(spaceId: string, leafId: number) {
-  return sendThreadMessage(spaceId, leafId, "/model");
+/** Ctrl+C, for an agent that goes on after Esc. */
+export function forceStopAgent(leafId: number): boolean {
+  return writeToSession(leafId, "\x03", "user");
 }
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -149,6 +156,80 @@ export async function answerQuestion(
   }
   await delay(60);
   return writeToSession(leafId, "\r", "user");
+}
+
+/** The menu the agent's terminal shows now, if any. */
+export function terminalPromptOf(leafId: number): TerminalPrompt | null {
+  return parseTerminalPrompt(readTerminalScreen(leafId, 64) ?? "");
+}
+
+/**
+ * Picks option `index` of a menu the agent shows in its terminal, such as a
+ * permission prompt: only while the terminal still shows that menu, and Enter
+ * only once the marker stands on that option, so a key never lands in
+ * another screen.
+ */
+export async function answerTerminalPrompt(
+  leafId: number,
+  prompt: TerminalPrompt,
+  index: number,
+): Promise<boolean> {
+  const now = terminalPromptOf(leafId);
+  if (!now || !samePrompt(now, prompt) || !now.options[index]) return false;
+  const steps = index - now.selected;
+  const key = steps > 0 ? "\x1b[B" : "\x1b[A";
+  for (let step = 0; step < Math.abs(steps); step += 1) {
+    if (!writeToSession(leafId, key, "user")) return false;
+    await delay(40);
+  }
+  // The CLI redraws the menu after each key; wait until it shows the marker
+  // on the option before Enter.
+  for (let wait = 0; wait < 15; wait += 1) {
+    const moved = terminalPromptOf(leafId);
+    if (!moved || !samePrompt(moved, prompt)) return false;
+    if (moved.selected === index) return writeToSession(leafId, "\r", "user");
+    await delay(60);
+  }
+  return false;
+}
+
+/** The permission mode Claude's footer shows now, if it is on screen. */
+export function claudeModeOf(leafId: number): ClaudeMode | null {
+  return claudeScreenMode(readTerminalScreen(leafId, 64) ?? "");
+}
+
+/**
+ * Steps Claude Code's permission mode with Shift+Tab, as a person would, until
+ * its footer shows `target`. It presses nothing unless the footer is on
+ * screen, and gives up after one full round, so a mode this session does not
+ * offer (Full access without the launch flag) leaves the mode where it was
+ * found.
+ */
+export async function setClaudeMode(
+  leafId: number,
+  target: ClaudeMode,
+): Promise<boolean> {
+  const start = claudeModeOf(leafId);
+  if (!start) return false;
+  if (start === target) return true;
+  // Claude Code 2.1.35x cycles manual, accept edits, plan, then bypass and
+  // auto when the session offers them: five at most.
+  for (let press = 0; press < 6; press += 1) {
+    const before = claudeModeOf(leafId);
+    if (!writeToSession(leafId, "\x1b[Z", "user")) return false;
+    // Claude takes up to a second or so to redraw its footer, more while a
+    // hidden terminal catches up: a short wait would press again too soon
+    // and pass the mode asked for (round 169).
+    let now: ClaudeMode | null = before;
+    for (let wait = 0; wait < 50 && now === before; wait += 1) {
+      await delay(50);
+      now = claudeModeOf(leafId);
+    }
+    if (now === target) return true;
+    if (!now) return false;
+    if (now === start) break;
+  }
+  return false;
 }
 
 export type SlashCommand = { name: string; hint: string };
@@ -183,19 +264,3 @@ export const SLASH_COMMANDS: Record<ThreadAgent, SlashCommand[]> = {
     { name: "/mention", hint: "Mention a file" },
   ],
 };
-
-/** Effort levels Claude Code takes with `/effort <level>`. */
-export const CLAUDE_EFFORTS: { level: string; label: string }[] = [
-  { level: "low", label: "Low" },
-  { level: "medium", label: "Medium" },
-  { level: "high", label: "High" },
-  { level: "xhigh", label: "Extra high" },
-  { level: "max", label: "Max" },
-];
-
-/** Models Claude Code switches to by name with `/model <name>`. */
-export const CLAUDE_MODELS: { alias: string; label: string }[] = [
-  { alias: "opus", label: "Opus" },
-  { alias: "sonnet", label: "Sonnet" },
-  { alias: "haiku", label: "Haiku" },
-];

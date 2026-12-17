@@ -2626,6 +2626,12 @@ export default function App() {
       "blocks.prev": () => navigateFocusedBlocks(-1),
       "blocks.next": () => navigateFocusedBlocks(1),
       "search.focus": () => {
+        // In an agent's thread, Ctrl+F finds in the thread, as in T3.
+        const thread = document.activeElement?.closest("[data-agent-thread]");
+        if (thread) {
+          thread.dispatchEvent(new CustomEvent("anbo:thread-find"));
+          return;
+        }
         const editor = editorRefs.current.get(activeId);
         if (editor) editor.openSearch();
         else searchInlineRef.current?.focus();
@@ -2685,6 +2691,16 @@ export default function App() {
           ? leafIds(activeTab.paneTree).length
           : null;
       if (shouldDisablePaneSwapShortcut(id, terminalPaneCount)) return true;
+      // In an agent's thread these keys belong to the thread, as in T3:
+      // Ctrl+1..9 picks a model while its menu is open, Ctrl+Shift+A opens
+      // the permission menu.
+      if (id === "tab.selectByIndex" || id === "agent.focusAttention") {
+        const target =
+          (e.target as HTMLElement | null) ?? document.activeElement;
+        const thread = target?.closest?.("[data-agent-thread]");
+        if (thread && id === "agent.focusAttention") return true;
+        if (thread && target?.closest?.("[data-model-picker]")) return true;
+      }
       if (
         id === "editor.undo" ||
         id === "editor.redo" ||

@@ -1269,3 +1269,26 @@ html *::-webkit-scrollbar {
 .thread-md :not(pre) > code {
   font-size: 0.9em;
 }
+
+/* A thread item found by Ctrl+F or picked on the rail, marked for a moment. */
+.thread-flash {
+  border-radius: 0.75rem;
+  animation: thread-flash 1.4s ease-out;
+}
+
+@keyframes thread-flash {
+  0%,
+  35% {
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-flash {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent);
+  }
+}
