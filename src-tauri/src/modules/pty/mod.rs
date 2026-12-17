@@ -92,6 +92,7 @@ impl PtyState {
         let session = self.sessions.write().unwrap().remove(&id);
         crate::modules::anbo::codex_turn::stop_pty(id);
         crate::modules::anbo::transcript::stop_pty(id);
+        crate::modules::anbo::chat::stop_pty(id);
         session
     }
 }

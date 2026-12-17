@@ -452,7 +452,9 @@ function WorkspaceDockviewActions(props: IDockviewHeaderActionsProps) {
               size="icon"
               aria-label={`List ${overflowCount} hidden tabs`}
               title={`${overflowCount} hidden tabs`}
-              className="flex h-7 w-auto min-w-7 shrink-0 items-center justify-center gap-0.5 rounded-md px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              // Stays in view while the strip's other buttons wait for a
+              // hover: it says that some tabs are out of sight.
+              className="anbo-dockview-keep flex h-7 w-auto min-w-7 shrink-0 items-center justify-center gap-0.5 rounded-md px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
               onPointerDown={(e) => e.stopPropagation()}
             >
               <HugeiconsIcon

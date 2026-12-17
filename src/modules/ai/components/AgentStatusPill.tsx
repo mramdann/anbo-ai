@@ -24,7 +24,7 @@ export function AgentStatusPill({ onClick }: Props) {
       type="button"
       onClick={onClick}
       className={cn(
-        "flex h-6 items-center gap-1.5 rounded-md border px-1.5 text-[11px] transition-colors",
+        "flex h-5 items-center gap-1.5 rounded-md border px-1.5 text-[11px] transition-colors",
         "animate-in fade-in-0 slide-in-from-top-1 duration-150 ease-out",
         tone,
       )}
@@ -43,8 +43,7 @@ function describe(meta: AgentMeta): {
 } {
   if (meta.status === "error") {
     return {
-      tone:
-        "border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/15",
+      tone: "border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/15",
       icon: (
         <HugeiconsIcon icon={AlertCircleIcon} size={12} strokeWidth={1.75} />
       ),
@@ -53,8 +52,7 @@ function describe(meta: AgentMeta): {
   }
   // thinking | streaming
   return {
-    tone:
-      "border-border/60 bg-card text-muted-foreground hover:text-foreground",
+    tone: "border-border/60 bg-card text-muted-foreground hover:text-foreground",
     icon: <BusySpinner className="size-3" />,
     label: busyLabel(meta.step, meta.quietMinutes),
   };

@@ -803,6 +803,75 @@ fn plain_path(path: &str) -> bool {
         .any(|c| matches!(c, '"' | '$' | '`' | '%' | '!' | '\n' | '\r'))
 }
 
+/// What `anbo-browser statusline-tap --probe` prints (see that binary).
+const STATUSLINE_TAP_PROBE: &str = "anbo-statusline-tap-1";
+
+/// A tap file as it is on disk: path, size and write time.
+type TapFile = (PathBuf, u64, std::time::SystemTime);
+
+/// Answers per tap file: one probe run per file.
+static TAP_PROBES: LazyLock<Mutex<HashMap<TapFile, bool>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Whether the tap beside the app knows the statusline command. An older
+/// `anbo-browser` in the same place (a Dev build rebuilds only the app) takes
+/// `statusline-tap` for something else: wired in, it would leave the user's
+/// own statusline with no input.
+fn tap_answers_probe(tap: &Path) -> bool {
+    let Some(key) = std::fs::metadata(tap)
+        .ok()
+        .and_then(|meta| Some((tap.to_path_buf(), meta.len(), meta.modified().ok()?)))
+    else {
+        return false;
+    };
+    if let Some(answer) = TAP_PROBES
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).copied())
+    {
+        return answer;
+    }
+    let answer = run_tap_probe(tap);
+    if let Ok(mut map) = TAP_PROBES.lock() {
+        map.insert(key, answer);
+    }
+    answer
+}
+
+fn run_tap_probe(tap: &Path) -> bool {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(tap);
+    command
+        .args(["statusline-tap", "--probe"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::modules::proc::hide_console(&mut command);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                if let Some(stdout) = child.stdout.take() {
+                    let _ = stdout.take(256).read_to_string(&mut out);
+                }
+                return status.success() && out.trim() == STATUSLINE_TAP_PROBE;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// A settings file for one Claude launch whose statusline first hands the
 /// plan limits to Anbo, then runs the statusline the user already has, with
 /// the same input, so the terminal shows what it showed before. None when
@@ -835,7 +904,7 @@ pub async fn anbo_claude_statusline(
             } else {
                 "anbo-browser"
             });
-        if !tap.is_file() {
+        if !tap.is_file() || !tap_answers_probe(&tap) {
             return Ok(None);
         }
         let tap = super::resume::strip_verbatim_prefix(&tap.to_string_lossy());
@@ -886,6 +955,17 @@ pub async fn anbo_claude_statusline(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_tap_that_cannot_answer_the_probe_is_not_wired() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!tap_answers_probe(&dir.path().join("missing.exe")));
+        // A file that is no program: the spawn fails, nothing waits.
+        let text = dir.path().join("anbo-browser.exe");
+        std::fs::write(&text, "not a program").unwrap();
+        assert!(!tap_answers_probe(&text));
+        assert!(!tap_answers_probe(&text), "the cached answer holds");
+    }
 
     #[derive(Default)]
     struct Lines {

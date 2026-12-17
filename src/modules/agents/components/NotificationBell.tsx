@@ -28,6 +28,14 @@ type Props = {
   onActivateLocal: () => void;
   workspaceRoot: string | null;
   workspace: WorkspaceEnv;
+  /**
+   * Folds the button away while nothing is unread or waiting (round 167's
+   * calm title bar); it shows again with a count, or when opened elsewhere.
+   */
+  quiet?: boolean;
+  /** Set both to open the list from another control, e.g. a menu. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
 function relativeTime(ts: number): string {
@@ -150,8 +158,16 @@ export function NotificationBell({
   onActivateLocal,
   workspaceRoot,
   workspace,
+  quiet = false,
+  open: openProp,
+  onOpenChange: onOpenChangeProp,
 }: Props) {
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = openProp ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    if (onOpenChangeProp) onOpenChangeProp(next);
+    else setOwnOpen(next);
+  };
   void workspaceRoot;
   void workspace;
   const sessions = useAgentStore((s) => s.sessions);
@@ -190,13 +206,14 @@ export function NotificationBell({
     tick();
     return () => window.clearTimeout(timer);
   }, [open, active]);
-  const onOpenChange = (next: boolean) => {
-    setOpen(next);
-    if (next) {
-      setNow(Date.now());
-      markAllRead();
-    }
-  };
+  // Opening reads everything, however it was opened.
+  useEffect(() => {
+    if (!open) return;
+    setNow(Date.now());
+    markAllRead();
+  }, [open, markAllRead]);
+  const onOpenChange = setOpen;
+  const folded = quiet && badge === 0 && !open;
 
   const activate = (tabId: number, leafId: number) => {
     onActivate(tabId, leafId);
@@ -221,8 +238,16 @@ export function NotificationBell({
         <Button
           variant="ghost"
           size="icon"
-          className="relative size-6 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className={
+            folded
+              ? // Kept in the tree, without width, so the list still has
+                // its anchor when another control opens it.
+                "pointer-events-none -ml-1 h-6 w-0 min-w-0 overflow-hidden border-0 p-0 opacity-0"
+              : "relative size-6 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          }
           title="Agent notifications"
+          aria-hidden={folded || undefined}
+          tabIndex={folded ? -1 : undefined}
         >
           <HugeiconsIcon
             icon={Notification01Icon}

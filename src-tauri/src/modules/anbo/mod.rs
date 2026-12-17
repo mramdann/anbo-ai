@@ -9,6 +9,7 @@
 //! Anbo minim — kita jarang menyentuh file core Anbo.
 
 mod antigravity_session;
+pub mod chat;
 pub mod codex_turn;
 pub mod resume;
 pub mod transcript;

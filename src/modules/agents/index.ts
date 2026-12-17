@@ -1,4 +1,5 @@
 export { AgentNotificationsBridge } from "./components/AgentNotificationsBridge";
+export { AgentsPanel, AgentsRailBadge } from "./components/AgentsPanel";
 export { NotificationBell } from "./components/NotificationBell";
 export {
   agentMcpFlavour,

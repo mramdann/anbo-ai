@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
-import type { SidebarViewId } from "./types";
+import { isSidebarView, type SidebarViewId } from "./types";
 
 const SIDEBAR_DEFAULT_WIDTH = 260;
 export const SIDEBAR_MIN_WIDTH = 220;
@@ -16,6 +16,11 @@ export const SIDEBAR_MAX_WIDTH = 480;
 const SIDEBAR_WIDTH_STORAGE_KEY = "anbo.sidebar.width";
 const SIDEBAR_VIEW_STORAGE_KEY = "anbo.sidebar.view";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "anbo.sidebar.collapsed";
+// Which arrangement of the sidebar a saved view belongs to. Round 167 moved
+// Files and Source Control into the icon rail and made the agents list the
+// sidebar's first view.
+const SIDEBAR_LAYOUT_STORAGE_KEY = "anbo.sidebar.layout";
+const SIDEBAR_LAYOUT = "2";
 
 export function shouldPersistSidebarWidth(
   width: number,
@@ -83,14 +88,26 @@ function readSidebarWidth(): number {
   }
 }
 
-function readSidebarView(): SidebarViewId {
+/**
+ * The view the sidebar opens on. A view saved under the earlier arrangement
+ * gives way once to the agents list, so the new arrangement is seen; from
+ * then on the saved view wins again.
+ */
+export function readSidebarView(
+  storage: Storage = window.localStorage,
+): SidebarViewId {
   try {
-    const stored = window.localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY);
-    if (stored === "explorer" || stored === "source-control") return stored;
+    if (storage.getItem(SIDEBAR_LAYOUT_STORAGE_KEY) !== SIDEBAR_LAYOUT) {
+      storage.setItem(SIDEBAR_LAYOUT_STORAGE_KEY, SIDEBAR_LAYOUT);
+      storage.setItem(SIDEBAR_VIEW_STORAGE_KEY, "agents");
+      return "agents";
+    }
+    const stored = storage.getItem(SIDEBAR_VIEW_STORAGE_KEY);
+    if (isSidebarView(stored)) return stored;
   } catch {
     // ignore
   }
-  return "explorer";
+  return "agents";
 }
 
 function readSidebarCollapsed(): boolean {
@@ -119,10 +136,16 @@ export function useSidebarPanel(
   const sidebarWidthWriteTimerRef = useRef(0);
   const sidebarRestoreTimerRef = useRef(0);
   const explorerReturnFocusRef = useRef<HTMLElement | null>(null);
-  const [sidebarView, setSidebarViewState] =
-    useState<SidebarViewId>(readSidebarView);
+  const [sidebarView, setSidebarViewState] = useState<SidebarViewId>(() =>
+    readSidebarView(),
+  );
   const [initialSidebarCollapsed] = useState(readSidebarCollapsed);
   const collapsedRef = useRef(initialSidebarCollapsed);
+  // What the panel shows now, for the icon rail: no rail button is pressed
+  // while the panel is folded away. The layout callback keeps it in step.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    initialSidebarCollapsed,
+  );
   // What the sidebar's panel opens at. SidebarPanel reads it once, when the
   // panel mounts: the width in here follows every drag, and a default size
   // that changes under a mounted panel ends the drag that is under way.
@@ -192,6 +215,24 @@ export function useSidebarPanel(
     },
     [persistSidebarCollapsed, persistSidebarView, sidebarView],
   );
+
+  // Opens the sidebar on a view and leaves it open, where the rail's button
+  // folds the panel when its view is already showing.
+  const showSidebarView = useCallback(
+    (view: SidebarViewId) => {
+      const panel = sidebarRef.current;
+      if (panel?.isCollapsed()) {
+        expandSidebar(panel, sidebarWidthRef.current);
+        persistSidebarCollapsed(false);
+      }
+      if (view !== sidebarView) persistSidebarView(view);
+    },
+    [persistSidebarCollapsed, persistSidebarView, sidebarView],
+  );
+
+  const syncSidebarCollapsed = useCallback((collapsed: boolean) => {
+    setSidebarCollapsed(collapsed);
+  }, []);
 
   const persistSidebarWidth = useCallback(
     (next: number, isUserInteraction: boolean) => {
@@ -331,10 +372,13 @@ export function useSidebarPanel(
     sidebarRef,
     sidebarInitialSize,
     sidebarView,
+    sidebarCollapsed,
+    syncSidebarCollapsed,
     persistSidebarView,
     persistSidebarCollapsed,
     toggleSidebar,
     cycleSidebarView,
+    showSidebarView,
     persistSidebarWidth,
     toggleExplorerFocus,
   };

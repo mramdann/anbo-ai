@@ -22,6 +22,8 @@ import {
   AgentExitResumeGuard,
   type AgentLaunchRequest,
   AgentNotificationsBridge,
+  AgentsPanel,
+  AgentsRailBadge,
   agentMcpFlavour,
   buildAgentLaunchCommand,
   buildAgentRestoreCommand,
@@ -856,13 +858,20 @@ export default function App() {
     sidebarRef,
     sidebarInitialSize,
     sidebarView,
-    persistSidebarView,
+    sidebarCollapsed,
+    syncSidebarCollapsed,
     persistSidebarCollapsed,
     toggleSidebar,
     cycleSidebarView,
+    showSidebarView,
     persistSidebarWidth,
     toggleExplorerFocus,
   } = useSidebarPanel(explorerRef);
+  // The tabs of the workspace on show, for the agents list and its badge.
+  const spaceTabIds = useMemo<ReadonlySet<number>>(
+    () => new Set(spaceTabs.map((tab) => tab.id)),
+    [spaceTabs],
+  );
 
   const [newEditorOpen, setNewEditorOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -3366,10 +3375,23 @@ export default function App() {
                   onShowBrowserTab={showBrowserTab}
                   onCloseBrowserTab={closeTab}
                   onNewBrowserTab={newBlankBrowserTab}
+                  branch={sourceControl.status?.branch ?? null}
+                  changedCount={sourceControl.changedCount}
+                  onOpenSourceControl={() => showSidebarView("source-control")}
+                  onLaunchAgents={launchAgentGroup}
                 />
               )}
 
               <main className="zoom-content flex min-h-0 flex-1">
+                {!zenMode && (
+                  <SidebarRail
+                    activeView={sidebarView}
+                    collapsed={sidebarCollapsed}
+                    onSelectView={cycleSidebarView}
+                    changedCount={sourceControl.changedCount}
+                    agentsBadge={<AgentsRailBadge tabIds={spaceTabIds} />}
+                  />
+                )}
                 <ResizablePanelGroup
                   orientation="horizontal"
                   className="min-h-0 min-w-0 flex-1"
@@ -3379,6 +3401,7 @@ export default function App() {
                     const collapsed =
                       sidebarRef.current?.isCollapsed() ?? false;
                     persistSidebarCollapsed(collapsed, isUserInteraction);
+                    syncSidebarCollapsed(collapsed);
                   }}
                 >
                   <SidebarPanel
@@ -3396,7 +3419,19 @@ export default function App() {
                         key={sidebarView}
                         className="min-h-0 flex-1 anbo-panel-in"
                       >
-                        {sidebarView === "explorer" ? (
+                        {sidebarView === "agents" ? (
+                          <AgentsPanel
+                            tabIds={spaceTabIds}
+                            activeLeafId={
+                              activeTab?.kind === "terminal"
+                                ? activeTab.activeLeafId
+                                : null
+                            }
+                            visible={!sidebarCollapsed}
+                            onActivate={onActivateAgent}
+                            onLaunch={launchAgentGroup}
+                          />
+                        ) : sidebarView === "explorer" ? (
                           <FileExplorer
                             ref={explorerRef}
                             rootPath={explorerRoot}
@@ -3427,11 +3462,6 @@ export default function App() {
                           />
                         )}
                       </div>
-                      <SidebarRail
-                        activeView={sidebarView}
-                        onSelectView={persistSidebarView}
-                        changedCount={sourceControl.changedCount}
-                      />
                     </div>
                   </SidebarPanel>
                   <ResizableHandle withHandle />

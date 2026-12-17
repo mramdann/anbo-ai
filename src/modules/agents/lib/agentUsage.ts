@@ -132,3 +132,29 @@ export function limitWindowLabel(minutes: number): string {
   if (minutes > 0 && minutes % 60 === 0) return `${minutes / 60}h`;
   return minutes > 0 ? `${minutes}m` : "limit";
 }
+
+/**
+ * The short form of an agent's usage, as the status bar meter and the agents
+ * list show it: the context now, the cost at API prices, and the plan limit
+ * closest to running out. Empty when nothing has been counted yet.
+ */
+export function usageSummary(usage: AgentUsage): string[] {
+  const used = usage.models.reduce(
+    (sum, entry) => sum + totalTokens(entry.tokens),
+    0,
+  );
+  if (used === 0 && usage.limits.length === 0) return [];
+  const cost = usageCost(usage);
+  const tightest = usage.limits.reduce<PlanLimit | null>(
+    (worst, limit) =>
+      worst === null || limit.usedPercent > worst.usedPercent ? limit : worst,
+    null,
+  );
+  return [
+    usage.contextTokens > 0 ? `${formatTokens(usage.contextTokens)} ctx` : null,
+    cost.usd > 0 ? `${cost.complete ? "" : "≥"}${formatUsd(cost.usd)}` : null,
+    tightest
+      ? `${limitWindowLabel(tightest.windowMinutes)} ${Math.round(tightest.usedPercent)}%`
+      : null,
+  ].filter((part): part is string => part !== null);
+}

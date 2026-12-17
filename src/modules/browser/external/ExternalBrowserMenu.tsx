@@ -50,6 +50,11 @@ type Props = {
   onCloseTab: (tabId: number) => void;
   /** Opens an empty browser tab in this workspace and returns its ID. */
   onNewTab: () => number;
+  /**
+   * Folds the button away unless a profile waits for approval (round 167's
+   * calm title bar); the menu still opens from the store, e.g. from a menu.
+   */
+  quiet?: boolean;
 };
 
 type BrowserTabInfo = { id: number; title: string; url: string };
@@ -98,6 +103,7 @@ export default function ExternalBrowserMenu({
   onShowTab,
   onCloseTab,
   onNewTab,
+  quiet = false,
 }: Props) {
   const open = useExternalBrowsers((state) => state.menuOpen);
   const setOpen = useExternalBrowsers((state) => state.setMenuOpen);
@@ -111,6 +117,7 @@ export default function ExternalBrowserMenu({
     ),
   );
   const label = menuLabel(total - waiting, waiting);
+  const folded = quiet && waiting === 0 && !open;
   // A new tab takes the focus for its address bar; closing the menu must not
   // hand it back to this button.
   const focusMoved = useRef(false);
@@ -120,9 +127,16 @@ export default function ExternalBrowserMenu({
         <Button
           variant="ghost"
           size="icon"
-          className="relative size-6 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className={
+            folded
+              ? // Kept in the tree, without width, as the menu's anchor.
+                "pointer-events-none -ml-1 h-6 w-0 min-w-0 overflow-hidden border-0 p-0 opacity-0"
+              : "relative size-6 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          }
           title={label}
           aria-label={label}
+          aria-hidden={folded || undefined}
+          tabIndex={folded ? -1 : undefined}
         >
           <HugeiconsIcon
             icon={AiWebBrowsingIcon}

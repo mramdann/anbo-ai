@@ -45,7 +45,7 @@ function UsageButton({ onOpen }: { onOpen: () => void }) {
           ? `Memory and CPU by workspace · ${shortcut}`
           : "Memory and CPU by workspace"
       }
-      className="flex h-6 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground"
+      className="flex h-5 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground"
     >
       <HugeiconsIcon icon={Activity01Icon} size={13} strokeWidth={1.75} />
       <span>Task Manager</span>
@@ -69,7 +69,7 @@ export function StatusBar({
   const openPanel = useChatStore((s) => s.openPanel);
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card pl-3 pr-4 text-[11px]">
+    <footer className="flex h-[26px] shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card pl-3 pr-4 text-[11px]">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
         <CwdBreadcrumb cwd={cwd} filePath={filePath} home={home} onCd={onCd} />

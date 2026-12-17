@@ -159,6 +159,8 @@ export type Preferences = {
   autostart: boolean;
   browserAutomationEnabled: boolean;
   restoreWindowState: boolean;
+  /** Agents in their terminal (Code) or as chat threads (Threads). */
+  agentView: AgentViewMode;
   autocompleteEnabled: boolean;
   autocompleteTrigger: AutocompleteTrigger;
   autocompleteProvider: AutocompleteProviderId;
@@ -262,6 +264,8 @@ const KEY_CUSTOM_INSTRUCTIONS = "customInstructions";
 const KEY_AUTOSTART = "autostart";
 const KEY_BROWSER_AUTOMATION_ENABLED = "browserAutomationEnabled";
 const KEY_RESTORE_WINDOW = "restoreWindowState";
+const KEY_AGENT_VIEW = "agentView";
+export type AgentViewMode = "code" | "threads";
 export type AutocompleteTrigger = "auto" | "manual";
 
 const KEY_AUTOCOMPLETE_ENABLED = "autocompleteEnabled";
@@ -364,6 +368,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   autostart: false,
   browserAutomationEnabled: true,
   restoreWindowState: true,
+  agentView: "code",
   autocompleteEnabled: false,
   autocompleteTrigger: "auto",
   autocompleteProvider: "cerebras",
@@ -493,6 +498,8 @@ export async function loadPreferences(): Promise<Preferences> {
     restoreWindowState:
       get<boolean>(KEY_RESTORE_WINDOW) ??
       DEFAULT_PREFERENCES.restoreWindowState,
+    agentView:
+      get<AgentViewMode>(KEY_AGENT_VIEW) === "threads" ? "threads" : "code",
     autocompleteEnabled:
       get<boolean>(KEY_AUTOCOMPLETE_ENABLED) ??
       DEFAULT_PREFERENCES.autocompleteEnabled,
@@ -792,6 +799,10 @@ export async function setBrowserAutomationEnabled(
 
 export async function setRestoreWindowState(value: boolean): Promise<void> {
   await writePref(KEY_RESTORE_WINDOW, value);
+}
+
+export async function setAgentView(value: AgentViewMode): Promise<void> {
+  await writePref(KEY_AGENT_VIEW, value);
 }
 
 export async function setAutocompleteTrigger(
@@ -1126,6 +1137,7 @@ export async function onPreferencesChange(
     [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
     [KEY_AUTOSTART]: "autostart",
     [KEY_RESTORE_WINDOW]: "restoreWindowState",
+    [KEY_AGENT_VIEW]: "agentView",
     [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
     [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
     [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",

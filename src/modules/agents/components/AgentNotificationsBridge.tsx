@@ -50,6 +50,18 @@ type Ctx = {
   onExit: Exit;
 };
 
+/** A restored Claude or Codex leaf whose session is known: worth a usage watch. */
+function hasReadableResume(tab: Tab): boolean {
+  if (tab.kind !== "terminal" || tab.private) return false;
+  const walk = (node: typeof tab.paneTree): boolean =>
+    node.kind === "leaf"
+      ? !!node.agentResume?.sessionId &&
+        (node.agentResume.agent === "claude" ||
+          node.agentResume.agent === "codex")
+      : node.children.some(walk);
+  return walk(tab.paneTree);
+}
+
 function tabInfo(
   tabs: Tab[],
   leafId: number,
@@ -207,9 +219,7 @@ export function AgentNotificationsBridge({
   onExit: Exit;
 }) {
   const focused = useWindowFocus();
-  const observerRef = useRef(
-    new AgentScreenObserver({ note: noteAgentTurn }),
-  );
+  const observerRef = useRef(new AgentScreenObserver({ note: noteAgentTurn }));
   const browserRef = useRef(new BrowserTurnObserver());
   const codexRef = useRef<CodexTurnWatch | null>(null);
   const usageRef = useRef<AgentUsageWatch | null>(null);
@@ -262,9 +272,10 @@ export function AgentNotificationsBridge({
     if (usageRef.current) usageRef.current.sync(tabs);
     else if (
       isTauri() &&
-      Object.values(useAgentStore.getState().sessions).some(
+      (Object.values(useAgentStore.getState().sessions).some(
         (s) => s.agent === "claude" || s.agent === "codex",
-      )
+      ) ||
+        tabs.some(hasReadableResume))
     ) {
       void import("../lib/agentUsageWatch").then(({ AgentUsageWatch }) => {
         if (!alive) return;

@@ -9,8 +9,8 @@ import {
   formatUsd,
   limitWindowLabel,
   type PlanLimit,
-  totalTokens,
   usageCost,
+  usageSummary,
   useAgentUsageStore,
 } from "@/modules/agents/lib/agentUsage";
 
@@ -83,31 +83,15 @@ export function AgentUsageMeter({
     leafId === null ? undefined : s.byLeaf[leafId],
   );
   if (!usage) return null;
-  const used = usage.models.reduce(
-    (sum, entry) => sum + totalTokens(entry.tokens),
-    0,
-  );
-  if (used === 0 && usage.limits.length === 0) return null;
-  const cost = usageCost(usage);
-  const tightest = usage.limits.reduce<PlanLimit | null>(
-    (worst, limit) =>
-      worst === null || limit.usedPercent > worst.usedPercent ? limit : worst,
-    null,
-  );
-  const parts = [
-    usage.contextTokens > 0 ? `${formatTokens(usage.contextTokens)} ctx` : null,
-    cost.usd > 0 ? `${cost.complete ? "" : "≥"}${formatUsd(cost.usd)}` : null,
-    tightest
-      ? `${limitWindowLabel(tightest.windowMinutes)} ${Math.round(tightest.usedPercent)}%`
-      : null,
-  ].filter((part): part is string => part !== null);
+  const parts = usageSummary(usage);
+  if (parts.length === 0) return null;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <button
           type="button"
           onClick={onOpen}
-          className="flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs tabular-nums text-muted-foreground transition-colors hover:text-foreground"
+          className="flex h-5 shrink-0 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs tabular-nums text-muted-foreground transition-colors hover:text-foreground"
         >
           <span className="sr-only">Agent usage: </span>
           {parts.join(" · ")}

@@ -14,6 +14,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 #[path = "anbo-browser/browser_native_host.rs"]
 mod browser_native_host;
 
+/// What `statusline-tap --probe` prints. The app waits for this exact line
+/// (`modules/anbo/transcript.rs`) before it wires the tap into a statusline.
+const STATUSLINE_TAP_PROBE: &str = "anbo-statusline-tap-1";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceDescriptor {
     pub version: u32,
@@ -130,8 +134,14 @@ fn read_descriptor() -> Result<InstanceDescriptor, (i32, String)> {
 /// the statusline input under `<dir>/<session id>.json`, and with `--pass`
 /// hands that input on unchanged to the user's own statusline after the pipe.
 /// It never fails the statusline: every error only skips the record.
+/// `--probe` only answers [`STATUSLINE_TAP_PROBE`], so Anbo can tell a tap
+/// that knows this command from an older file in the same place.
 fn statusline_tap(args: &[String]) {
     use std::io::{Read, Write};
+    if args.iter().any(|argument| argument == "--probe") {
+        println!("{STATUSLINE_TAP_PROBE}");
+        return;
+    }
     let mut out = None;
     let mut pass = false;
     let mut index = 0;

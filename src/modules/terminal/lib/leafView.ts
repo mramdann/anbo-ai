@@ -1,0 +1,55 @@
+import type { AgentResumeState } from "@/modules/agents/lib/resume";
+import type { AgentViewMode } from "@/modules/settings/store";
+import { create } from "zustand";
+
+type State = {
+  /**
+   * Agents the user took back to their terminal while Threads is on, say to
+   * answer a question there. Cleared when the mode changes.
+   */
+  terminalLeaves: Record<number, true>;
+  showTerminal: (leafId: number, on: boolean) => void;
+  clear: () => void;
+};
+
+export const useLeafView = create<State>((set) => ({
+  terminalLeaves: {},
+  showTerminal: (leafId, on) =>
+    set((state) => {
+      if (!!state.terminalLeaves[leafId] === on) return state;
+      const terminalLeaves = { ...state.terminalLeaves };
+      if (on) terminalLeaves[leafId] = true;
+      else delete terminalLeaves[leafId];
+      return { terminalLeaves };
+    }),
+  clear: () =>
+    set((state) =>
+      Object.keys(state.terminalLeaves).length ? { terminalLeaves: {} } : state,
+    ),
+}));
+
+/** The CLIs whose transcript the chat view can read. */
+export function chatReadable(
+  resume: AgentResumeState | undefined,
+): resume is AgentResumeState & { sessionId: string } {
+  return (
+    !!resume?.sessionId &&
+    (resume.agent === "claude" || resume.agent === "codex")
+  );
+}
+
+/**
+ * Whether a pane shows its agent's thread: only in Threads mode, only for an
+ * agent whose conversation Anbo can read, never in a private tab, and not
+ * while the user has taken it back to its terminal.
+ */
+export function showsThread(
+  mode: AgentViewMode,
+  resume: AgentResumeState | undefined,
+  isPrivate: boolean,
+  inTerminal: boolean,
+): boolean {
+  return (
+    mode === "threads" && !isPrivate && chatReadable(resume) && !inTerminal
+  );
+}

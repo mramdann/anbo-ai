@@ -265,6 +265,25 @@
   gap: 2px;
 }
 
+/* Calm chrome (round 167): a group's own buttons (new tab, layout, full
+ * screen) show while the pointer is over the group, while the keyboard is in
+ * it, or while one of their menus is open. The hidden-tabs count stays,
+ * because it says that something is out of sight. Opacity only: the buttons
+ * keep their place, so nothing in the strip moves when they appear. */
+.anbo-workspace-dockview-actions > :not(.anbo-dockview-keep) {
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms) ease;
+}
+
+.dockview-theme-anbo-workspace .dv-groupview:hover .anbo-workspace-dockview-actions > *,
+.dockview-theme-anbo-workspace
+  .dv-groupview:focus-within
+  .anbo-workspace-dockview-actions
+  > *,
+.anbo-workspace-dockview-actions:has([data-state="open"]) > * {
+  opacity: 1;
+}
+
 .anbo-workspace-dockview-tab {
   display: flex;
   width: 100%;
