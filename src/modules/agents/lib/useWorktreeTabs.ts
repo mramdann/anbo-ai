@@ -1,6 +1,7 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { leafIds } from "@/modules/terminal/lib/panes";
 import type { WorkspaceEnv } from "@/modules/workspace";
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import {
@@ -47,7 +48,18 @@ export function useWorktreeTabs(
   }, [tabs]);
 }
 
-function offerRemoval({ worktree, name }: Held, workspace: WorkspaceEnv) {
+function offerRemoval(held: Held, workspace: WorkspaceEnv) {
+  // A folder removed another way has nothing left to offer.
+  void invoke("fs_stat", { path: held.worktree.path, workspace }).then(
+    () => offerNow(held, workspace),
+    (error) => {
+      if (!String(error).startsWith("path not accessible"))
+        offerNow(held, workspace);
+    },
+  );
+}
+
+function offerNow({ worktree, name }: Held, workspace: WorkspaceEnv) {
   toast(`${name}'s worktree is kept`, {
     description: `${worktree.branch} in ${worktree.path}`,
     duration: 15_000,

@@ -234,6 +234,9 @@ pub(crate) struct ChatReader {
     /// items began. A later prompt on the same parent means the user rewound
     /// the conversation there.
     prompt_parents: HashMap<String, u64>,
+    /// Claude: each background command's task id, to its tool call. A
+    /// TaskStop names the task, and no notification follows it.
+    background_tasks: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +280,7 @@ impl ChatReader {
             goal: None,
             info_changed: false,
             prompt_parents: HashMap::new(),
+            background_tasks: HashMap::new(),
         })
     }
 
@@ -642,6 +646,18 @@ impl ChatReader {
                 .and_then(|result| result.get("status"))
                 .and_then(Value::as_str)
                 == Some("async_launched");
+        // Claude stopped a background command: it ends here.
+        if !error && matches!(tool.as_str(), "TaskStop" | "KillShell" | "KillBash") {
+            let task = result.and_then(|result| {
+                result
+                    .get("task_id")
+                    .or_else(|| result.get("shell_id"))
+                    .and_then(id_text)
+            });
+            if let Some(task) = task {
+                self.stop_background(&task);
+            }
+        }
         let tasks = if tool == "TaskCreate" && !error {
             let id = result
                 .and_then(|result| result.pointer("/task/id"))
@@ -688,6 +704,17 @@ impl ChatReader {
             } else {
                 serde_json::json!({ "kind": "background" })
             });
+            if let Some(task) = result
+                .and_then(|result| result.get("backgroundTaskId"))
+                .and_then(id_text)
+            {
+                if self.background_tasks.len() > KEEP_CALLS {
+                    let calls = &self.calls;
+                    self.background_tasks
+                        .retain(|_, call| calls.contains_key(call.as_str()));
+                }
+                self.background_tasks.insert(task, call_id.to_string());
+            }
             self.changed.push(seq);
             return;
         }
@@ -745,6 +772,30 @@ impl ChatReader {
 
     /// Claude Code's note that a background task ended: a subagent started
     /// in the background, or a command run in the background.
+    /// A background command Claude stopped itself: done, and marked stopped.
+    fn stop_background(&mut self, task: &str) {
+        let Some(call_id) = self.background_tasks.remove(task) else {
+            return;
+        };
+        let Some(&seq) = self.calls.get(&call_id) else {
+            return;
+        };
+        if seq < self.base {
+            return;
+        }
+        let Some(item) = self.items.get_mut((seq - self.base) as usize) else {
+            return;
+        };
+        if item.status != Some(ToolStatus::Running) {
+            return;
+        }
+        item.status = Some(ToolStatus::Done);
+        if let Some(Value::Object(meta)) = item.meta.as_mut() {
+            meta.insert("stopped".to_string(), Value::Bool(true));
+        }
+        self.changed.push(seq);
+    }
+
     fn claude_task_notification(&mut self, text: &str) {
         let Some(call_id) = between(text, "<tool-use-id>", "</tool-use-id>") else {
             return;
@@ -2732,6 +2783,21 @@ mod tests {
         );
         let batch = reader.take_batch().unwrap();
         assert_eq!(batch.items[0].status, Some(ToolStatus::Done));
+        // Claude stops the other one itself: no notification follows.
+        feed(
+            &mut reader,
+            &[
+                serde_json::json!({"type":"assistant","uuid":"a3","message":{"role":"assistant","model":"claude-opus-5-5","content":[
+                    {"type":"tool_use","id":"s1","name":"TaskStop","input":{"task_id":"x2"}}]}}),
+                serde_json::json!({"type":"user","uuid":"u4","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"s1","content":"Successfully stopped task: x2"}]},
+                    "toolUseResult":{"message":"Successfully stopped task: x2","task_id":"x2","task_type":"local_bash","command":"ping -n 30 127.0.0.1"}}),
+            ],
+        );
+        let batch = reader.take_batch().unwrap();
+        let stopped = batch.items.iter().find(|item| item.id == "b2").unwrap();
+        assert_eq!(stopped.status, Some(ToolStatus::Done));
+        assert_eq!(stopped.meta.as_ref().unwrap()["stopped"], true);
     }
 
     #[test]

@@ -5,6 +5,7 @@ import {
   Attachment01Icon,
   Folder01Icon,
   Cancel01Icon,
+  Comment01Icon,
   File01Icon,
   Image01Icon,
   Loading03Icon,
@@ -32,6 +33,12 @@ import {
 } from "./threadDrafts";
 import { PermissionPicker } from "./PermissionPicker";
 import { mediaKindOf, openFileRef } from "./threadFiles";
+import {
+  reviewLabel,
+  useLeafReviewComments,
+  useReviewComments,
+  withReviews,
+} from "./reviewComments";
 import { AttachmentThumb } from "./threadMedia";
 import type { ClaudeMode } from "./terminalPrompt";
 import {
@@ -158,6 +165,9 @@ export function ThreadComposer({
   const [attachments, setAttachments] = useState<Attachment[]>(
     () => draftOf(leafId).attachments,
   );
+  const reviews = useLeafReviewComments(leafId);
+  /** What goes to the agent: review comments, the text, the files. */
+  const compose = () => withReviews(composeMessage(text, attachments), reviews);
   const [queue, setQueue] = useState<QueuedMessage[]>(() => queueOf(leafId));
   const [queuePaused, setQueuePaused] = useState(false);
   const [stash, setStash] = useState(() => stashOf(leafId));
@@ -406,16 +416,17 @@ export function ThreadComposer({
     });
   };
 
-  const clearDraft = () => {
+  const clearDraft = (keepReviews = false) => {
     setText("");
     setAttachments([]);
     setMenu(null);
     recall.current = { at: -1, draft: "" };
+    if (!keepReviews) useReviewComments.getState().clear(leafId);
   };
 
   /** Holds the message until the agent finishes its turn. */
   const enqueue = () => {
-    const message = composeMessage(text, attachments);
+    const message = compose();
     if (!message) return;
     setQueue((list) => [...list, queued(message)]);
     setQueuePaused(false);
@@ -435,10 +446,10 @@ export function ThreadComposer({
     const side = onSideChat ? sideQuestion(text) : null;
     if (side !== null && onSideChat) {
       onSideChat(side ? composeMessage(side, attachments) : "");
-      clearDraft();
+      clearDraft(true);
       return true;
     }
-    const message = composeMessage(text, attachments);
+    const message = compose();
     if (!message || sending) return false;
     if (offline) {
       setError(
@@ -601,7 +612,7 @@ export function ThreadComposer({
     return true;
   };
 
-  const hasMessage = !!composeMessage(text, attachments);
+  const hasMessage = !!compose();
   const canSend = hasMessage && !sending;
   // As T3: while the agent works, Stop takes the send button's place until
   // there is something to queue.
@@ -804,6 +815,42 @@ export function ThreadComposer({
         </p>
       ) : null}
       <div className="flex flex-col gap-1.5 rounded-2xl border border-border/70 bg-card px-3 pt-2.5 pb-2 shadow-sm focus-within:border-ring/70">
+        {reviews.length ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {reviews.map((review) => (
+              <span
+                key={review.id}
+                title={`${review.excerpt}${review.comment ? `\n\n${review.comment}` : ""}`}
+                className="inline-flex max-w-72 items-center gap-1 rounded-md border border-primary/30 bg-primary/10 py-0.5 pr-0.5 pl-1.5 text-note text-foreground"
+              >
+                <HugeiconsIcon
+                  icon={Comment01Icon}
+                  size={12}
+                  className="shrink-0 text-primary"
+                />
+                <span className="min-w-0 truncate">
+                  {reviewLabel(review)}
+                  {review.comment ? (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · {review.comment}
+                    </span>
+                  ) : null}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove the comment on ${reviewLabel(review)}`}
+                  onClick={() =>
+                    useReviewComments.getState().remove(leafId, review.id)
+                  }
+                  className="grid size-4 shrink-0 place-items-center rounded hover:bg-accent"
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
         {attachments.length ? (
           <div className="flex flex-wrap items-end gap-1.5">
             {attachments.map((file) => {

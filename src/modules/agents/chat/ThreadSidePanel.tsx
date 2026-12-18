@@ -13,7 +13,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { type SideChatRef, threadKey, useThreadMeta } from "../lib/threadMeta";
 import {
   buildTurns,
@@ -31,6 +31,7 @@ import {
   stopSideChat,
   useSideChatRuns,
 } from "./sideChat";
+import type { DiffSource, TurnOption } from "./ThreadDiffPanel";
 import { ThreadTimeline, useNow } from "./ThreadTimeline";
 import {
   ScrollToEnd,
@@ -39,12 +40,31 @@ import {
   useStickToBottom,
 } from "./threadTranscript";
 
+const ThreadDiffPanel = lazy(() =>
+  import("./ThreadDiffPanel").then((m) => ({ default: m.ThreadDiffPanel })),
+);
+const ThreadServersPanel = lazy(() =>
+  import("./ThreadServersPanel").then((m) => ({
+    default: m.ThreadServersPanel,
+  })),
+);
+
 /**
  * A thread's side panel (round 175), as T3's right panel: the subagents its
- * agent started, with what each does now, and side chats asked beside it.
+ * agent started, with what each does now, and side chats asked beside it;
+ * since round 177 also the changes its turns made, and the servers it runs.
  */
 
-export type PanelTab = "subagents" | "side";
+export type PanelTab = "subagents" | "side" | "diff" | "servers";
+
+/** What the Diff tab needs from the thread. */
+export type DiffContext = {
+  /** Turns with checkpoints, newest first. */
+  turns: TurnOption[];
+  /** A worktree's base commit. */
+  baseHint: string | null;
+  onRevertTurn?: (turnId: string) => void;
+};
 
 export type PanelState = {
   tab: PanelTab;
@@ -54,6 +74,8 @@ export type PanelState = {
   side?: string | null;
   /** Text a new side chat starts with, such as a quoted reply. */
   seed?: { text: string; at: number } | null;
+  /** What the Diff tab shows. */
+  diff?: DiffSource;
 };
 
 type SubagentSummary = {
@@ -603,6 +625,7 @@ export function ThreadSidePanel({
   onClose,
   onOpenSubagentMain,
   onAddToChat,
+  diff,
 }: {
   props: ThreadProps;
   processKey: number | undefined;
@@ -617,6 +640,7 @@ export function ThreadSidePanel({
   /** Ctrl+click: the subagent takes the thread's place. */
   onOpenSubagentMain: (id: string) => void;
   onAddToChat: (text: string) => void;
+  diff: DiffContext;
 }) {
   const claude = props.agent === "claude";
   const subagents = useMemo(
@@ -654,7 +678,7 @@ export function ThreadSidePanel({
       type="button"
       role="tab"
       aria-selected={state.tab === tab}
-      onClick={() => onState({ tab })}
+      onClick={() => onState({ tab, diff: state.diff })}
       className={cn(
         "inline-flex h-6 items-center gap-1 rounded-md px-2 text-chrome",
         state.tab === tab
@@ -671,16 +695,27 @@ export function ThreadSidePanel({
     </button>
   );
 
+  const wide = state.tab === "diff" && !openSubagent && !state.side;
+  const fallback = (
+    <p className="px-2 py-6 text-center text-chrome text-muted-foreground">
+      Loading…
+    </p>
+  );
   return (
     <aside
-      aria-label="Subagents and side chats"
+      aria-label="Thread panel"
       onKeyDown={(event) => {
         if (event.key === "Escape" && !state.subagent && !state.side) {
           event.stopPropagation();
           onClose();
         }
       }}
-      className="flex w-[22rem] shrink-0 flex-col border-border/50 border-l bg-background @max-[46rem]/thread:absolute @max-[46rem]/thread:inset-y-0 @max-[46rem]/thread:right-0 @max-[46rem]/thread:z-20 @max-[46rem]/thread:shadow-xl"
+      className={cn(
+        "flex shrink-0 flex-col border-border/50 border-l bg-background @max-[46rem]/thread:absolute @max-[46rem]/thread:inset-y-0 @max-[46rem]/thread:right-0 @max-[46rem]/thread:z-20 @max-[46rem]/thread:shadow-xl",
+        wide
+          ? "w-[min(52rem,60%)] @max-[46rem]/thread:left-0 @max-[46rem]/thread:w-auto"
+          : "w-[22rem]",
+      )}
     >
       {openSubagent ? (
         <SubagentThread
@@ -713,6 +748,8 @@ export function ThreadSidePanel({
           >
             {tabButton("subagents", "Subagents", runningSubagents)}
             {tabButton("side", "Side chats", runningSide)}
+            {tabButton("diff", "Diff", 0)}
+            {tabButton("servers", "Servers", 0)}
             <button
               type="button"
               onClick={onClose}
@@ -723,74 +760,92 @@ export function ThreadSidePanel({
               <HugeiconsIcon icon={Cancel01Icon} size={12} />
             </button>
           </div>
-          <div className="panel-scrollbar min-h-0 flex-1 overflow-y-auto p-2">
-            {state.tab === "subagents" ? (
-              subagents.length ? (
-                <div className="flex flex-col">
-                  {subagents.map((item) => (
-                    <SubagentRow
-                      key={item.id}
-                      item={item}
-                      summary={overview.get(item.id)}
-                      cwd={props.cwd}
-                      onOpen={(event) =>
-                        event.ctrlKey || event.metaKey || event.button === 1
-                          ? onOpenSubagentMain(item.id)
-                          : onState({ tab: "subagents", subagent: item.id })
-                      }
+          {state.tab === "diff" ? (
+            <Suspense fallback={fallback}>
+              <ThreadDiffPanel
+                leafId={props.leafId}
+                cwd={props.cwd}
+                turns={diff.turns}
+                baseHint={diff.baseHint}
+                source={state.diff ?? { kind: "turn" }}
+                onSource={(source) => onState({ tab: "diff", diff: source })}
+                onRevertTurn={diff.onRevertTurn}
+              />
+            </Suspense>
+          ) : state.tab === "servers" ? (
+            <Suspense fallback={fallback}>
+              <ThreadServersPanel leafId={props.leafId} name={name} />
+            </Suspense>
+          ) : (
+            <div className="panel-scrollbar min-h-0 flex-1 overflow-y-auto p-2">
+              {state.tab === "subagents" ? (
+                subagents.length ? (
+                  <div className="flex flex-col">
+                    {subagents.map((item) => (
+                      <SubagentRow
+                        key={item.id}
+                        item={item}
+                        summary={overview.get(item.id)}
+                        cwd={props.cwd}
+                        onOpen={(event) =>
+                          event.ctrlKey || event.metaKey || event.button === 1
+                            ? onOpenSubagentMain(item.id)
+                            : onState({ tab: "subagents", subagent: item.id })
+                        }
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="px-2 py-6 text-center text-chrome text-muted-foreground">
+                    {claude
+                      ? `No subagents in this thread yet. When ${name} starts one, it shows here with what it is doing.`
+                      : `${name}'s subagents do not show here yet.`}
+                  </p>
+                )
+              ) : !claude ? (
+                <p className="px-2 py-6 text-center text-chrome text-muted-foreground">
+                  Side chats are for Claude threads for now.
+                </p>
+              ) : !props.sessionId ? (
+                <p className="px-2 py-6 text-center text-chrome text-muted-foreground">
+                  A side chat starts from this thread's conversation, which
+                  begins with its first message.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onState({ tab: "side", side: "new" })}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/70 border-dashed px-2 text-chrome text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  >
+                    <HugeiconsIcon icon={BubbleChatAddIcon} size={13} />
+                    New side chat
+                    <span className="ml-auto text-note text-muted-foreground/70">
+                      or /btw in the message box
+                    </span>
+                  </button>
+                  {chats.map((chat) => (
+                    <SideChatRow
+                      key={chat.id}
+                      chat={chat}
+                      onOpen={() => onState({ tab: "side", side: chat.id })}
+                      onDelete={() => {
+                        stopSideChat(chat.id);
+                        useThreadMeta.getState().removeSideChat(key, chat.id);
+                      }}
                     />
                   ))}
+                  {!chats.length ? (
+                    <p className="px-2 py-4 text-chrome text-muted-foreground">
+                      Ask something beside the conversation while {name} works.
+                      Side chats know the conversation and can read files; they
+                      do not change them or run commands.
+                    </p>
+                  ) : null}
                 </div>
-              ) : (
-                <p className="px-2 py-6 text-center text-chrome text-muted-foreground">
-                  {claude
-                    ? `No subagents in this thread yet. When ${name} starts one, it shows here with what it is doing.`
-                    : `${name}'s subagents do not show here yet.`}
-                </p>
-              )
-            ) : !claude ? (
-              <p className="px-2 py-6 text-center text-chrome text-muted-foreground">
-                Side chats are for Claude threads for now.
-              </p>
-            ) : !props.sessionId ? (
-              <p className="px-2 py-6 text-center text-chrome text-muted-foreground">
-                A side chat starts from this thread's conversation, which begins
-                with its first message.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-1">
-                <button
-                  type="button"
-                  onClick={() => onState({ tab: "side", side: "new" })}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/70 border-dashed px-2 text-chrome text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                >
-                  <HugeiconsIcon icon={BubbleChatAddIcon} size={13} />
-                  New side chat
-                  <span className="ml-auto text-note text-muted-foreground/70">
-                    or /btw in the message box
-                  </span>
-                </button>
-                {chats.map((chat) => (
-                  <SideChatRow
-                    key={chat.id}
-                    chat={chat}
-                    onOpen={() => onState({ tab: "side", side: chat.id })}
-                    onDelete={() => {
-                      stopSideChat(chat.id);
-                      useThreadMeta.getState().removeSideChat(key, chat.id);
-                    }}
-                  />
-                ))}
-                {!chats.length ? (
-                  <p className="px-2 py-4 text-chrome text-muted-foreground">
-                    Ask something beside the conversation while {name} works.
-                    Side chats know the conversation and can read files; they do
-                    not change them or run commands.
-                  </p>
-                ) : null}
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </aside>

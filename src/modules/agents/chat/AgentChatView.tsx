@@ -11,6 +11,7 @@ import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
   ComputerTerminal01Icon,
   GitBranchIcon,
+  GitCompareIcon,
   GitPullRequestIcon,
   MoreHorizontalIcon,
   Search01Icon,
@@ -53,6 +54,11 @@ import {
 } from "./chatItems";
 import { effortLabel } from "./modelChoices";
 import { startSideChat } from "./sideChat";
+import {
+  type TurnChanges,
+  useTurnRanges,
+  useTurnRevert,
+} from "./threadChanges";
 import {
   AttentionBanner,
   PromptCard,
@@ -369,6 +375,8 @@ function ThreadHeader({
   panelOpen,
   panelBusy,
   onPanel,
+  diffOpen,
+  onDiff,
 }: {
   agent: string;
   name: string;
@@ -389,6 +397,8 @@ function ThreadHeader({
   /** Subagents and side chats at work. */
   panelBusy: number;
   onPanel: () => void;
+  diffOpen: boolean;
+  onDiff: () => void;
 }) {
   const view =
     TOOL_VIEWS.find((entry) => entry.view === toolView) ?? TOOL_VIEWS[0];
@@ -508,6 +518,19 @@ function ThreadHeader({
           icon={toolView === "none" ? ViewOffSlashIcon : ViewIcon}
           size={13}
         />
+      </button>
+      <button
+        type="button"
+        onClick={onDiff}
+        aria-label="Changes"
+        aria-pressed={diffOpen}
+        title="What the turns changed (Ctrl+Alt+D)"
+        className={cn(
+          "grid size-6 shrink-0 place-items-center rounded-md hover:bg-accent hover:text-foreground",
+          diffOpen ? "bg-accent text-foreground" : "text-muted-foreground",
+        )}
+      >
+        <HugeiconsIcon icon={GitCompareIcon} size={13} />
       </button>
       <button
         type="button"
@@ -691,6 +714,45 @@ export default function AgentChatView(props: Props) {
 
   const attention = session?.phase === "attention";
   const working = session?.status === "working" && !attention;
+  // What each turn changed, from Anbo's checkpoints (round 177).
+  const { ranges, options: turnOptions } = useTurnRanges(
+    cwd,
+    props.sessionId,
+    leafId,
+    allTurns,
+    working,
+  );
+  const othersWorking = useAgentStore((s) => {
+    let count = 0;
+    for (const other of Object.values(s.sessions))
+      if (other.leafId !== leafId && other.phase === "working") count += 1;
+    return count;
+  });
+  const revert = useTurnRevert({
+    cwd,
+    leafId,
+    sessionId: props.sessionId,
+    name,
+    working,
+    othersWorking,
+    ranges,
+  });
+  const revertStart = useRef(revert.start);
+  revertStart.current = revert.start;
+  const worktreeBase = useLeafWorktree(leafId)?.base ?? null;
+  const changes = useMemo<TurnChanges | undefined>(
+    () =>
+      cwd && ranges.size
+        ? {
+            cwd,
+            ranges,
+            onView: (turnId) =>
+              setPanel({ tab: "diff", diff: { kind: "turn", turnId } }),
+            onRevert: (turnId) => void revertStart.current(turnId),
+          }
+        : undefined,
+    [cwd, ranges],
+  );
   // A tab whose agent was not started again, or whose agent quit.
   const resuming = useAgentResumeStatus((s) => s.status[leafId] === "resuming");
   const [graceOver, setGraceOver] = useState(false);
@@ -778,27 +840,36 @@ export default function AgentChatView(props: Props) {
           });
           return;
         }
-        setRewinding(true);
-        void import("./claudeRewind")
-          .then(({ rewindClaude }) =>
-            rewindClaude(leafId, item.text, { skip: sameLater(item) }),
-          )
-          .then((result) => {
-            if (result === "ok") {
-              setCutAt(item.id);
-              setInsert({ text: item.text, at: Date.now(), replace: true });
-              return;
-            }
-            toast.error("Could not go back to that message", {
-              description:
-                result === "busy"
-                  ? `${name} is working or has text in its input. Try again when it waits for you.`
-                  : result === "not-found"
-                    ? "Claude's /rewind menu does not list that message."
-                    : "Claude's /rewind menu did not answer as expected. Its terminal shows where it stopped.",
-            });
-          })
-          .finally(() => setRewinding(false));
+        const rewind = () => {
+          setRewinding(true);
+          void import("./claudeRewind")
+            .then(({ rewindClaude }) =>
+              rewindClaude(leafId, item.text, { skip: sameLater(item) }),
+            )
+            .then((result) => {
+              if (result === "ok") {
+                setCutAt(item.id);
+                setInsert({ text: item.text, at: Date.now(), replace: true });
+                return;
+              }
+              toast.error("Could not go back to that message", {
+                description:
+                  result === "busy"
+                    ? `${name} is working or has text in its input. Try again when it waits for you.`
+                    : result === "not-found"
+                      ? "Claude's /rewind menu does not list that message."
+                      : "Claude's /rewind menu did not answer as expected. Its terminal shows where it stopped.",
+              });
+            })
+            .finally(() => setRewinding(false));
+        };
+        // A prompt whose turn has a checkpoint: the files may go back too.
+        const turnId = allTurns.find(
+          (entry) => entry.kind === "turn" && entry.user?.id === item.id,
+        );
+        if (turnId?.kind === "turn" && ranges.has(turnId.id))
+          void revertStart.current(turnId.id, rewind);
+        else rewind();
       },
       forkFrom: (item) => {
         const items = list.items;
@@ -810,7 +881,7 @@ export default function AgentChatView(props: Props) {
         );
       },
     };
-  }, [agent, leafId, list.items, name, rewinding]);
+  }, [agent, leafId, list.items, name, rewinding, allTurns, ranges]);
   // The cut shows for real once Claude writes its next prompt.
   useEffect(() => {
     if (cutAt && !list.items.some((item) => item.id === cutAt)) setCutAt(null);
@@ -1059,6 +1130,12 @@ export default function AgentChatView(props: Props) {
                 : "side",
           },
     );
+  const toggleDiff = () =>
+    setPanel((open) =>
+      open?.tab === "diff" && !open.subagent && !open.side
+        ? null
+        : { tab: "diff", diff: open?.diff },
+    );
   // Side chats fork this thread's Claude session.
   const sideChats = agent === "claude" && !!props.sessionId && !!cwd;
   const openSideChat = (question: string) => {
@@ -1116,6 +1193,16 @@ export default function AgentChatView(props: Props) {
         ) {
           event.preventDefault();
           togglePanel();
+          return;
+        }
+        if (
+          event.ctrlKey &&
+          event.altKey &&
+          !event.shiftKey &&
+          event.key.toLowerCase() === "d"
+        ) {
+          event.preventDefault();
+          toggleDiff();
           return;
         }
         if (
@@ -1209,7 +1296,9 @@ export default function AgentChatView(props: Props) {
               }}
               onFind={() => setFinding(true)}
               onShowTerminal={showTerminal}
-              panelOpen={!!panel}
+              panelOpen={!!panel && panel.tab !== "diff"}
+              diffOpen={panel?.tab === "diff"}
+              onDiff={toggleDiff}
               panelBusy={panelBusy}
               onPanel={togglePanel}
             />
@@ -1276,6 +1365,7 @@ export default function AgentChatView(props: Props) {
                     onAskSide={sideChats ? askInSideChat : undefined}
                     onQuote={(text) => setInsert({ text, at: Date.now() })}
                     branch={branch}
+                    changes={changes}
                   />
                   <QueuedBubbles texts={queuedTexts} />
                 </div>
@@ -1432,8 +1522,14 @@ export default function AgentChatView(props: Props) {
             setPanel(null);
           }}
           onAddToChat={(text) => setInsert({ text, at: Date.now() })}
+          diff={{
+            turns: turnOptions,
+            baseHint: worktreeBase,
+            onRevertTurn: (turnId) => void revertStart.current(turnId),
+          }}
         />
       ) : null}
+      {revert.dialog}
     </section>
   );
 }

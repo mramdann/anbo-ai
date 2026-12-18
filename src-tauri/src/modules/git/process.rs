@@ -90,7 +90,7 @@ pub fn ensure_git_available(workspace: &WorkspaceEnv) -> Result<()> {
 }
 
 fn check_git_availability(workspace: &WorkspaceEnv) -> Availability {
-    let output = match run_git_uncached(workspace, None, ["--version"], 10) {
+    let output = match run_git_uncached(workspace, None, ["--version"], 10, GitExtras::default()) {
         Ok(o) => o,
         Err(_) => return Availability::NotInstalled,
     };
@@ -230,7 +230,30 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run_git_uncached(workspace, cwd, args, timeout_secs)
+    run_git_uncached(workspace, cwd, args, timeout_secs, GitExtras::default())
+}
+
+/// What a git call needs beyond its arguments: environment variables (a
+/// separate index file, a committer) and bytes for its stdin. Local folders
+/// only: wsl.exe does not hand the variables on.
+#[derive(Default)]
+pub struct GitExtras {
+    pub env: Vec<(&'static str, OsString)>,
+    pub stdin: Option<Vec<u8>>,
+}
+
+pub fn run_git_with<I, S>(
+    workspace: &WorkspaceEnv,
+    cwd: Option<&str>,
+    args: I,
+    timeout_secs: u64,
+    extras: GitExtras,
+) -> Result<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_git_uncached(workspace, cwd, args, timeout_secs, extras)
 }
 
 fn run_git_uncached<I, S>(
@@ -238,6 +261,7 @@ fn run_git_uncached<I, S>(
     cwd: Option<&str>,
     args: I,
     timeout_secs: u64,
+    extras: GitExtras,
 ) -> Result<GitOutput>
 where
     I: IntoIterator<Item = S>,
@@ -257,12 +281,27 @@ where
         .env("GCM_INTERACTIVE", "Never")
         .env("GCM_PROVIDER", "")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if extras.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in &extras.env {
+        cmd.env(key, value);
+    }
     crate::modules::proc::hide_console(&mut cmd);
 
     let child = ManagedChild::spawn(&mut cmd).map_err(|e| GitError::Spawn(e.to_string()))?;
+    if let Some(bytes) = extras.stdin {
+        if let Some(mut stdin) = child.take_stdin() {
+            thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(&bytes);
+            });
+        }
+    }
     let mut stdout_pipe = child
         .take_stdout()
         .ok_or_else(|| GitError::Spawn("no stdout pipe".into()))?;

@@ -1,6 +1,7 @@
 mod agent_detect;
 mod da_filter;
 mod output;
+pub mod ports;
 mod session;
 pub(crate) mod shell_init;
 

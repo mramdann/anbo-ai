@@ -1,4 +1,5 @@
 import { MessageResponse } from "@/components/ai-elements/message";
+import { ChangesRow, type TurnChanges } from "./threadChanges";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
 import {
@@ -23,11 +24,12 @@ import {
   Search01Icon,
   SparklesIcon,
   Tick02Icon,
+  UndoIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { currentWorkspaceEnv } from "@/modules/workspace/env";
 import { invoke } from "@tauri-apps/api/core";
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   type ChatItem,
   dayLabel,
@@ -144,6 +146,8 @@ export type BranchActions = {
   editFrom?: (item: ChatItem) => void;
   /** A new thread with the conversation up to this answer. */
   forkFrom?: (item: ChatItem) => void;
+  /** Puts the files back as they were before this prompt (round 177). */
+  revertFrom?: (item: ChatItem) => void;
 };
 
 function MessageActions({
@@ -209,6 +213,17 @@ function MessageActions({
           className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
         >
           <HugeiconsIcon icon={PencilEdit02Icon} size={12} />
+        </button>
+      ) : null}
+      {align === "end" && branch?.revertFrom ? (
+        <button
+          type="button"
+          aria-label="Put the files back as before this message"
+          title="Put the files back as they were before this message"
+          onClick={() => branch.revertFrom?.(item)}
+          className="grid size-5 place-items-center rounded hover:bg-accent hover:text-foreground"
+        >
+          <HugeiconsIcon icon={UndoIcon} size={12} />
         </button>
       ) : null}
       {align === "start" && branch?.forkFrom ? (
@@ -747,6 +762,7 @@ const TurnView = memo(function TurnView({
   onQuote,
   onAskSide,
   branch,
+  changes,
 }: {
   turn: Extract<Turn, { kind: "turn" }>;
   cwd: string | null;
@@ -759,7 +775,17 @@ const TurnView = memo(function TurnView({
   /** Opens a side chat on this reply or the part of it selected. */
   onAskSide?: (text: string) => void;
   branch?: BranchActions;
+  changes?: TurnChanges;
 }) {
+  // A prompt whose turn has a checkpoint can put the files back.
+  const hasRange = !!changes?.ranges.has(turn.id);
+  const turnBranch = useMemo(
+    () =>
+      branch && hasRange && changes
+        ? { ...branch, revertFrom: () => changes.onRevert(turn.id) }
+        : branch,
+    [branch, hasRange, changes, turn.id],
+  );
   // The subagents at work in the live turn, shown as avatars as T3 does.
   const atWork = live
     ? turn.work.flatMap((entry) =>
@@ -805,7 +831,10 @@ const TurnView = memo(function TurnView({
     <ThreadCwd.Provider value={cwd}>
       <div className="flex flex-col gap-2">
         {turn.user ? (
-          <UserMessage item={turn.user} branch={live ? undefined : branch} />
+          <UserMessage
+            item={turn.user}
+            branch={live ? undefined : turnBranch}
+          />
         ) : null}
         {toolView === "none" && !live ? (
           pinned.length ? (
@@ -912,6 +941,9 @@ const TurnView = memo(function TurnView({
             branch={live ? undefined : branch}
           />
         ))}
+        {changes && !live ? (
+          <ChangesRow turnId={turn.id} changes={changes} />
+        ) : null}
       </div>
     </ThreadCwd.Provider>
   );
@@ -938,6 +970,7 @@ export function ThreadTimeline({
   onQuote,
   onAskSide,
   branch,
+  changes,
 }: {
   turns: Turn[];
   cwd: string | null;
@@ -951,6 +984,8 @@ export function ThreadTimeline({
   /** Opens a side chat on this reply or the part of it selected. */
   onAskSide?: (text: string) => void;
   branch?: BranchActions;
+  /** What each turn changed, from Anbo's checkpoints (round 177). */
+  changes?: TurnChanges;
 }) {
   let day = "";
   let lastTurn = -1;
@@ -999,6 +1034,7 @@ export function ThreadTimeline({
             onQuote={onQuote}
             onAskSide={onAskSide}
             branch={branch}
+            changes={changes}
           />,
         ];
       })}

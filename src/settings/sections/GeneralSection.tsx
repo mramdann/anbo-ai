@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { ThemePref } from "@/modules/settings/store";
 import {
+  setAgentCheckpoints,
   setAskBeforeResume,
   setAutostart,
   setDefaultWorkspaceEnv,
@@ -87,6 +88,7 @@ export function GeneralSection() {
   const keepAwake = usePreferencesStore((s) => s.keepAwake);
   const openLinksInAnbo = usePreferencesStore((s) => s.openLinksInAnbo);
   const askBeforeResume = usePreferencesStore((s) => s.askBeforeResume);
+  const agentCheckpoints = usePreferencesStore((s) => s.agentCheckpoints);
   const showHidden = usePreferencesStore((s) => s.showHidden);
   const explorerGitDecorations = usePreferencesStore(
     (s) => s.explorerGitDecorations,
@@ -513,6 +515,15 @@ export function GeneralSection() {
             <Switch
               checked={askBeforeResume}
               onCheckedChange={(v) => void setAskBeforeResume(v)}
+            />
+          </SettingRow>
+          <SettingRow
+            title="Save a checkpoint of each agent turn"
+            description="In a git repository, Anbo saves the files as a Claude or Codex turn starts and ends: a thread then shows what each turn changed, and can put the files back. Kept in the repository under refs/anbo, never pushed; ignored files and big untracked files stay out."
+          >
+            <Switch
+              checked={agentCheckpoints}
+              onCheckedChange={(v) => void setAgentCheckpoints(v)}
             />
           </SettingRow>
         </div>

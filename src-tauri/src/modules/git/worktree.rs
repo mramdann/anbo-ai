@@ -350,6 +350,8 @@ pub fn remove(
         MAX_TIMEOUT_SECS,
     )?;
     ensure_success(&output, "git worktree remove failed")?;
+    // Its turns' checkpoints go with it.
+    super::checkpoint::forget_checkout(workspace, &main_git, &top.git_path);
     let mut branch_deleted = false;
     if let Some(branch) = branch.as_deref().filter(|b| b.starts_with(BRANCH_PREFIX)) {
         // -d, not -D: git keeps a branch whose commits are not merged.

@@ -21,6 +21,7 @@ import {
 import { prepareAttentionSound } from "../lib/attentionSound";
 import { BrowserTurnObserver } from "../lib/browserTurnObserver";
 import { codexTurnEvidence } from "../lib/codexTurnEvidence";
+import type { AgentCheckpointWatch } from "../lib/agentCheckpointWatch";
 import type { AgentUsageWatch } from "../lib/agentUsageWatch";
 import type { CodexTurnWatch } from "../lib/codexTurnWatch";
 import { displayAgentInstance, formatAgentDuration } from "../lib/format";
@@ -225,6 +226,7 @@ export function AgentNotificationsBridge({
   const browserRef = useRef(new BrowserTurnObserver());
   const codexRef = useRef<CodexTurnWatch | null>(null);
   const usageRef = useRef<AgentUsageWatch | null>(null);
+  const checkpointRef = useRef<AgentCheckpointWatch | null>(null);
   const ctxRef = useRef<Ctx>({
     tabs,
     spaces,
@@ -268,9 +270,11 @@ export function AgentNotificationsBridge({
     };
   }, [tabs]);
   // Usage meters: one transcript watch per Claude or Codex leaf whose
-  // session is known. The module loads with the first such agent.
+  // session is known; turn checkpoints for the same agents. The modules load
+  // with the first such agent.
   useEffect(() => {
     let alive = true;
+    checkpointRef.current?.sync(tabs);
     if (usageRef.current) usageRef.current.sync(tabs);
     else if (
       isTauri() &&
@@ -284,6 +288,13 @@ export function AgentNotificationsBridge({
         usageRef.current ??= new AgentUsageWatch();
         usageRef.current.sync(ctxRef.current.tabs);
       });
+      void import("../lib/agentCheckpointWatch").then(
+        ({ AgentCheckpointWatch }) => {
+          if (!alive) return;
+          checkpointRef.current ??= new AgentCheckpointWatch();
+          checkpointRef.current.sync(ctxRef.current.tabs);
+        },
+      );
     }
     return () => {
       alive = false;
@@ -292,6 +303,7 @@ export function AgentNotificationsBridge({
   useEffect(
     () => () => {
       usageRef.current?.dispose();
+      checkpointRef.current?.dispose();
       codexRef.current?.dispose();
       codexTurnEvidence.clear();
     },
