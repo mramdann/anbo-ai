@@ -2,17 +2,64 @@
 import "./shim";
 import "sonner/dist/styles.css";
 import "../styles/globals.css";
+import "./remote.css";
 
 import { ThemeProvider } from "@/modules/theme";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { type ComponentType, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { me } from "./connection";
 import { PairScreen } from "./PairScreen";
 
-// The threads and everything they draw load once the device is paired.
-const RemoteApp = lazy(() =>
-  import("./RemoteApp").then((m) => ({ default: m.RemoteApp })),
-);
+/**
+ * A paired device runs the whole app (round 185), the one Anbo's window
+ * runs, against Anbo on the computer. It loads only after the page has
+ * taken on the computer's OS and paths: the app reads them as it loads.
+ */
+function DeviceApp({ onUnpaired }: { onUnpaired: () => void }) {
+  const [App, setApp] = useState<ComponentType | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const { startDevice } = await import("./device");
+      await startDevice(onUnpaired);
+      const { default: loaded } = await import("@/app/App");
+      if (live) setApp(() => loaded);
+    })().catch((cause: unknown) => {
+      if (live)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => {
+      live = false;
+    };
+  }, [onUnpaired]);
+  if (error) {
+    return (
+      <ThemeProvider>
+        <div className="grid h-dvh place-items-center bg-background p-6 text-center text-sm text-muted-foreground">
+          <div>
+            <p>Anbo on the computer did not answer: {error}</p>
+            <button
+              type="button"
+              className="mt-3 rounded-md border border-border px-3 py-1.5 text-foreground hover:bg-accent"
+              onClick={() => window.location.reload()}
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      </ThemeProvider>
+    );
+  }
+  if (!App) {
+    return (
+      <div className="grid h-dvh place-items-center bg-background text-sm text-muted-foreground">
+        Connecting to Anbo…
+      </div>
+    );
+  }
+  return <App />;
+}
 
 function Root() {
   const [paired, setPaired] = useState<boolean | null>(null);
@@ -26,18 +73,16 @@ function Root() {
       .catch(() => setPaired(false));
   }, []);
   if (paired === null) return null;
-  if (!paired) return <PairScreen onPaired={() => setPaired(true)} />;
-  return (
-    <Suspense fallback={null}>
-      <RemoteApp onUnpaired={() => setPaired(false)} />
-    </Suspense>
-  );
+  if (!paired) {
+    return (
+      <ThemeProvider>
+        <PairScreen onPaired={() => setPaired(true)} />
+      </ThemeProvider>
+    );
+  }
+  return <DeviceApp onUnpaired={() => setPaired(false)} />;
 }
 
 ReactDOM.createRoot(
   document.getElementById("remote-root") as HTMLElement,
-).render(
-  <ThemeProvider>
-    <Root />
-  </ThemeProvider>,
-);
+).render(<Root />);

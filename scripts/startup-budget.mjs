@@ -36,8 +36,10 @@ export const STARTUP_BUDGETS = [
     html: "remote.html",
     // Round 180: what a phone loads before it shows the pairing screen:
     // the theme, the page's own code and the app's whole stylesheet (32
-    // KiB). Its threads load once paired. It landed at 140.2 KiB.
-    gzipLimitBytes: 145 * KIB,
+    // KiB). It landed at 140.2 KiB. Round 185: once paired the page loads
+    // the whole app, so the Tauri stand-in grew (stores, events, the
+    // computer's OS) and Tauri's API moved up into it: 151.3 KiB.
+    gzipLimitBytes: 155 * KIB,
   },
 ];
 

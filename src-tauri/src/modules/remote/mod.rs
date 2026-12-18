@@ -28,6 +28,9 @@ pub const REQUEST_EVENT: &str = "anbo://remote-request";
 pub const CLIENTS_EVENT: &str = "anbo://remote-clients";
 /// Something Settings shows changed (paired, revoked, started, stopped).
 pub const STATUS_EVENT: &str = "anbo://remote-status";
+/// A device was disconnected for good (revoked, or it signed out):
+/// `{deviceId}`. The main window closes the terminals it opened.
+pub const DEVICE_GONE_EVENT: &str = "anbo://remote-device-gone";
 
 const FILE: &str = "remote.json";
 

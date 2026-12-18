@@ -28,17 +28,19 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::devices::{self, DeviceView, RedeemError};
-use super::{CLIENTS_EVENT, REQUEST_EVENT, STATUS_EVENT};
+use super::{CLIENTS_EVENT, DEVICE_GONE_EVENT, REQUEST_EVENT, STATUS_EVENT};
 use crate::modules::browser_automation::ui_answer::Answer;
 
 type Body = BoxBody<Bytes, Infallible>;
 
-const CALL_LIMIT: usize = 2 * 1024 * 1024;
+/// A call carries a file the device saves in the editor, so a large one.
+const CALL_LIMIT: usize = 16 * 1024 * 1024;
 const PAIR_LIMIT: usize = 4 * 1024;
 const UPLOAD_LIMIT: usize = 50 * 1024 * 1024;
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEFAULT_CALL_MS: u64 = 30_000;
-const MAX_CALL_MS: u64 = 120_000;
+/// A device runs everything the window does (round 185), a long push too.
+const MAX_CALL_MS: u64 = 600_000;
 /// The most of a media file one ranged answer carries.
 const FILE_CHUNK: u64 = 4 * 1024 * 1024;
 /// Without a range, a file larger than this is refused rather than read
@@ -47,7 +49,8 @@ const WHOLE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 /// What the page may ask the desktop: each namespace's methods are checked
 /// again, one by one, by the desktop.
 const CALL_NAMESPACES: &[&str] = &[
-    "state", "view", "invoke", "thread", "actions", "store", "schedule", "agent",
+    "state", "view", "invoke", "thread", "actions", "store", "schedule", "agent", "client",
+    "event", "spaces", "host",
 ];
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; \
@@ -262,6 +265,7 @@ pub fn push(client: Option<&str>, message: &Value) -> usize {
 
 /// Closes the streams of a device that was revoked.
 pub fn drop_device(app: &AppHandle, device_id: &str) {
+    let _ = app.emit(DEVICE_GONE_EVENT, json!({ "deviceId": device_id }));
     let changed = {
         let mut clients = lock(&CLIENTS);
         let before = clients.len();

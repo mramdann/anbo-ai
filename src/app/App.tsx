@@ -142,12 +142,7 @@ import {
   type SearchTarget,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
-import {
-  privateSessionIds,
-  registerRemoteApp,
-  remoteAppChanged,
-  remoteSpaces,
-} from "@/modules/remote/appHooks";
+import { registerRemoteApp, remoteAppChanged } from "@/modules/remote/appHooks";
 import { ScheduleHost } from "@/modules/schedule/ScheduleHost";
 import {
   openScheduledTasks,
@@ -3176,17 +3171,17 @@ export default function App() {
     followFreshSession,
   ]);
   // Remote access (round 180): what a paired device's page reads and starts.
-  // The host that answers it loads only once a device connects or asks.
+  // The host that answers it loads only once a device connects or asks. A
+  // device's own page (round 185) is no host.
   useEffect(() => {
+    if (__ANBO_REMOTE__) return;
     registerRemoteApp({
-      spaces: () => remoteSpaces(tabsRef.current, useSpaces.getState().spaces),
-      privateSessions: () => privateSessionIds(tabsRef.current),
-      accountDirs: () =>
-        usePreferencesStore
-          .getState()
-          .customCliAgents.flatMap((agent) =>
-            agent.accountDir ? [agent.accountDir] : [],
-          ),
+      tabs: () => tabsRef.current,
+      removeSpace: (id) => {
+        const next = useSpaces.getState().remove(id);
+        if (next) removeTabsForSpace(id, next);
+        else clearTabs();
+      },
       launch: async (spaceId, launch) => {
         const space = useSpaces
           .getState()
@@ -3237,12 +3232,17 @@ export default function App() {
         "anbo://remote-clients",
         (event) => void load().then((h) => h.clientsChanged(event.payload)),
       ),
+      listen<{ deviceId: string }>(
+        "anbo://remote-device-gone",
+        (event) =>
+          void load().then((h) => h.forgetDevice(event.payload.deviceId)),
+      ),
     ];
     return () => {
       registerRemoteApp(null);
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [removeTabsForSpace, clearTabs]);
   // A connected page gets the tabs again when they change.
   // biome-ignore lint/correctness/useExhaustiveDependencies: tabs is the trigger
   useEffect(() => {

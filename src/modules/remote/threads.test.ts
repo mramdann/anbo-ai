@@ -1,7 +1,7 @@
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { describe, expect, it } from "vitest";
-import { remoteSpaces } from "./appHooks";
+import { remoteSpaces } from "./threads";
 
 const space = (id: string, kind: "local" | "wsl" = "local") =>
   ({

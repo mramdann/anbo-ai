@@ -8,8 +8,10 @@ import { isTauri } from "@tauri-apps/api/core";
 import { create } from "zustand";
 
 /** Chrome and Edge profiles are a Windows preview. Nothing connects until a
- *  profile is set up from Anbo and approved for a workspace. */
-export const EXTERNAL_BROWSERS_ENABLED = IS_WINDOWS && isTauri();
+ *  profile is set up from Anbo and approved for a workspace. They are the
+ *  computer's, so a paired device's page (round 185) has none. */
+export const EXTERNAL_BROWSERS_ENABLED =
+  !__ANBO_REMOTE__ && IS_WINDOWS && isTauri();
 
 export type BrowserProfile = ExternalConnection["profile"];
 

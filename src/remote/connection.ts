@@ -1,6 +1,7 @@
 /**
  * The remote page's line to Anbo (round 180): one event stream for what
- * Anbo sends (state, screens, a transcript's batches) and a POST per call.
+ * Anbo sends (state, screens, a Channel's messages, the events the page
+ * listens to) and a POST per call.
  */
 
 export type ServerMessage =
@@ -10,7 +11,8 @@ export type ServerMessage =
       type: "screens";
       screens: Record<string, { text: string | null; ghost: string | null }>;
     }
-  | { type: "channel"; id: number; data: unknown };
+  | { type: "channel"; id: number; data: unknown }
+  | { type: "event"; id: number; event: string; payload: unknown };
 
 type Listener = (message: ServerMessage) => void;
 

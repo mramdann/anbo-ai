@@ -29,9 +29,12 @@ export function ScheduleHost() {
     window.addEventListener(OPEN_SCHEDULED_TASKS_EVENT, open);
     const asked = takePendingOpen();
     if (asked) setRequest(asked);
-    const start = setTimeout(() => {
-      void import("./scheduler").then((module) => module.startScheduler());
-    }, SCHEDULER_START_MS);
+    // A paired device's page (round 185) runs no tasks: Anbo does.
+    const start = __ANBO_REMOTE__
+      ? undefined
+      : setTimeout(() => {
+          void import("./scheduler").then((module) => module.startScheduler());
+        }, SCHEDULER_START_MS);
     return () => {
       window.removeEventListener(OPEN_SCHEDULED_TASKS_EVENT, open);
       clearTimeout(start);

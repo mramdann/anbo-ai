@@ -1,15 +1,14 @@
 /**
- * Anbo's main window answering the remote page (round 180). Loaded the first
- * time a paired device connects or asks something; before that nothing of
- * this runs.
+ * Anbo's main window answering paired devices (round 180; round 185: the
+ * whole app, as T3 gives its paired devices). Loaded the first time a
+ * device connects or asks something; before that nothing of this runs.
  *
  * A device asks through `anbo://remote-request` and is answered through
- * `ui_reply`. It reads what the Threads view reads: the workspaces' agent
- * threads, a few stores, the agents' screens, and a short list of commands.
- * What it changes goes through the same actions the Threads view calls, and
- * each is checked here again: a thread has to be one of the agent threads
- * the list shows (never a private tab), a session id has to look like one,
- * and a launch uses the command configured in Anbo, never one from the page.
+ * `ui_reply`. It runs Anbo's commands as this window would (commands.ts
+ * names the few it never may), hears the events it listens to, shares the
+ * workspaces, and drives the computer's agent threads through the same
+ * actions the Threads view calls. The terminals a device opens are its own:
+ * it closes them when it starts again, never when it only loses its line.
  */
 import {
   clearClaudeInput,
@@ -32,20 +31,30 @@ import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
 import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { runTask } from "@/modules/schedule/scheduler";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
+import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
 import {
   ptyIdForLeaf,
   readPromptGhost,
   readTerminalScreen,
 } from "@/modules/terminal/lib/terminalBridge";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { appLocalDataDir, join } from "@tauri-apps/api/path";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { onRemoteAppChange, type RemoteSpace, remoteApp } from "./appHooks";
-import { REMOTE_COMMANDS, REMOTE_UNWATCHES, REMOTE_WATCHES } from "./commands";
+import { privateSessionIds, remoteSpaces } from "./threads";
+import {
+  KEYED_COMMANDS,
+  REMOTE_UNWATCHES,
+  REMOTE_WATCHES,
+  remoteDenied,
+  remoteEventDenied,
+  SHARED_EMITS,
+} from "./commands";
 import {
   accountArg as checkedAccount,
-  checkCommandArgs,
-  dropPrivate,
   plainText,
   sessionArg as checkedSession,
   visibleThreadRecords,
@@ -78,7 +87,7 @@ const STORE_ACTIONS: Record<string, { store: () => unknown; fns: string[] }> = {
   },
   schedule: {
     store: () => useScheduledTasks.getState(),
-    fns: ["setEnabled"],
+    fns: ["save", "remove", "setEnabled", "setPaused", "patch"],
   },
   checkpoints: {
     store: () => useCheckpointVersions.getState(),
@@ -94,6 +103,23 @@ const STATE_WAIT_MS = 200;
 const clients = new Set<string>();
 /** Per page: the transcript followers it started, to stop when it goes. */
 const watches = new Map<string, Map<string, string>>();
+/** Per page: the events Anbo hears for it, by the page's listener id. */
+const heard = new Map<string, Map<number, Promise<UnlistenFn>>>();
+/** The terminals devices opened, and whose they are. */
+const owned = new Map<number, { deviceId: string; clientId: string }>();
+/** The plugins a device's page may use here: the rest act on this window. */
+const DEVICE_PLUGINS: ReadonlySet<string> = new Set([
+  "store",
+  "path",
+  "os",
+  "app",
+]);
+const APP_READS: ReadonlySet<string> = new Set([
+  "version",
+  "name",
+  "tauri_version",
+  "identifier",
+]);
 /** Per page: the leaves whose screens it shows, and what it was sent. */
 const screens = new Map<string, Map<number, string>>();
 let lastState = "";
@@ -101,14 +127,14 @@ let stateTimer: number | undefined;
 let screenTimer: number | undefined;
 let unsubscribe: Array<() => void> = [];
 let sharedRoots = "";
-let attachmentsDir: Promise<string | null> | null = null;
 
 function push(clientId: string | null, message: unknown): Promise<unknown> {
   return invoke("remote_push", { clientId, message }).catch(() => 0);
 }
 
 function spaces(): RemoteSpace[] {
-  return remoteApp()?.spaces() ?? [];
+  const app = remoteApp();
+  return app ? remoteSpaces(app.tabs(), useSpaces.getState().spaces) : [];
 }
 
 function threadLeaves(): Set<number> {
@@ -116,7 +142,8 @@ function threadLeaves(): Set<number> {
 }
 
 function privateSessions(): ReadonlySet<string> {
-  return remoteApp()?.privateSessions() ?? new Set();
+  const app = remoteApp();
+  return app ? privateSessionIds(app.tabs()) : new Set();
 }
 
 /** The folders a device may name: the workspaces' and the listed agents'. */
@@ -136,13 +163,6 @@ function shareRoots(next: string[]) {
   void invoke("remote_set_roots", { roots: next }).catch(() => {});
 }
 
-function attachments(): Promise<string | null> {
-  attachmentsDir ??= appLocalDataDir()
-    .then((dir) => join(dir, "attachments"))
-    .catch(() => null);
-  return attachmentsDir;
-}
-
 function only<T>(record: Record<number, T>, leaves: Set<number>) {
   return Object.fromEntries(
     Object.entries(record).filter(([leaf]) => leaves.has(Number(leaf))),
@@ -159,7 +179,8 @@ export function snapshot() {
   shareRoots(roots(list));
   return {
     spaces: list,
-    accountDirs: remoteApp()?.accountDirs() ?? [],
+    spaceList: useSpaces.getState().spaces,
+    accountDirs: accountDirs(),
     ptyIds: Object.fromEntries(
       [...leaves].map((leaf) => [leaf, ptyIdForLeaf(leaf)]),
     ),
@@ -226,6 +247,7 @@ function startFollowing() {
     useAgentResumeStatus.subscribe(publishSoon),
     useCheckpointVersions.subscribe(publishSoon),
     useScheduledTasks.subscribe(publishSoon),
+    useSpaces.subscribe(publishSoon),
     onRemoteAppChange(publishSoon),
   ];
   screenTimer = window.setInterval(sendScreens, SCREEN_EVERY_MS);
@@ -242,7 +264,15 @@ function stopFollowing() {
   lastState = "";
 }
 
-/** A page connected or went: start or stop following, and tidy up after it. */
+function stopHearing(clientId: string): void {
+  for (const stop of heard.get(clientId)?.values() ?? []) {
+    void stop.then((unlisten) => unlisten()).catch(() => {});
+  }
+  heard.delete(clientId);
+}
+
+/** A page connected or went: start or stop following, and tidy up after it.
+ *  Its terminals stay: a phone loses its line often, and comes back. */
 export function clientsChanged(event: ClientsEvent): void {
   const now = new Set(event.clients.map((c) => c.clientId));
   for (const id of clients) {
@@ -252,6 +282,7 @@ export function clientsChanged(event: ClientsEvent): void {
     }
     watches.delete(id);
     screens.delete(id);
+    stopHearing(id);
   }
   clients.clear();
   for (const id of now) clients.add(id);
@@ -275,46 +306,93 @@ function sessionArg(value: unknown): string {
 }
 
 function accountArg(value: unknown): string | null {
-  return checkedAccount(value, remoteApp()?.accountDirs() ?? []);
+  return checkedAccount(value, accountDirs());
+}
+
+function accountDirs(): string[] {
+  return usePreferencesStore
+    .getState()
+    .customCliAgents.flatMap((agent) =>
+      agent.accountDir ? [agent.accountDir] : [],
+    );
 }
 
 function argsOf(params: unknown): unknown[] {
   return Array.isArray(params) ? params : [];
 }
 
-/** A command the page runs, with its Channels and watch keys made its own. */
-async function runCommand(clientId: string, params: unknown): Promise<unknown> {
-  const { cmd, args } = (params ?? {}) as {
+function base64ToBytes(text: string): Uint8Array {
+  const raw = atob(text);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let text = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    text += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(text);
+}
+
+/** A terminal's output as JSON carries it: its bytes as base64 text, which
+ *  the page's terminal reads as the whole message (ptyMessageBuffer). */
+function wireMessage(message: unknown): unknown {
+  if (message instanceof ArrayBuffer) {
+    return bytesToBase64(new Uint8Array(message));
+  }
+  if (ArrayBuffer.isView(message)) {
+    return bytesToBase64(
+      new Uint8Array(message.buffer, message.byteOffset, message.byteLength),
+    );
+  }
+  return message;
+}
+
+/** A command the page runs: any of Anbo's but the few commands.ts names,
+ *  with its Channels answered through the page's stream and its keys its
+ *  own. A terminal it opens is noted as the device's. */
+async function runCommand(
+  clientId: string,
+  deviceId: string,
+  params: unknown,
+): Promise<unknown> {
+  const { cmd, args, bytes, headers } = (params ?? {}) as {
     cmd?: string;
     args?: Record<string, unknown>;
+    bytes?: string;
+    headers?: Record<string, string>;
   };
-  if (typeof cmd !== "string") throw new Error("No command");
-  const unwatchOf = REMOTE_WATCHES[cmd];
-  if (!REMOTE_COMMANDS.has(cmd) && !unwatchOf && !REMOTE_UNWATCHES.has(cmd)) {
-    throw new Error(`${cmd} is not open to remote devices`);
+  if (typeof cmd !== "string" || !cmd) throw new Error("No command");
+  if (cmd.startsWith("plugin:")) {
+    const [plugin = "", command = ""] = cmd.slice("plugin:".length).split("|");
+    if (
+      !DEVICE_PLUGINS.has(plugin) ||
+      (plugin === "app" && !APP_READS.has(command))
+    ) {
+      throw new Error(`${cmd} acts on the computer's window only`);
+    }
+  } else if (remoteDenied(cmd)) {
+    throw new Error(`${cmd} works in Anbo on the computer only`);
   }
-  const list = spaces();
-  const hidden = privateSessions();
-  const leaves = new Set(list.flatMap((s) => s.threads.map((t) => t.leafId)));
-  const given = checkCommandArgs(cmd, args ?? {}, {
-    clientId,
-    roots: roots(list),
-    attachments: "path" in (args ?? {}) ? await attachments() : null,
-    ptyIds: new Set(
-      [...leaves]
-        .map((leaf) => ptyIdForLeaf(leaf))
-        .filter((id): id is number => typeof id === "number"),
-    ),
-    privateSessions: hidden,
-    accountDirs: remoteApp()?.accountDirs() ?? [],
-  });
-  if (unwatchOf || REMOTE_UNWATCHES.has(cmd)) {
+  if (typeof bytes === "string") {
+    return invoke(cmd, base64ToBytes(bytes), {
+      headers: { ...(headers ?? {}) },
+    });
+  }
+  const given: Record<string, unknown> = { ...(args ?? {}) };
+  if (KEYED_COMMANDS.has(cmd)) {
     if (typeof given.key !== "string") throw new Error("No key");
     const own = `remote:${clientId}:${given.key}`;
-    const mine = watches.get(clientId) ?? new Map<string, string>();
-    watches.set(clientId, mine);
-    if (unwatchOf) mine.set(own, unwatchOf);
-    else mine.delete(own);
+    const unwatchOf = REMOTE_WATCHES[cmd];
+    if (unwatchOf || REMOTE_UNWATCHES.has(cmd)) {
+      const mine = watches.get(clientId) ?? new Map<string, string>();
+      watches.set(clientId, mine);
+      if (unwatchOf) mine.set(own, unwatchOf);
+      else mine.delete(own);
+    }
     given.key = own;
   }
   for (const [name, value] of Object.entries(given)) {
@@ -326,20 +404,185 @@ async function runCommand(clientId: string, params: unknown): Promise<unknown> {
     const channel = new Channel<unknown>();
     let index = 0;
     channel.onmessage = (message) => {
-      // A search's hit from a private tab's session stays here.
-      if (dropPrivate(message, hidden) === undefined) return;
       void push(clientId, {
         type: "channel",
         id,
-        data: { index: index++, message },
+        data: { index: index++, message: wireMessage(message) },
       });
     };
     given[name] = channel;
   }
   const result = await invoke(cmd, given);
-  return cmd === "anbo_list_agent_sessions"
-    ? dropPrivate(result, hidden)
-    : result;
+  if (cmd === "pty_open" && typeof result === "number") {
+    owned.set(result, { deviceId, clientId });
+  } else if (cmd === "pty_close" && typeof given.id === "number") {
+    owned.delete(given.id);
+  }
+  return result;
+}
+
+/** The device's page starts again: the terminals it had are closed, as Anbo
+ *  closes its own when it starts, and so are those of its earlier pages
+ *  that are gone. Another page of the device that is still open keeps its. */
+async function resetClient(clientId: string, deviceId: string) {
+  const closing = [...owned].filter(
+    ([, owner]) =>
+      owner.clientId === clientId ||
+      (owner.deviceId === deviceId && !clients.has(owner.clientId)),
+  );
+  for (const [id] of closing) owned.delete(id);
+  await Promise.allSettled(closing.map(([id]) => invoke("pty_close", { id })));
+  return closing.length;
+}
+
+/** A device was disconnected for good: its terminals go. */
+export function forgetDevice(deviceId: string): void {
+  for (const [id, owner] of [...owned]) {
+    if (owner.deviceId !== deviceId) continue;
+    owned.delete(id);
+    void invoke("pty_close", { id }).catch(() => {});
+  }
+}
+
+function hear(clientId: string, id: number, event: string): void {
+  if (remoteEventDenied(event)) return;
+  const mine = heard.get(clientId) ?? new Map<number, Promise<UnlistenFn>>();
+  heard.set(clientId, mine);
+  if (mine.has(id)) return;
+  mine.set(
+    id,
+    listen(event, (heardEvent) => {
+      void push(clientId, {
+        type: "event",
+        id,
+        event,
+        payload: heardEvent.payload,
+      });
+    }),
+  );
+}
+
+function unhear(clientId: string, id: number): void {
+  const stop = heard.get(clientId)?.get(id);
+  if (!stop) return;
+  heard.get(clientId)?.delete(id);
+  void stop.then((unlisten) => unlisten()).catch(() => {});
+}
+
+function eventAction(clientId: string, name: string, params: unknown) {
+  const p = (params ?? {}) as Record<string, unknown>;
+  switch (name) {
+    case "listen":
+      hear(clientId, Number(p.id), String(p.event ?? ""));
+      return null;
+    case "unlisten":
+      unhear(clientId, Number(p.id));
+      return null;
+    case "relisten": {
+      stopHearing(clientId);
+      const list = Array.isArray(p.listeners) ? p.listeners : [];
+      for (const item of list as Array<{ id?: unknown; event?: unknown }>) {
+        hear(clientId, Number(item.id), String(item.event ?? ""));
+      }
+      return null;
+    }
+    case "emit": {
+      const event = String(p.event ?? "");
+      if (!SHARED_EMITS.has(event))
+        throw new Error(`${event} stays on the device`);
+      return emit(event, p.payload);
+    }
+    default:
+      throw new Error(`Unknown event action ${name}`);
+  }
+}
+
+/** A workspace a device removed goes here too, with its tabs, unless the
+ *  computer still has work open in it: its Delete would ask first. */
+async function removeSpace(id: string): Promise<string | null> {
+  const app = remoteApp();
+  if (!app) return "Anbo is still starting";
+  const tabs = app.tabs().filter((tab) => tab.spaceId === id);
+  const leaves = tabs.flatMap((tab) =>
+    tab.kind === "terminal" ? leafIds(tab.paneTree) : [],
+  );
+  const busy = (await Promise.all(leaves.map(leafHasForegroundProcess))).filter(
+    Boolean,
+  ).length;
+  const unsaved = tabs.filter(
+    (tab) => tab.kind === "editor" && tab.dirty,
+  ).length;
+  if (busy > 0 || unsaved > 0) {
+    return `it has ${busy} running terminal(s) and ${unsaved} unsaved file(s) open; close them on the computer first.`;
+  }
+  app.removeSpace(id);
+  return null;
+}
+
+/** The device's list of workspaces, made Anbo's: new ones are made here,
+ *  changed ones changed, and one gone is removed if nothing runs in it. */
+async function setSpaces(list: unknown): Promise<SpaceMeta[]> {
+  const wanted = (Array.isArray(list) ? list : []).filter(
+    (space): space is SpaceMeta =>
+      !!space &&
+      typeof (space as SpaceMeta).id === "string" &&
+      typeof (space as SpaceMeta).name === "string",
+  );
+  const store = useSpaces.getState();
+  const known = new Map(store.spaces.map((space) => [space.id, space]));
+  for (const space of wanted) {
+    const before = known.get(space.id);
+    if (!before) {
+      store.create({
+        id: space.id,
+        name: space.name,
+        root: space.root ?? null,
+        env: space.env,
+      });
+      if (space.root) {
+        await invoke("workspace_authorize", {
+          path: space.root,
+          workspace: space.env,
+        }).catch(() => {});
+      }
+    } else {
+      if (before.name !== space.name) store.rename(space.id, space.name);
+      if (space.root && before.root !== space.root) {
+        store.setRoot(space.id, space.root);
+      }
+      if (JSON.stringify(before.env) !== JSON.stringify(space.env)) {
+        store.setEnv(space.id, space.env);
+      }
+    }
+    if (before?.color !== space.color) store.setColor(space.id, space.color);
+    if (before?.layout !== space.layout) {
+      store.setLayout(space.id, space.layout ?? "free");
+    }
+  }
+  const keep = new Set(wanted.map((space) => space.id));
+  const problems: string[] = [];
+  for (const space of store.spaces) {
+    if (keep.has(space.id)) continue;
+    const refusal = await removeSpace(space.id);
+    if (refusal) problems.push(`${space.name}: ${refusal}`);
+  }
+  useSpaces.getState().reorder(wanted.map((space) => space.id));
+  if (problems.length > 0) {
+    throw new Error(`Kept on the computer. ${problems.join(" ")}`);
+  }
+  return useSpaces.getState().spaces;
+}
+
+function hostInfo() {
+  const target = window as unknown as {
+    __TAURI_OS_PLUGIN_INTERNALS__?: Record<string, unknown>;
+    __TAURI_INTERNALS__?: { plugins?: { path?: Record<string, unknown> } };
+  };
+  return {
+    os: target.__TAURI_OS_PLUGIN_INTERNALS__ ?? null,
+    path: target.__TAURI_INTERNALS__?.plugins?.path ?? null,
+    spaces: useSpaces.getState().spaces,
+  };
 }
 
 async function thread(name: string, args: unknown[]): Promise<unknown> {
@@ -456,7 +699,7 @@ async function launch(params: unknown): Promise<boolean> {
   if (!app) throw new Error("Anbo is still starting");
   const p = (params ?? {}) as Record<string, unknown>;
   const spaceId = String(p.spaceId ?? "");
-  if (!app.spaces().some((space) => space.id === spaceId)) {
+  if (!spaces().some((space) => space.id === spaceId)) {
     throw new Error("Unknown workspace");
   }
   const instances = Math.min(4, Math.max(1, Math.round(Number(p.instances))));
@@ -503,7 +746,19 @@ async function dispatch(request: RemoteRequest): Promise<unknown> {
       return now;
     }
     case "invoke":
-      return runCommand(clientId, request.params);
+      return runCommand(clientId, request.deviceId, request.params);
+    case "client":
+      if (name !== "reset") throw new Error(`Unknown client action ${name}`);
+      return resetClient(clientId, request.deviceId);
+    case "event":
+      return eventAction(clientId, name, request.params);
+    case "spaces":
+      if (name === "list") return useSpaces.getState().spaces;
+      if (name === "set") return setSpaces(request.params);
+      throw new Error(`Unknown workspace action ${name}`);
+    case "host":
+      if (name !== "info") throw new Error(`Unknown host action ${name}`);
+      return hostInfo();
     case "thread":
       return thread(name, argsOf(request.params));
     case "actions":

@@ -69,6 +69,11 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         ]
       : []),
   ],
+  // True only in the paired device's page (round 185), which runs the whole
+  // app against Anbo on the computer: what only the computer's own window
+  // does is left out of it, and what only the page does is left out of the
+  // app, at build time.
+  define: { __ANBO_REMOTE__: JSON.stringify(REMOTE_BUILD) },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),

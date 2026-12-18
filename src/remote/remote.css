@@ -1,0 +1,5 @@
+/* A paired device's page (round 185): its root fills the screen as the
+ * window's #root does (globals.css). */
+#remote-root {
+  height: 100%;
+}

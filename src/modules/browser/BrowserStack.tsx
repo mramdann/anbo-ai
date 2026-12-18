@@ -186,7 +186,27 @@ export function BrowserStack({
             style={visible ? undefined : paneStyles?.get(t.id)}
             aria-hidden={!visible}
           >
-            {t.external ? (
+            {__ANBO_REMOTE__ ? (
+              // A paired device's page (round 185): the browser is a window
+              // of Anbo's on the computer, which a page cannot show.
+              <div className="grid h-full place-items-center p-6 text-center text-sm text-muted-foreground">
+                <div className="max-w-sm space-y-2">
+                  <p>
+                    Browser tabs run in Anbo on the computer and show there.
+                  </p>
+                  {/^https?:\/\//.test(t.url) && (
+                    <a
+                      href={t.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="break-all text-foreground underline"
+                    >
+                      Open {t.url} here
+                    </a>
+                  )}
+                </div>
+              </div>
+            ) : t.external ? (
               <Suspense fallback={null}>
                 <ExternalBrowserPane
                   ref={getRefCallback(t.id)}

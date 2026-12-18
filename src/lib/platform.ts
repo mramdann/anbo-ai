@@ -14,8 +14,10 @@ export const IS_WINDOWS = PLATFORM === "windows";
 
 /** Custom window controls (min/max/close) are rendered by us only on
  * non-macOS platforms — macOS keeps the native traffic lights via the
- * overlay title bar. */
-export const USE_CUSTOM_WINDOW_CONTROLS = !IS_MAC && PLATFORM !== "";
+ * overlay title bar. A paired device's page (round 185) has none: its
+ * window is the browser's. */
+export const USE_CUSTOM_WINDOW_CONTROLS =
+  !__ANBO_REMOTE__ && !IS_MAC && PLATFORM !== "";
 
 /** What the OS calls its file manager and its deleted-files bin, for menu
  * items such as "Reveal in …" and "Move to …". */
