@@ -48,7 +48,21 @@ type HostInfo = {
   spaces?: SpaceMeta[];
   idBase?: number;
   idBlock?: number;
+  layout?: Record<string, string | null>;
 };
+
+/** The computer's sidebar and panel widths, where this page has none. */
+function takeLayout(layout: HostInfo["layout"]): void {
+  for (const [key, value] of Object.entries(layout ?? {})) {
+    try {
+      if (value !== null && localStorage.getItem(key) === null) {
+        localStorage.setItem(key, value);
+      }
+    } catch {
+      // Storage refused: the page keeps its own widths.
+    }
+  }
+}
 
 type PtyModule = typeof import("./devicePty");
 let ptyModule: PtyModule | null = null;
@@ -182,6 +196,7 @@ export async function startDevice(onUnpaired: () => void): Promise<void> {
     ...(info.path && { path: info.path }),
   });
   setHostSpaces(info.spaces ?? []);
+  takeLayout(info.layout);
   // New tabs and panes here take ids no other screen does.
   if (info.idBase && info.idBlock) {
     const ids = runtimeTabIdAllocator();

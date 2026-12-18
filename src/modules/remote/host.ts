@@ -147,6 +147,10 @@ const APP_READS: ReadonlySet<string> = new Set([
 /** Per page: the PTYs it shows, each with the tap that sends it their
  *  output. */
 const taps = new Map<string, Map<number, (wire: PtyWireMessage) => void>>();
+/** How this window is laid out, which a device takes until it changes its
+ *  own: the sidebar's width (a narrower one drops its tabs' icons) and the
+ *  AI panel's. */
+const LAYOUT_KEYS = ["anbo.sidebar.width", "anbo-ui-ai-panel-width"];
 /** Ids a device takes for its tabs and panes come in blocks this big. */
 const ID_BLOCK = 2 ** 24;
 /** The next block a device gets, above every block given out. */
@@ -627,6 +631,9 @@ function hostInfo() {
     os: target.__TAURI_OS_PLUGIN_INTERNALS__ ?? null,
     path: target.__TAURI_INTERNALS__?.plugins?.path ?? null,
     spaces: useSpaces.getState().spaces,
+    layout: Object.fromEntries(
+      LAYOUT_KEYS.map((key) => [key, localStorage.getItem(key)]),
+    ),
     ...idBlock(),
   };
 }
