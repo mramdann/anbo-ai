@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEVICE_IDS_FROM,
   reserveRuntimeIds,
   runtimeTabIdAllocator,
   takeRuntimeId,
@@ -68,5 +69,14 @@ describe("runtime tab IDs", () => {
     expect([takeRuntimeId(allocator), takeRuntimeId(allocator)]).toEqual([
       1, 2,
     ]);
+  });
+
+  it("leaves another screen's block of ids alone (round 186)", () => {
+    const window = { current: 5 };
+    reserveRuntimeIds(window, [DEVICE_IDS_FROM + 3, 9]);
+    expect(window.current).toBe(10);
+    const device = { current: DEVICE_IDS_FROM, ceiling: DEVICE_IDS_FROM + 16 };
+    reserveRuntimeIds(device, [12, DEVICE_IDS_FROM + 4, DEVICE_IDS_FROM + 40]);
+    expect(device.current).toBe(DEVICE_IDS_FROM + 5);
   });
 });

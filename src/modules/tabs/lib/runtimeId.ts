@@ -1,4 +1,15 @@
-export type RuntimeIdAllocator = { current: number };
+export type RuntimeIdAllocator = {
+  current: number;
+  /** Where this window's ids end: the ids above are a paired device's. */
+  ceiling?: number;
+};
+
+/**
+ * Where the ids of paired devices' tabs and terminals begin (round 186): a
+ * device's page shares Anbo's tabs and takes its new ids from a block of its
+ * own up here, which Anbo's window never reaches.
+ */
+export const DEVICE_IDS_FROM = 2 ** 40;
 
 type RuntimeIdScope = {
   __anboTabRuntimeIds?: RuntimeIdAllocator;
@@ -65,8 +76,10 @@ export function reserveRuntimeIds(
   allocator: RuntimeIdAllocator,
   ids: Iterable<number>,
 ): void {
+  const ceiling = allocator.ceiling ?? DEVICE_IDS_FROM;
   for (const id of ids) {
-    if (Number.isSafeInteger(id) && id >= allocator.current) {
+    // Another screen's ids, in a block of their own, move nothing here.
+    if (Number.isSafeInteger(id) && id >= allocator.current && id < ceiling) {
       allocator.current = id + 1;
     }
   }

@@ -382,6 +382,7 @@ export default function App() {
 
   const {
     tabs,
+    setTabs,
     activeId,
     setActiveId,
     warmTab,
@@ -3177,46 +3178,19 @@ export default function App() {
     if (__ANBO_REMOTE__) return;
     registerRemoteApp({
       tabs: () => tabsRef.current,
+      warmTab,
+      setTabs: (next) => {
+        tabsRef.current = next;
+        setTabs(next);
+      },
+      closeTab: closeTabUnasked,
       removeSpace: (id) => {
         const next = useSpaces.getState().remove(id);
         if (next) removeTabsForSpace(id, next);
         else clearTabs();
       },
-      launch: async (spaceId, launch) => {
-        const space = useSpaces
-          .getState()
-          .spaces.find((candidate) => candidate.id === spaceId);
-        if (!space?.root) return false;
-        const preferences = usePreferencesStore.getState();
-        // The command Anbo has for this agent, never one from the page.
-        const request = configuredAgentLaunchRequest(
-          launch.agent,
-          preferences.agentLaunchCommands,
-          preferences.customCliAgents,
-        );
-        if (!request) return false;
-        const launched = await launchAgentGroupAtRef.current(
-          {
-            ...request,
-            instances: launch.instances as typeof request.instances,
-            ...(launch.worktree && { worktree: true }),
-            ...(launch.resumeSessionId && {
-              resumeSessionId: launch.resumeSessionId,
-            }),
-            ...(launch.forkSessionId && {
-              forkSessionId: launch.forkSessionId,
-            }),
-          },
-          {
-            spaceId: space.id,
-            root: space.root,
-            cwd: space.root,
-            workspace: space.env,
-            activate: "if-empty",
-          },
-        );
-        return launched !== null;
-      },
+      launchGroup: (request, target) =>
+        launchAgentGroupAtRef.current(request, target),
     });
     let host: Promise<typeof import("@/modules/remote/host")> | null = null;
     const load = () => {
@@ -3242,7 +3216,7 @@ export default function App() {
       registerRemoteApp(null);
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
-  }, [removeTabsForSpace, clearTabs]);
+  }, [removeTabsForSpace, clearTabs, setTabs, warmTab, closeTabUnasked]);
   // A connected page gets the tabs again when they change.
   // biome-ignore lint/correctness/useExhaustiveDependencies: tabs is the trigger
   useEffect(() => {

@@ -50,7 +50,7 @@ const WHOLE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 /// again, one by one, by the desktop.
 const CALL_NAMESPACES: &[&str] = &[
     "state", "view", "invoke", "thread", "actions", "store", "schedule", "agent", "client",
-    "event", "spaces", "host",
+    "event", "spaces", "host", "tabs", "term",
 ];
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; \

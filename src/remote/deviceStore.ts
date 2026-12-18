@@ -1,7 +1,8 @@
 /**
  * The store plugin for a paired device's page (round 185). A device keeps
- * its own files in its browser's storage: its workspaces' tabs and layouts,
- * what it browsed, its AI chats. The files it shares with the computer
+ * its own files in its browser's storage: its layouts, what it browsed, its
+ * AI chats. Its workspaces' tabs are Anbo's since round 186, and come with
+ * Anbo's state: the page keeps none of them, so it restores none. The files it shares with the computer
  * (settings, themes, the AI panel's agents) are Anbo's, and the list of
  * workspaces is the computer's: a change to it is made in Anbo.
  */
@@ -12,6 +13,12 @@ import { call } from "./connection";
 const PREFIX = "anbo-remote-store:";
 const SPACES_FILE = "anbo-spaces.json";
 const SPACES_KEY = "spaces";
+/** A workspace's saved tabs, in the workspaces file. */
+const TABS_PREFIX = "state:";
+
+function ownTabs(file: { name: string }, key: string): boolean {
+  return file.name === SPACES_FILE && key.startsWith(TABS_PREFIX);
+}
 
 type LocalFile = { kind: "local"; name: string; data: Map<string, unknown> };
 type SharedFile = { kind: "shared"; name: string; hostRid: number };
@@ -57,6 +64,7 @@ function persist(file: LocalFile): void {
   const plain: Record<string, unknown> = {};
   for (const [key, value] of file.data) {
     if (file.name === SPACES_FILE && key === SPACES_KEY) continue;
+    if (ownTabs(file, key)) continue;
     plain[key] = value;
   }
   try {
@@ -70,7 +78,7 @@ function entriesOf(file: LocalFile): [string, unknown][] {
   const list = [...file.data.entries()];
   if (file.name !== SPACES_FILE) return list;
   return [
-    ...list.filter(([key]) => key !== SPACES_KEY),
+    ...list.filter(([key]) => key !== SPACES_KEY && !ownTabs(file, key)),
     [SPACES_KEY, hostSpaces],
   ];
 }
@@ -79,6 +87,7 @@ function readKey(file: LocalFile, key: string): [unknown, boolean] {
   if (file.name === SPACES_FILE && key === SPACES_KEY) {
     return [hostSpaces, true];
   }
+  if (ownTabs(file, key)) return [null, false];
   return file.data.has(key) ? [file.data.get(key), true] : [null, false];
 }
 

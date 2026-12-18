@@ -9,6 +9,12 @@
  * workspaces, and drives the computer's agent threads through the same
  * actions the Threads view calls. The terminals a device opens are its own:
  * it closes them when it starts again, never when it only loses its line.
+ *
+ * Round 186: the tabs are this window's and every device shows them. A
+ * device's change to them comes as tab operations (tabSync.ts), and its
+ * terminals attach to the PTYs this window runs: a device gets a terminal's
+ * screen as it stands, then its output as it comes. The screen used last
+ * gives a shared terminal its size (ptySize.ts).
  */
 import {
   clearClaudeInput,
@@ -30,6 +36,7 @@ import { threadActions } from "@/modules/agents/lib/threadActions";
 import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
 import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
+import { configuredAgentLaunchRequest } from "@/modules/agents/lib/launcher";
 import { runTask } from "@/modules/schedule/scheduler";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
@@ -40,11 +47,28 @@ import {
   readTerminalScreen,
 } from "@/modules/terminal/lib/terminalBridge";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { DEVICE_IDS_FROM } from "@/modules/tabs/lib/runtimeId";
+import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { hasLeaf } from "@/modules/terminal/lib/panes";
+import { ptyTaps } from "@/modules/terminal/lib/pty-bridge";
+import {
+  heldPtySize,
+  holdPtySize,
+  onPtySizeTaken,
+  type PtySize,
+} from "@/modules/terminal/lib/ptySize";
+import type { PtyWireMessage } from "@/modules/terminal/lib/ptyStream";
+import { captureLeafScreen } from "@/modules/terminal/lib/deviceScreen";
+import {
+  disposeSession,
+  whenSessionReady,
+} from "@/modules/terminal/lib/useTerminalSession";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { onRemoteAppChange, type RemoteSpace, remoteApp } from "./appHooks";
 import { privateSessionIds, remoteSpaces } from "./threads";
+import { applyTabOps, type TabOp } from "./tabSync";
 import {
   KEYED_COMMANDS,
   REMOTE_UNWATCHES,
@@ -120,6 +144,17 @@ const APP_READS: ReadonlySet<string> = new Set([
   "tauri_version",
   "identifier",
 ]);
+/** Per page: the PTYs it shows, each with the tap that sends it their
+ *  output. */
+const taps = new Map<string, Map<number, (wire: PtyWireMessage) => void>>();
+/** Ids a device takes for its tabs and panes come in blocks this big. */
+const ID_BLOCK = 2 ** 24;
+/** The next block a device gets, above every block given out. */
+let nextIdBlock = DEVICE_IDS_FROM;
+/** How long a terminal a device names may take to start here. */
+const TERMINAL_START_MS = 15_000;
+/** How long a device's new tab may take to arrive before its terminal does. */
+const TAB_ARRIVAL_MS = 5_000;
 /** Per page: the leaves whose screens it shows, and what it was sent. */
 const screens = new Map<string, Map<number, string>>();
 let lastState = "";
@@ -180,6 +215,7 @@ export function snapshot() {
   return {
     spaces: list,
     spaceList: useSpaces.getState().spaces,
+    tabs: remoteApp()?.tabs() ?? [],
     accountDirs: accountDirs(),
     ptyIds: Object.fromEntries(
       [...leaves].map((leaf) => [leaf, ptyIdForLeaf(leaf)]),
@@ -283,6 +319,7 @@ export function clientsChanged(event: ClientsEvent): void {
     watches.delete(id);
     screens.delete(id);
     stopHearing(id);
+    untapAll(id);
   }
   clients.clear();
   for (const id of now) clients.add(id);
@@ -412,6 +449,13 @@ async function runCommand(
     };
     given[name] = channel;
   }
+  if (cmd === "pty_resize" && typeof given.id === "number") {
+    const size = { cols: Number(given.cols), rows: Number(given.rows) };
+    if (size.cols > 0 && size.rows > 0) {
+      holdPtySize(given.id, size);
+      tellSize(given.id, size, clientId);
+    }
+  }
   const result = await invoke(cmd, given);
   if (cmd === "pty_open" && typeof result === "number") {
     owned.set(result, { deviceId, clientId });
@@ -425,6 +469,7 @@ async function runCommand(
  *  closes its own when it starts, and so are those of its earlier pages
  *  that are gone. Another page of the device that is still open keeps its. */
 async function resetClient(clientId: string, deviceId: string) {
+  untapAll(clientId);
   const closing = [...owned].filter(
     ([, owner]) =>
       owner.clientId === clientId ||
@@ -582,6 +627,126 @@ function hostInfo() {
     os: target.__TAURI_OS_PLUGIN_INTERNALS__ ?? null,
     path: target.__TAURI_INTERNALS__?.plugins?.path ?? null,
     spaces: useSpaces.getState().spaces,
+    ...idBlock(),
+  };
+}
+
+/** A block of ids for a device's page, above any a device's tab holds. */
+function idBlock(): { idBase: number; idBlock: number } {
+  let highest = 0;
+  for (const tab of remoteApp()?.tabs() ?? []) {
+    highest = Math.max(highest, tab.id);
+    if (tab.kind === "terminal") {
+      for (const leaf of leafIds(tab.paneTree)) {
+        highest = Math.max(highest, leaf);
+      }
+    }
+  }
+  if (highest >= nextIdBlock) {
+    nextIdBlock =
+      DEVICE_IDS_FROM +
+      (Math.floor((highest - DEVICE_IDS_FROM) / ID_BLOCK) + 1) * ID_BLOCK;
+  }
+  const idBase = nextIdBlock;
+  nextIdBlock += ID_BLOCK;
+  return { idBase, idBlock: ID_BLOCK };
+}
+
+/** A device's changes to the tabs: carried out here, then the tabs as they
+ *  stand go back to it. */
+function applyDeviceTabs(params: unknown): {
+  tabs: readonly Tab[];
+  refused: string[];
+} {
+  const app = remoteApp();
+  if (!app) throw new Error("Anbo is still starting");
+  const ops = (Array.isArray(params) ? params : []) as TabOp[];
+  const done = applyTabOps(app.tabs(), ops);
+  app.setTabs(done.tabs);
+  for (const leafId of done.endLeaves) disposeSession(leafId);
+  for (const id of done.close) app.closeTab(id);
+  const closing = new Set(done.close);
+  return {
+    tabs: done.tabs.filter((tab) => !closing.has(tab.id)),
+    refused: done.refused,
+  };
+}
+
+function tabOfLeaf(leafId: number): Tab | undefined {
+  return remoteApp()
+    ?.tabs()
+    .find((tab) => tab.kind === "terminal" && hasLeaf(tab.paneTree, leafId));
+}
+
+function untap(clientId: string, ptyId: number): void {
+  const mine = taps.get(clientId);
+  const tap = mine?.get(ptyId);
+  if (!mine || !tap) return;
+  mine.delete(ptyId);
+  const set = ptyTaps.get(ptyId);
+  set?.delete(tap);
+  if (set?.size === 0) ptyTaps.delete(ptyId);
+}
+
+function untapAll(clientId: string): void {
+  for (const ptyId of [...(taps.get(clientId)?.keys() ?? [])]) {
+    untap(clientId, ptyId);
+  }
+  taps.delete(clientId);
+}
+
+/** A screen gave a PTY its size: the pages that show it follow. */
+function tellSize(ptyId: number, size: PtySize, from?: string): void {
+  for (const [clientId, mine] of taps) {
+    if (clientId === from || !mine.has(ptyId)) continue;
+    void push(clientId, { type: "pty-size", id: ptyId, ...size });
+  }
+}
+
+onPtySizeTaken((ptyId, size) => tellSize(ptyId, size));
+
+/**
+ * A device shows a terminal of Anbo's: the tab wakes here if it slept, the
+ * PTY's output goes to the page from now on, and the page gets the screen
+ * as it stands with the offset it was taken at. Output from before the
+ * offset that the page also gets, it drops by the offsets.
+ */
+async function attachTerminal(clientId: string, params: unknown) {
+  const leafId = Number((params as { leafId?: unknown } | null)?.leafId);
+  if (!Number.isSafeInteger(leafId)) throw new Error("No terminal named");
+  let tab = tabOfLeaf(leafId);
+  for (let waited = 0; !tab && waited < TAB_ARRIVAL_MS; waited += 100) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    tab = tabOfLeaf(leafId);
+  }
+  if (!tab) throw new Error("That terminal is not open in Anbo");
+  if (tab.cold) remoteApp()?.warmTab(tab.id);
+  await whenSessionReady(leafId, TERMINAL_START_MS);
+  const ptyId = ptyIdForLeaf(leafId);
+  if (ptyId === null) throw new Error("The terminal has not started in Anbo");
+  untap(clientId, ptyId);
+  const tap = (wire: PtyWireMessage) => {
+    void push(clientId, { type: "pty", id: ptyId, data: wireMessage(wire) });
+  };
+  const mine = taps.get(clientId) ?? new Map();
+  taps.set(clientId, mine);
+  mine.set(ptyId, tap);
+  const set = ptyTaps.get(ptyId) ?? new Set();
+  ptyTaps.set(ptyId, set);
+  set.add(tap);
+  const screen = await captureLeafScreen(leafId);
+  if (!screen) {
+    untap(clientId, ptyId);
+    throw new Error("The terminal has not started in Anbo");
+  }
+  const size = heldPtySize(ptyId) ?? { cols: screen.cols, rows: screen.rows };
+  return {
+    ptyId,
+    cols: size.cols,
+    rows: size.rows,
+    text: screen.text,
+    since: bytesToBase64(screen.since),
+    offset: screen.offset,
   };
 }
 
@@ -703,17 +868,41 @@ async function launch(params: unknown): Promise<boolean> {
     throw new Error("Unknown workspace");
   }
   const instances = Math.min(4, Math.max(1, Math.round(Number(p.instances))));
-  return app.launch(spaceId, {
-    agent: String(p.agent ?? ""),
-    instances: Number.isFinite(instances) ? instances : 1,
-    worktree: p.worktree === true,
-    ...(p.resumeSessionId !== undefined && {
-      resumeSessionId: sessionArg(p.resumeSessionId),
-    }),
-    ...(p.forkSessionId !== undefined && {
-      forkSessionId: sessionArg(p.forkSessionId),
-    }),
-  });
+  const space = useSpaces
+    .getState()
+    .spaces.find((candidate) => candidate.id === spaceId);
+  if (!space?.root) return false;
+  const preferences = usePreferencesStore.getState();
+  // The command Anbo has for this agent, never one from the page.
+  const request = configuredAgentLaunchRequest(
+    String(p.agent ?? ""),
+    preferences.agentLaunchCommands,
+    preferences.customCliAgents,
+  );
+  if (!request) return false;
+  const launched = await app.launchGroup(
+    {
+      ...request,
+      instances: (Number.isFinite(instances)
+        ? instances
+        : 1) as typeof request.instances,
+      ...(p.worktree === true && { worktree: true }),
+      ...(p.resumeSessionId !== undefined && {
+        resumeSessionId: sessionArg(p.resumeSessionId),
+      }),
+      ...(p.forkSessionId !== undefined && {
+        forkSessionId: sessionArg(p.forkSessionId),
+      }),
+    },
+    {
+      spaceId: space.id,
+      root: space.root,
+      cwd: space.root,
+      workspace: space.env,
+      activate: "if-empty",
+    },
+  );
+  return launched !== null;
 }
 
 async function dispatch(request: RemoteRequest): Promise<unknown> {
@@ -759,6 +948,16 @@ async function dispatch(request: RemoteRequest): Promise<unknown> {
     case "host":
       if (name !== "info") throw new Error(`Unknown host action ${name}`);
       return hostInfo();
+    case "tabs":
+      if (name !== "apply") throw new Error(`Unknown tab action ${name}`);
+      return applyDeviceTabs(request.params);
+    case "term":
+      if (name === "attach") return attachTerminal(clientId, request.params);
+      if (name === "detach") {
+        untap(clientId, Number((request.params as { ptyId?: unknown })?.ptyId));
+        return true;
+      }
+      throw new Error(`Unknown terminal action ${name}`);
     case "thread":
       return thread(name, argsOf(request.params));
     case "actions":

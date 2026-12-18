@@ -12,6 +12,7 @@ import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { runtimeTabIdAllocator } from "@/modules/tabs/lib/runtimeId";
 import { toast } from "sonner";
 import { create } from "zustand";
 import {
@@ -31,6 +32,7 @@ export const useDeviceLink = create<{ link: LinkState }>(() => ({
 
 type Snapshot = {
   spaceList?: SpaceMeta[];
+  tabs?: unknown[];
   stores?: {
     meta?: {
       meta: Record<string, unknown>;
@@ -44,7 +46,32 @@ type HostInfo = {
   os?: Record<string, unknown>;
   path?: Record<string, unknown>;
   spaces?: SpaceMeta[];
+  idBase?: number;
+  idBlock?: number;
 };
+
+type PtyModule = typeof import("./devicePty");
+let ptyModule: PtyModule | null = null;
+const ptyWaiting: Array<(module: PtyModule) => void> = [];
+
+/** The terminals' side, in the order the messages came. */
+function withPty(run: (module: PtyModule) => void): void {
+  if (ptyModule) {
+    run(ptyModule);
+    return;
+  }
+  ptyWaiting.push(run);
+  if (ptyWaiting.length > 1) return;
+  void import("./devicePty").then((module) => {
+    ptyModule = module;
+    for (const waiting of ptyWaiting.splice(0)) waiting(module);
+  });
+}
+
+function takeTabs(tabs: unknown[] | undefined): void {
+  if (!Array.isArray(tabs)) return;
+  void import("./deviceTabs").then((mirror) => mirror.hostTabsArrived(tabs));
+}
 
 function applySpaces(list: SpaceMeta[] | undefined): void {
   if (!Array.isArray(list)) return;
@@ -59,6 +86,7 @@ function applySnapshot(raw: unknown): void {
   const state = raw as Snapshot | null;
   if (!state) return;
   applySpaces(state.spaceList);
+  takeTabs(state.tabs);
   const meta = state.stores?.meta;
   if (meta) {
     useThreadMeta.setState({
@@ -142,6 +170,10 @@ function loadState(): void {
  * Gets the page ready for App: the computer's OS and paths, the mirrored
  * stores, the line to Anbo, and the computer cleared of the terminals this
  * page left there before. Resolves when App may load.
+ *
+ * Round 186: Anbo's tabs come with its state (deviceTabs.ts), and this page's
+ * terminals are Anbo's PTYs (devicePty.ts). The page's new tabs and panes
+ * take their ids from a block Anbo gives it, which no other screen uses.
  */
 export async function startDevice(onUnpaired: () => void): Promise<void> {
   const info = await call<HostInfo>("host.info");
@@ -150,14 +182,24 @@ export async function startDevice(onUnpaired: () => void): Promise<void> {
     ...(info.path && { path: info.path }),
   });
   setHostSpaces(info.spaces ?? []);
+  // New tabs and panes here take ids no other screen does.
+  if (info.idBase && info.idBlock) {
+    const ids = runtimeTabIdAllocator();
+    ids.current = info.idBase;
+    ids.ceiling = info.idBase + info.idBlock;
+  }
   mirrorStores();
   let first = true;
   const onMessage = (message: ServerMessage) => {
     switch (message.type) {
       case "hello":
         loadState();
-        // Anbo forgot this page's listeners if it counted the page gone.
-        if (!first) void relistenAll();
+        // Anbo forgot this page's listeners and terminals if it counted
+        // the page gone.
+        if (!first) {
+          void relistenAll();
+          withPty((pty) => pty.reattachAll());
+        }
         first = false;
         break;
       case "state":
@@ -168,6 +210,17 @@ export async function startDevice(onUnpaired: () => void): Promise<void> {
         break;
       case "event":
         deliverEvent(message.id, message.event, message.payload);
+        break;
+      case "pty":
+        withPty((pty) => pty.deliverPty(message.id, message.data));
+        break;
+      case "pty-size":
+        withPty((pty) =>
+          pty.deliverPtySize(message.id, {
+            cols: message.cols,
+            rows: message.rows,
+          }),
+        );
         break;
     }
   };

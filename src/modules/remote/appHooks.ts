@@ -1,4 +1,6 @@
+import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import type { WorkspaceEnv } from "@/modules/workspace";
 
 /**
  * What the remote host (round 180) needs from App: its tabs, the Launch of
@@ -28,18 +30,25 @@ export type RemoteSpace = {
   threads: RemoteThread[];
 };
 
-export type RemoteLaunch = {
-  agent: string;
-  instances: number;
-  worktree?: boolean;
-  resumeSessionId?: string;
-  forkSessionId?: string;
-};
-
 export type RemoteAppHooks = {
   tabs: () => readonly Tab[];
-  /** Starts the workspace's agent with its configured command. */
-  launch: (spaceId: string, launch: RemoteLaunch) => Promise<boolean>;
+  /** A device shows a tab of Anbo's that sleeps here: it wakes. */
+  warmTab: (id: number) => void;
+  /** Sets the tabs a device changed (round 186). */
+  setTabs: (tabs: Tab[]) => void;
+  /** Closes a tab as its Close does, unasked. */
+  closeTab: (id: number) => void;
+  /** Launch's own start of agents: the host hands it Anbo's command. */
+  launchGroup: (
+    request: AgentLaunchRequest,
+    target: {
+      spaceId: string;
+      root: string | null;
+      cwd: string | undefined;
+      workspace: WorkspaceEnv;
+      activate: boolean | "if-empty";
+    },
+  ) => Promise<unknown>;
   /** Removes a workspace and its tabs, as its Delete does once agreed. */
   removeSpace: (id: string) => void;
 };

@@ -75,6 +75,8 @@ class PtyStream {
    *  the offset says what of it is new. */
   receive(wire: PtyWireMessage): void {
     if (this.ended) return;
+    const taps = ptyTaps.get(this.id);
+    if (taps) for (const tap of taps) tap(wire);
     let message: ReturnType<typeof parsePtyMessage>;
     try {
       message = parsePtyMessage(ptyMessageBuffer(wire));
@@ -142,6 +144,18 @@ class PtyStream {
 }
 
 const watched = new Map<number, PtyStream>();
+
+/**
+ * Paired devices that show a terminal (round 186), by its PTY: each gets its
+ * messages as they come, offsets and all, so a device tells what it has
+ * from what is new as this page does.
+ */
+export const ptyTaps = new Map<number, Set<(wire: PtyWireMessage) => void>>();
+
+/** How far a PTY's output has come to this page. */
+export function ptyReceived(ptyId: number): number | null {
+  return watched.get(ptyId)?.received ?? null;
+}
 let watchTimer: ReturnType<typeof setInterval> | null = null;
 let checking = false;
 

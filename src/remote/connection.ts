@@ -12,7 +12,9 @@ export type ServerMessage =
       screens: Record<string, { text: string | null; ghost: string | null }>;
     }
   | { type: "channel"; id: number; data: unknown }
-  | { type: "event"; id: number; event: string; payload: unknown };
+  | { type: "event"; id: number; event: string; payload: unknown }
+  | { type: "pty"; id: number; data: unknown }
+  | { type: "pty-size"; id: number; cols: number; rows: number };
 
 type Listener = (message: ServerMessage) => void;
 

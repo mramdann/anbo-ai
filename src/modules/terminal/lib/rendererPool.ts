@@ -60,6 +60,11 @@ type LeafBridge = {
   // ioctls that don't actually change the size. Used to make alt-screen
   // TUIs repaint from scratch after they were dormant.
   kickPty(cols: number, rows: number): void;
+  /** The size another screen gave the PTY, which this one follows. */
+  heldSize(): { cols: number; rows: number } | null;
+  /** The user clicked or tapped the terminal here: this screen gives the
+   *  PTY its size again. Focus alone does not, as Anbo moves it itself. */
+  used(): void;
 };
 
 export type Slot = {
@@ -483,6 +488,31 @@ function createSlot(): Slot {
   getRecycler().appendChild(host);
   term.open(host);
   attachModifierLinkClick(term, host);
+  // A PTY another screen sizes (round 186) is drawn at its size: the fit
+  // waits until this screen is used again.
+  const heldSize = () =>
+    slot.currentLeafId === null
+      ? null
+      : (adapter?.resolveLeaf(slot.currentLeafId)?.heldSize() ?? null);
+  const fitPane = fitAddon.fit.bind(fitAddon);
+  const propose = fitAddon.proposeDimensions.bind(fitAddon);
+  fitAddon.proposeDimensions = () => heldSize() ?? propose();
+  fitAddon.fit = () => {
+    const size = heldSize();
+    if (!size) fitPane();
+    else if (term.cols !== size.cols || term.rows !== size.rows) {
+      term.resize(size.cols, size.rows);
+    }
+  };
+  host.addEventListener(
+    "pointerdown",
+    () => {
+      if (slot.currentLeafId !== null) {
+        adapter?.resolveLeaf(slot.currentLeafId)?.used();
+      }
+    },
+    true,
+  );
 
   const slot: Slot = {
     id: nextSlotId++,

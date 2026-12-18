@@ -34,7 +34,18 @@ import {
   registerOsc52ClipboardHandler,
   registerPromptTracker,
 } from "./osc-handlers";
-import { openPty, ptyOutputStalledSince, type PtySession } from "./pty-bridge";
+import {
+  openPty,
+  type PtyHandlers,
+  ptyOutputStalledSince,
+  type PtySession,
+} from "./pty-bridge";
+import {
+  heldPtySize,
+  onPtySizeHeld,
+  ptySizeTaken,
+  releasePtySize,
+} from "./ptySize";
 import {
   EMPTY_PROMPT,
   type PromptInput,
@@ -442,7 +453,10 @@ function markSessionReady(leafId: number): void {
   }
 }
 
-function whenSessionReady(leafId: number, timeoutMs = 4000): Promise<void> {
+export function whenSessionReady(
+  leafId: number,
+  timeoutMs = 4000,
+): Promise<void> {
   if (readyLeaves.has(leafId)) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -568,6 +582,7 @@ export function submitToLeaf(leafId: number, text: string): void {
     ? `\x1b[200~${text}\x1b[201~\r`
     : `${text}\r`;
   notifyTerminalInput(leafId, data, "user");
+  takePtySize(leafId, s);
   if (s.pty) sendToPty(leafId, s, data);
   else queuePendingInput(s, data);
 }
@@ -881,6 +896,50 @@ function onLeafCommandState(
   }
 }
 
+/** A terminal another screen sized is used here: it fits its pane again and
+ *  gives the PTY its size, which the other screens then follow (round 186). */
+function takePtySize(leafId: number, s: Session): void {
+  const pty = s.pty;
+  if (!pty) return;
+  const before = heldPtySize(pty.id);
+  if (!before || !releasePtySize(pty.id)) return;
+  const slot = getSlotForLeaf(leafId);
+  if (!slot) return;
+  slot.fitAddon.fit();
+  s.cols = slot.term.cols;
+  s.rows = slot.term.rows;
+  if (s.cols !== before.cols || s.rows !== before.rows) {
+    void pty.resize(s.cols, s.rows);
+  }
+  ptySizeTaken(pty.id, { cols: s.cols, rows: s.rows });
+}
+
+onPtySizeHeld((ptyId) => {
+  const leafId = leafIdForPty(ptyId);
+  const size = heldPtySize(ptyId);
+  const s = leafId === null ? undefined : sessions.get(leafId);
+  if (leafId === null || !size || !s) return;
+  s.cols = size.cols;
+  s.rows = size.rows;
+  getSlotForLeaf(leafId)?.fitAddon.fit();
+});
+
+/** What a paired device's first screen of a leaf is made of (round 186,
+ *  deviceScreen.ts): the screen kept when its buffer was let go, and the
+ *  output since, which no buffer has parsed. */
+export function leafKeptScreen(leafId: number) {
+  const s = sessions.get(leafId);
+  return s?.pty
+    ? {
+        ptyId: s.pty.id,
+        snapshot: s.snapshot,
+        since: () => s.dormantRing.tail(Number.MAX_SAFE_INTEGER),
+        cols: s.cols,
+        rows: s.rows,
+      }
+    : null;
+}
+
 ensureAgentActivityListener((ptyId) => {
   const leafId = leafIdForPty(ptyId);
   if (leafId === null) return;
@@ -901,16 +960,27 @@ configureRendererPool({
         }
         // What the terminal itself takes in: the user's keys and pastes.
         notifyTerminalInput(leafId, data, "user");
+        takePtySize(leafId, s);
         if (s.pty) sendToPty(leafId, s, data);
         else queuePendingInput(s, data);
       },
       resizePty: (cols, rows) => {
         s.cols = cols;
         s.rows = rows;
-        s.pty?.resize(cols, rows);
-      },
-      kickPty: (cols, rows) => {
         const pty = s.pty;
+        // Another screen sizes it now (round 186): this one only follows.
+        if (!pty || heldPtySize(pty.id)) return;
+        void pty.resize(cols, rows);
+        ptySizeTaken(pty.id, { cols, rows });
+      },
+      heldSize: () => (s.pty ? heldPtySize(s.pty.id) : null),
+      used: () => takePtySize(leafId, s),
+      kickPty: (kickCols, kickRows) => {
+        const pty = s.pty;
+        // A size another screen gave stays: the kick repaints at it.
+        const held = pty ? heldPtySize(pty.id) : null;
+        const cols = held?.cols ?? kickCols;
+        const rows = held?.rows ?? kickRows;
         if (!pty || cols <= 0 || rows <= 0) return;
         // Linux only emits SIGWINCH when the winsize ioctl actually
         // changes dims, so bump +1 row then restore. The TUI receives
@@ -1116,23 +1186,40 @@ async function openPtyForSession(
   const configuredShell =
     usePreferencesStore.getState().terminalShell || undefined;
   s.shell = await resolveShellName(configuredShell);
+  const handlers: PtyHandlers = {
+    onData: (bytes) => deliverPtyBytes(leafId, bytes),
+    onExit: (code) => {
+      s.shellExited = true;
+      s.pty = null;
+      s.pendingInput = "";
+      s.commandRunning = false;
+      const slot = getSlotForLeaf(leafId);
+      if (slot) slot.term.options.disableStdin = true;
+      scheduleHiddenRelease(leafId, s);
+      if (s.callbacks.onExit) s.callbacks.onExit(code);
+      else s.pendingExit = code;
+    },
+  };
+  // A paired device's page (round 186) shows the computer's terminal for
+  // the leaf: Anbo's window opens it, the page follows it.
+  if (__ANBO_REMOTE__) {
+    const { attachDevicePty } = await import("@/remote/devicePty");
+    return attachDevicePty(leafId, handlers, (size) => {
+      s.cols = size.cols;
+      s.rows = size.rows;
+      const slot = getSlotForLeaf(leafId);
+      if (
+        slot &&
+        (slot.term.cols !== size.cols || slot.term.rows !== size.rows)
+      ) {
+        slot.term.resize(size.cols, size.rows);
+      }
+    });
+  }
   const pty = await openPty(
     startCols,
     startRows,
-    {
-      onData: (bytes) => deliverPtyBytes(leafId, bytes),
-      onExit: (code) => {
-        s.shellExited = true;
-        s.pty = null;
-        s.pendingInput = "";
-        s.commandRunning = false;
-        const slot = getSlotForLeaf(leafId);
-        if (slot) slot.term.options.disableStdin = true;
-        scheduleHiddenRelease(leafId, s);
-        if (s.callbacks.onExit) s.callbacks.onExit(code);
-        else s.pendingExit = code;
-      },
-    },
+    handlers,
     cwd,
     s.blocks,
     configuredShell,

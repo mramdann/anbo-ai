@@ -955,6 +955,33 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [booted],
   );
 
+  // A paired device's page (round 186) shows the computer's tabs: they come
+  // from Anbo once the page has booted, and a change made here goes to it.
+  useEffect(() => {
+    if (!__ANBO_REMOTE__ || !booted) return;
+    let live = true;
+    let stop: (() => void) | undefined;
+    void import("@/remote/deviceTabs").then((mirror) => {
+      if (live) {
+        stop = mirror.mirrorTabs({
+          setTabs,
+          activeId: () => activeIdRef.current,
+          setActiveId,
+        });
+      }
+    });
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [booted]);
+  useEffect(() => {
+    if (!__ANBO_REMOTE__) return;
+    void import("@/remote/deviceTabs").then((mirror) =>
+      mirror.tabsChanged(tabs),
+    );
+  }, [tabs]);
+
   // A paused space's tabs go cold again; App ends their processes once the
   // cold tabs are rendered (planSpacePause).
   const pauseSpaceTabs = useCallback((spaceId: string): boolean => {
@@ -1806,6 +1833,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   return {
     tabs,
+    setTabs,
     activeId,
     setActiveId,
     warmTab,
