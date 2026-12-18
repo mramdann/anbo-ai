@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { scrollSidewaysOnWheel } from "@/lib/wheelSideways";
 import {
   isWindowPresentationBlocked,
   subscribeWindowPresentation,
@@ -428,11 +429,13 @@ function WorkspaceDockviewActions(props: IDockviewHeaderActionsProps) {
       subtree: true,
     });
     header.addEventListener("scroll", checkOverflow, { passive: true });
+    const stopWheel = scrollSidewaysOnWheel(header);
 
     return () => {
       observer.disconnect();
       mutations.disconnect();
       header.removeEventListener("scroll", checkOverflow);
+      stopWheel();
     };
   }, [props.group.element, checkOverflow]);
 

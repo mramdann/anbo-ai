@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { scrollSidewaysOnWheel } from "@/lib/wheelSideways";
 import {
   AlertCircleIcon,
   ArrowLeft01Icon,
@@ -695,6 +696,12 @@ export function ThreadSidePanel({
       list.scrollLeft = Math.max(0, chosen.offsetLeft - 8);
     }
   }, [state.tab, listShown]);
+  // The mouse wheel scrolls the tabs when the panel is too narrow for them.
+  useEffect(() => {
+    const list = tabList.current;
+    if (!listShown || !list) return;
+    return scrollSidewaysOnWheel(list);
+  }, [listShown]);
 
   const tabButton = (tab: PanelTab, label: string, count: number) => (
     <button
