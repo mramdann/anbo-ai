@@ -2243,6 +2243,112 @@ pub fn anbo_chat_save_attachment(
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Another thread of the workspace as Markdown, saved beside the attachments
+/// (round 178): what `@` a thread puts in a message, for the agent to read
+/// when it needs to. The last [`KEEP_ITEMS`] items of the last
+/// [`TAIL_BYTES`] of the transcript. Returns the saved file's path.
+#[tauri::command]
+pub async fn anbo_export_agent_thread(
+    app: tauri::AppHandle,
+    cwd: String,
+    agent: String,
+    session_id: String,
+    account_dir: Option<String>,
+    title: String,
+) -> Result<String, String> {
+    let mut reader = ChatReader::for_agent(&agent).ok_or("no chat reader for this agent")?;
+    let account = super::resume::resolve_account_dir(account_dir.as_deref())?;
+    let cwd = authorize_existing_path(
+        &app.state::<WorkspaceRegistry>(),
+        &cwd,
+        &WorkspaceEnv::Local,
+    )?;
+    let folder = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("attachments");
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = transcript_path(&agent, &cwd, &session_id, account.as_deref())
+            .ok_or("exact workspace session not found")?;
+        let (start, cut) = tail_start(&path).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        for line in bytes.split(|byte| *byte == b'\n') {
+            if !line.is_empty() {
+                reader.line(line);
+            }
+        }
+        let title = title.trim();
+        let title = if title.is_empty() { "thread" } else { title };
+        let text = thread_markdown(title, &agent, &session_id, cut, reader.items.iter());
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        remove_old_attachments(&folder);
+        let mut nonce = [0u8; 4];
+        getrandom::fill(&mut nonce).map_err(|_| "cannot name the file")?;
+        let prefix: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        let name = safe_file_name(&format!("thread {title}.md"));
+        let out = folder.join(format!("{prefix}-{name}"));
+        std::fs::write(&out, text).map_err(|e| e.to_string())?;
+        Ok(out.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn thread_markdown<'a>(
+    title: &str,
+    agent: &str,
+    session_id: &str,
+    cut: bool,
+    items: impl Iterator<Item = &'a ChatItem>,
+) -> String {
+    let speaker = if agent == "codex" { "Codex" } else { "Claude" };
+    let mut out = format!("# Thread: {title}\n\n{speaker} session {session_id}.\n");
+    if cut {
+        out.push_str("Earlier messages are left out.\n");
+    }
+    let mut in_tools = false;
+    for item in items {
+        let text = item.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        match item.kind {
+            ChatKind::User => {
+                out.push_str(&format!("\n## User\n\n{text}\n"));
+                in_tools = false;
+            }
+            ChatKind::Assistant => {
+                out.push_str(&format!("\n## {speaker}\n\n{text}\n"));
+                in_tools = false;
+            }
+            ChatKind::Tool => {
+                if !in_tools {
+                    out.push('\n');
+                    in_tools = true;
+                }
+                let tool = item.tool.as_deref().unwrap_or("tool");
+                let failed = if item.status == Some(ToolStatus::Error) {
+                    " (failed)"
+                } else {
+                    ""
+                };
+                let line = text.replace('\n', " ");
+                out.push_str(&format!("- {tool}: {line}{failed}\n"));
+            }
+            ChatKind::Note => {
+                out.push_str(&format!("\n> {}\n", text.replace('\n', " ")));
+                in_tools = false;
+            }
+        }
+    }
+    out
+}
+
 fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -2519,6 +2625,21 @@ mod tests {
         for line in lines {
             reader.line(line.to_string().as_bytes());
         }
+    }
+
+    #[test]
+    fn a_thread_reads_as_markdown() {
+        let mut user = ChatItem::new("1".into(), ChatKind::User, "Fix the bug".into(), None);
+        user.at = Some(1);
+        let mut tool = ChatItem::new("2".into(), ChatKind::Tool, "src/a.ts".into(), None);
+        tool.tool = Some("Read".into());
+        tool.status = Some(ToolStatus::Error);
+        let reply = ChatItem::new("3".into(), ChatKind::Assistant, "Done.".into(), None);
+        let text = thread_markdown("Bug", "claude", "abc", true, [user, tool, reply].iter());
+        assert_eq!(
+            text,
+            "# Thread: Bug\n\nClaude session abc.\nEarlier messages are left out.\n\n## User\n\nFix the bug\n\n- Read: src/a.ts (failed)\n\n## Claude\n\nDone.\n"
+        );
     }
 
     fn kinds(batch: &ChatBatch) -> Vec<(ChatKind, String)> {

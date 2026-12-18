@@ -1,4 +1,8 @@
 import { cn } from "@/lib/utils";
+import { threadActions } from "@/modules/agents/lib/threadActions";
+import { useThreadTarget } from "@/modules/agents/lib/threadTarget";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { readPromptGhost } from "@/modules/terminal";
 import { setThreadDropHandler } from "@/modules/terminal/lib/leafView";
 import {
   ArrowUp02Icon,
@@ -6,6 +10,7 @@ import {
   Folder01Icon,
   Cancel01Icon,
   Comment01Icon,
+  ComputerTerminal01Icon,
   File01Icon,
   Image01Icon,
   Loading03Icon,
@@ -18,7 +23,19 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { applyBlockEdit, ComposerHighlight } from "./ComposerHighlight";
+import { continueBlock, indentListItem } from "./composerMarkdown";
+import {
+  type MentionItem,
+  modelMentions,
+  projectMentions,
+  pullRequestMentions,
+  threadMentions,
+  withModelMentions,
+} from "./composerMentions";
+import { clearCommand, isClearCommand, useFreshSessions } from "./freshSession";
 import { ModelPicker } from "./ModelPicker";
+import { SnapshotButton } from "./windowSnapshot";
 import { useClaudeCatalog } from "./modelChoices";
 import {
   draftOf,
@@ -64,9 +81,15 @@ const SIDE_COMMANDS = [
 const MAX_MESSAGE_CHARS = 8_000;
 const MAX_ATTACHMENTS = 20;
 
-type MenuItem = { key: string; label: string; hint: string; insert: string };
+type MenuItem = {
+  key: string;
+  label: string;
+  hint: string;
+  insert: string;
+  attach?: MentionItem["attach"];
+};
 type Menu = {
-  kind: "slash" | "mention";
+  kind: "slash" | "mention" | "pr";
   /** Where the replaced text starts and ends in the message. */
   from: number;
   to: number;
@@ -75,14 +98,17 @@ type Menu = {
 
 type SearchHit = { path: string; rel: string; name: string; is_dir: boolean };
 
-/** The "@word" or leading "/word" the caret is in, if any. */
+/** The "@word", "#word" or leading "/word" the caret is in, if any. */
 function tokenAtCaret(
   text: string,
   caret: number,
-): { kind: "slash" | "mention"; from: number; query: string } | null {
+): { kind: "slash" | "mention" | "pr"; from: number; query: string } | null {
   const before = text.slice(0, caret);
   const slash = /^\/([\w:.-]*)$/.exec(before);
   if (slash) return { kind: "slash", from: 0, query: slash[1] };
+  const pr = /(^|\s)#([^\s#]*)$/.exec(before);
+  if (pr)
+    return { kind: "pr", from: before.length - pr[2].length - 1, query: pr[2] };
   const mention = /(^|\s)@([^\s@]*)$/.exec(before);
   if (mention)
     return {
@@ -113,6 +139,8 @@ export function ThreadComposer({
   offline = false,
   compactHint = false,
   onSideChat,
+  sessionId = null,
+  accountDir = null,
 }: {
   agent: ThreadAgent;
   name: string;
@@ -153,6 +181,9 @@ export function ThreadComposer({
   compactHint?: boolean;
   /** `/btw` and `/side`: a question for a side chat, which may be empty. */
   onSideChat?: (question: string) => void;
+  /** This thread's own session, left out of `@` threads. */
+  sessionId?: string | null;
+  accountDir?: string | null;
 }) {
   const [text, setText] = useState(() => draftOf(leafId).text);
   const [focused, setFocused] = useState(true);
@@ -167,7 +198,13 @@ export function ThreadComposer({
   );
   const reviews = useLeafReviewComments(leafId);
   /** What goes to the agent: review comments, the text, the files. */
-  const compose = () => withReviews(composeMessage(text, attachments), reviews);
+  const compose = () =>
+    withReviews(
+      agent === "claude" && catalog.models.length
+        ? withModelMentions(composeMessage(text, attachments), catalog.models)
+        : composeMessage(text, attachments),
+      reviews,
+    );
   const [queue, setQueue] = useState<QueuedMessage[]>(() => queueOf(leafId));
   const [queuePaused, setQueuePaused] = useState(false);
   const [stash, setStash] = useState(() => stashOf(leafId));
@@ -181,9 +218,31 @@ export function ThreadComposer({
   const inlinePaste = useRef(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fresh = useFreshSessions((s) => !!s.armed[leafId]);
+  // Models the next message also goes to, each in a thread of its own.
+  const [alsoTo, setAlsoTo] = useState<string[]>([]);
+  // The prompt Claude suggests next, read from its input row while the box
+  // is empty: Tab or → takes it, Esc puts it away (round 178).
+  const [ghost, setGhost] = useState<string | null>(null);
+  const putAway = useRef<string | null>(null);
+  const empty = text === "";
+  useEffect(() => {
+    if (agent !== "claude" || working || waiting || offline || !empty) {
+      setGhost(null);
+      return;
+    }
+    const look = () => {
+      const found = readPromptGhost(leafId);
+      setGhost(found && found !== putAway.current ? found : null);
+    };
+    look();
+    const timer = setInterval(look, 1500);
+    return () => clearInterval(timer);
+  }, [agent, working, waiting, offline, empty, leafId]);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
+  const highlight = useRef<HTMLDivElement>(null);
   const [modelSignal, setModelSignal] = useState<{
     kind: "open" | "down" | "up";
     at: number;
@@ -224,6 +283,19 @@ export function ThreadComposer({
       field.setSelectionRange(field.value.length, field.value.length);
     });
   }, [insert]);
+
+  // The thread written in last takes a selection or a snapshot sent from
+  // elsewhere; files for it wait in its inbox until this box is here.
+  useEffect(() => {
+    useThreadTarget.getState().set({ leafId, spaceId, name });
+  }, [leafId, spaceId, name]);
+  const delivered = useThreadTarget((s) => s.inbox[leafId]?.length ?? 0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs on a delivery
+  useEffect(() => {
+    if (!delivered) return;
+    const files = useThreadTarget.getState().take(leafId);
+    if (files.length) addAttachments(files);
+  }, [delivered, leafId]);
 
   // A draft thrown away from the Agents list leaves this box too.
   const discarded = useUnsentDrafts((s) => s.discarded[leafId]);
@@ -333,6 +405,9 @@ export function ThreadComposer({
   }, [leafId]);
 
   const updateMenu = (value: string, caret: number) => {
+    // Each change makes any search still under way stale: its answer must
+    // not open a menu the text no longer asks for.
+    const generation = ++searchGeneration.current;
     const token = tokenAtCaret(value, caret);
     if (!token) {
       setMenu(null);
@@ -379,33 +454,76 @@ export function ThreadComposer({
       setMenu(null);
       return;
     }
-    const generation = ++searchGeneration.current;
     const from = token.from;
-    void invoke<{ hits: SearchHit[] }>("fs_search", {
-      root: cwd,
-      query: token.query,
-      limit: 12,
-    })
-      .then((result) => {
-        if (generation !== searchGeneration.current) return;
-        const items = result.hits.map((hit) => ({
-          key: hit.path,
-          label: hit.rel || hit.name,
-          hint: hit.is_dir ? "folder" : "",
-          insert: `@${hit.rel || hit.name}${hit.is_dir ? "/" : ""} `,
-        }));
-        setMenu(
-          items.length ? { kind: "mention", from, to: caret, items } : null,
-        );
-        setActive(0);
-      })
-      .catch(() => {
-        if (generation === searchGeneration.current) setMenu(null);
-      });
+    if (token.kind === "pr") {
+      void pullRequestMentions(cwd, token.query)
+        .then((items) => {
+          if (generation !== searchGeneration.current) return;
+          setMenu(items.length ? { kind: "pr", from, to: caret, items } : null);
+          setActive(0);
+        })
+        .catch(() => {
+          if (generation === searchGeneration.current) setMenu(null);
+        });
+      return;
+    }
+    if (agent === "claude") setWantCommands(true);
+    const quiet = <T,>(work: Promise<T[]>) => work.catch(() => [] as T[]);
+    void Promise.all([
+      quiet(
+        invoke<{ hits: SearchHit[] }>("fs_search", {
+          root: cwd,
+          query: token.query,
+          limit: 10,
+        }).then((result) =>
+          result.hits.map((hit) => ({
+            key: hit.path,
+            label: hit.rel || hit.name,
+            hint: hit.is_dir ? "folder" : "",
+            insert: `@${hit.rel || hit.name}${hit.is_dir ? "/" : ""} `,
+          })),
+        ),
+      ),
+      quiet(
+        threadMentions(
+          cwd,
+          accountDir ? [accountDir] : [],
+          sessionId,
+          token.query,
+        ).then((list) => list.slice(0, token.query ? 6 : 3)),
+      ),
+      Promise.resolve(
+        projectMentions(useSpaces.getState().spaces, spaceId, token.query),
+      ),
+      Promise.resolve(
+        agent === "claude"
+          ? modelMentions(catalog.models, token.query).slice(
+              0,
+              token.query ? 6 : 2,
+            )
+          : [],
+      ),
+    ]).then(([files, threads, projects, models]) => {
+      if (generation !== searchGeneration.current) return;
+      const items: MenuItem[] = [...files, ...threads, ...projects, ...models];
+      setMenu(
+        items.length ? { kind: "mention", from, to: caret, items } : null,
+      );
+      setActive(0);
+    });
   };
 
   const pick = (item: MenuItem) => {
     if (!menu) return;
+    if (item.attach) {
+      void item.attach().then(
+        (file) => {
+          if (file)
+            addAttachments([{ ...attachmentFor(file.path), name: file.name }]);
+        },
+        (error) => setError(`Could not attach that thread: ${String(error)}`),
+      );
+    }
     const next = text.slice(0, menu.from) + item.insert + text.slice(menu.to);
     setText(next);
     setMenu(null);
@@ -449,6 +567,12 @@ export function ThreadComposer({
       clearDraft(true);
       return true;
     }
+    // /clear does not go at once: the next message starts a fresh session.
+    if (isClearCommand(agent, text) && !attachments.length && !reviews.length) {
+      useFreshSessions.getState().arm(leafId);
+      clearDraft(true);
+      return true;
+    }
     const message = compose();
     if (!message || sending) return false;
     if (offline) {
@@ -484,10 +608,20 @@ export function ThreadComposer({
         return true;
       }
       if (waiting && onDecline) await onDecline(message);
-      else
+      else if (fresh && !working) {
+        const clearedAt = Date.now();
+        await sendThreadMessage(spaceId, leafId, clearCommand(agent));
+        useFreshSessions.getState().disarm(leafId);
+        await sendThreadMessage(spaceId, leafId, message);
+        threadActions()?.followFreshSession(leafId, clearedAt);
+      } else
         await sendThreadMessage(spaceId, leafId, message, {
           steer: working && now,
         });
+      if (alsoTo.length) {
+        threadActions()?.sendToModels(leafId, message, alsoTo);
+        setAlsoTo([]);
+      }
       clearDraft();
       onSent();
       return true;
@@ -667,7 +801,13 @@ export function ThreadComposer({
       {menu ? (
         <div
           role="listbox"
-          aria-label={menu.kind === "slash" ? "Commands" : "Files"}
+          aria-label={
+            menu.kind === "slash"
+              ? "Commands"
+              : menu.kind === "pr"
+                ? "Pull requests"
+                : "Files, threads, projects and models"
+          }
           className="panel-scrollbar absolute right-0 bottom-full left-0 z-20 mb-1 max-h-64 overflow-y-auto rounded-lg border border-border/70 bg-popover p-1 shadow-lg"
         >
           {menu.items.map((item, at) => (
@@ -691,7 +831,10 @@ export function ThreadComposer({
               <span
                 className={cn(
                   "min-w-0 truncate",
-                  menu.kind === "mention" && "font-mono text-note",
+                  menu.kind === "mention" &&
+                    !item.hint.includes(" · ") &&
+                    !item.hint.startsWith("project") &&
+                    "font-mono text-note",
                 )}
               >
                 {item.label}
@@ -703,6 +846,55 @@ export function ThreadComposer({
               ) : null}
             </button>
           ))}
+        </div>
+      ) : null}
+      {alsoTo.length ? (
+        <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-border/60 bg-card/60 px-3 py-1.5 text-chrome text-foreground/90">
+          <span className="min-w-[10rem] flex-1">
+            Also sends to {alsoTo.join(", ")}: each in a new thread and worktree
+          </span>
+          <button
+            type="button"
+            onClick={() => setAlsoTo([])}
+            className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 hover:bg-accent"
+          >
+            Only here
+          </button>
+        </div>
+      ) : null}
+      {fresh ? (
+        <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-primary/30 bg-primary/5 px-3 py-1.5 text-chrome text-foreground/90">
+          <span className="min-w-[10rem] flex-1">
+            Your next message starts a fresh session. This one stays above.
+          </span>
+          <button
+            type="button"
+            disabled={working || offline}
+            onClick={() => {
+              setError(null);
+              const clearedAt = Date.now();
+              void sendThreadMessage(spaceId, leafId, clearCommand(agent)).then(
+                () => {
+                  useFreshSessions.getState().disarm(leafId);
+                  threadActions()?.followFreshSession(leafId, clearedAt);
+                },
+                (caught) =>
+                  setError(
+                    caught instanceof Error ? caught.message : String(caught),
+                  ),
+              );
+            }}
+            className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 hover:bg-accent disabled:opacity-50"
+          >
+            Start it now
+          </button>
+          <button
+            type="button"
+            onClick={() => useFreshSessions.getState().disarm(leafId)}
+            className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 hover:bg-accent"
+          >
+            Keep the current session
+          </button>
         </div>
       ) : null}
       {queue.length ? (
@@ -824,7 +1016,13 @@ export function ThreadComposer({
                 className="inline-flex max-w-72 items-center gap-1 rounded-md border border-primary/30 bg-primary/10 py-0.5 pr-0.5 pl-1.5 text-note text-foreground"
               >
                 <HugeiconsIcon
-                  icon={Comment01Icon}
+                  icon={
+                    review.kind === "terminal"
+                      ? ComputerTerminal01Icon
+                      : review.kind === "file"
+                        ? File01Icon
+                        : Comment01Icon
+                  }
                   size={12}
                   className="shrink-0 text-primary"
                 />
@@ -839,7 +1037,7 @@ export function ThreadComposer({
                 </span>
                 <button
                   type="button"
-                  aria-label={`Remove the comment on ${reviewLabel(review)}`}
+                  aria-label={`Remove ${reviewLabel(review)}`}
                   onClick={() =>
                     useReviewComments.getState().remove(leafId, review.id)
                   }
@@ -903,6 +1101,18 @@ export function ThreadComposer({
                   path={file.path}
                   name={file.name}
                   onRemove={remove}
+                  onDrawn={async (png) => {
+                    const base = file.name.replace(/\.[^.]+$/, "");
+                    const saved = await saveAttachment(
+                      png,
+                      `${base} (marked).png`,
+                    );
+                    setAttachments((list) =>
+                      list.map((other) =>
+                        other.path === file.path ? saved : other,
+                      ),
+                    );
+                  }}
                   fallback={chip}
                 />
               ) : (
@@ -911,116 +1121,190 @@ export function ThreadComposer({
             })}
           </div>
         ) : null}
-        <textarea
-          ref={input}
-          rows={1}
-          value={text}
-          maxLength={MAX_MESSAGE_CHARS}
-          onChange={(event) => {
-            setText(event.target.value);
-            updateMenu(
-              event.target.value,
-              event.target.selectionStart ?? event.target.value.length,
-            );
-          }}
-          onPaste={(event) => void paste(event)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => {
-            setMenu(null);
-            setFocused(false);
-          }}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
-            if (menu) {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setActive((at) => (at + 1) % menu.items.length);
-                return;
+        <div className="relative">
+          {text ? (
+            <ComposerHighlight
+              ref={highlight}
+              text={text}
+              className="text-main leading-6"
+            />
+          ) : null}
+          <textarea
+            ref={input}
+            rows={1}
+            value={text}
+            onScroll={(event) => {
+              if (highlight.current)
+                highlight.current.scrollTop = event.currentTarget.scrollTop;
+            }}
+            maxLength={MAX_MESSAGE_CHARS}
+            onChange={(event) => {
+              setText(event.target.value);
+              updateMenu(
+                event.target.value,
+                event.target.selectionStart ?? event.target.value.length,
+              );
+            }}
+            onPaste={(event) => void paste(event)}
+            onFocus={() => {
+              setFocused(true);
+              useThreadTarget.getState().set({ leafId, spaceId, name });
+            }}
+            onBlur={() => {
+              setMenu(null);
+              setFocused(false);
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (ghost && !text && !event.ctrlKey && !event.altKey) {
+                if (
+                  (event.key === "Tab" && !event.shiftKey) ||
+                  event.key === "ArrowRight"
+                ) {
+                  event.preventDefault();
+                  setText(ghost);
+                  setGhost(null);
+                  const caret = ghost.length;
+                  requestAnimationFrame(() =>
+                    input.current?.setSelectionRange(caret, caret),
+                  );
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  putAway.current = ghost;
+                  setGhost(null);
+                  return;
+                }
               }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setActive(
-                  (at) => (at - 1 + menu.items.length) % menu.items.length,
-                );
-                return;
+              if (menu) {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setActive((at) => (at + 1) % menu.items.length);
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setActive(
+                    (at) => (at - 1 + menu.items.length) % menu.items.length,
+                  );
+                  return;
+                }
+                if (event.key === "Enter" || event.key === "Tab") {
+                  event.preventDefault();
+                  const item = menu.items[active];
+                  if (item) pick(item);
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setMenu(null);
+                  return;
+                }
               }
-              if (event.key === "Enter" || event.key === "Tab") {
-                event.preventDefault();
-                const item = menu.items[active];
-                if (item) pick(item);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setMenu(null);
-                return;
-              }
-            }
-            if (
-              (event.key === "ArrowUp" || event.key === "ArrowDown") &&
-              !event.shiftKey &&
-              !event.altKey &&
-              !event.ctrlKey
-            ) {
-              const field = event.currentTarget;
-              const atEdge =
-                event.key === "ArrowUp"
-                  ? field.selectionStart === 0 && field.selectionEnd === 0
-                  : field.selectionStart === field.value.length;
-              const fresh = !text || recall.current.at !== -1;
+              // Markdown as T3's composer has it: Shift+Enter goes on with a
+              // list, a quote or a fence; Tab moves a list item in and out.
               if (
-                atEdge &&
-                fresh &&
-                walkHistory(event.key === "ArrowUp" ? -1 : 1)
-              )
-                event.preventDefault();
-              return;
-            }
-            if (
-              event.key === "Escape" &&
-              working &&
-              !text &&
-              !attachments.length
-            ) {
-              event.preventDefault();
-              interruptAgent(leafId);
-              setStopAt(Date.now());
-              setQueuePaused(true);
-              return;
-            }
-            if (event.key === "Enter" && event.altKey && !event.shiftKey) {
-              event.preventDefault();
-              void sendAndNext();
-              return;
-            }
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              if (event.ctrlKey && !text.trim() && queue.length) {
-                // Ctrl+Enter with nothing typed: the first queued one now.
-                const [first, ...rest] = queue;
-                setQueue(rest);
-                void sendThreadMessage(spaceId, leafId, first.message, {
-                  steer: working,
-                }).then(onSent);
+                event.key === "Enter" &&
+                event.shiftKey &&
+                !event.ctrlKey &&
+                !event.altKey
+              ) {
+                const field = event.currentTarget;
+                const change = continueBlock(
+                  field.value,
+                  field.selectionStart,
+                  field.selectionEnd,
+                );
+                if (change) {
+                  event.preventDefault();
+                  applyBlockEdit(field, change, setText);
+                  return;
+                }
+              }
+              if (event.key === "Tab" && !event.ctrlKey && !event.altKey) {
+                const field = event.currentTarget;
+                const change = indentListItem(
+                  field.value,
+                  field.selectionStart,
+                  field.selectionEnd,
+                  event.shiftKey,
+                );
+                if (change) {
+                  event.preventDefault();
+                  applyBlockEdit(field, change, setText);
+                  return;
+                }
+              }
+              if (
+                (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+                !event.shiftKey &&
+                !event.altKey &&
+                !event.ctrlKey
+              ) {
+                const field = event.currentTarget;
+                const atEdge =
+                  event.key === "ArrowUp"
+                    ? field.selectionStart === 0 && field.selectionEnd === 0
+                    : field.selectionStart === field.value.length;
+                const fresh = !text || recall.current.at !== -1;
+                if (
+                  atEdge &&
+                  fresh &&
+                  walkHistory(event.key === "ArrowUp" ? -1 : 1)
+                )
+                  event.preventDefault();
                 return;
               }
-              void send(event.ctrlKey);
+              if (
+                event.key === "Escape" &&
+                working &&
+                !text &&
+                !attachments.length
+              ) {
+                event.preventDefault();
+                interruptAgent(leafId);
+                setStopAt(Date.now());
+                setQueuePaused(true);
+                return;
+              }
+              if (event.key === "Enter" && event.altKey && !event.shiftKey) {
+                event.preventDefault();
+                void sendAndNext();
+                return;
+              }
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                if (event.ctrlKey && !text.trim() && queue.length) {
+                  // Ctrl+Enter with nothing typed: the first queued one now.
+                  const [first, ...rest] = queue;
+                  setQueue(rest);
+                  void sendThreadMessage(spaceId, leafId, first.message, {
+                    steer: working,
+                  }).then(onSent);
+                  return;
+                }
+                void send(event.ctrlKey);
+              }
+            }}
+            data-thread-composer=""
+            placeholder={
+              offline
+                ? `${name} is not running in this tab`
+                : waiting && onDecline
+                  ? `Say no, and tell ${name} what to do instead`
+                  : ghost
+                    ? `${ghost}   (Tab to use)`
+                    : `Message ${name}. @ files, # PRs, / commands`
             }
-          }}
-          data-thread-composer=""
-          placeholder={
-            offline
-              ? `${name} is not running in this tab`
-              : waiting && onDecline
-                ? `Say no, and tell ${name} what to do instead`
-                : `Message ${name}. @ files, / commands`
-          }
-          aria-label={`Message ${name}`}
-          className={cn(
-            "max-h-56 min-h-6 w-full resize-none bg-transparent text-main leading-6 text-foreground outline-none placeholder:text-muted-foreground",
-            folded && "overflow-hidden",
-          )}
-        />
+            aria-label={`Message ${name}`}
+            className={cn(
+              "relative block max-h-56 min-h-6 w-full resize-none bg-transparent text-main leading-6 caret-foreground outline-none selection:bg-primary/25 placeholder:text-muted-foreground",
+              text ? "text-transparent" : "text-foreground",
+              folded && "overflow-hidden",
+            )}
+          />
+        </div>
         {folded ? (
           <span className="-mt-1 text-note text-muted-foreground">
             {lines - 1} more line{lines === 2 ? "" : "s"}
@@ -1045,6 +1329,13 @@ export function ThreadComposer({
           >
             <HugeiconsIcon icon={Folder01Icon} size={15} />
           </button>
+          <SnapshotButton
+            onFiles={(files) => {
+              addAttachments(files);
+              input.current?.focus({ preventScroll: true });
+            }}
+            onError={setError}
+          />
           {stash.length ? (
             <div className="relative">
               <button
@@ -1122,6 +1413,8 @@ export function ThreadComposer({
               disabled={waiting && !modelMenu}
               onCommand={runCommand}
               signal={modelSignal}
+              alsoTo={agent === "claude" ? alsoTo : undefined}
+              onAlsoTo={agent === "claude" ? setAlsoTo : undefined}
             />
           </div>
           {stopInPlace ? (

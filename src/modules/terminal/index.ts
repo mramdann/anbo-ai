@@ -30,6 +30,7 @@ export {
   prepareTerminalAutomationSession,
   readTerminalBuffer,
   readTerminalLayout,
+  readPromptGhost,
   readTerminalScreen,
   getTerminalSessionState,
   retryShellStart,

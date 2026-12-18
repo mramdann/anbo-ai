@@ -189,6 +189,9 @@ export type Preferences = {
   /** A git checkpoint as each agent turn starts and ends, for its changes
    *  and to revert them (agents/lib/agentCheckpointWatch). */
   agentCheckpoints: boolean;
+  /** Ctrl+Alt+Shift+S snapshots the window in front into the last thread
+   *  (modules/snapshot.rs). */
+  snapshotShortcut: boolean;
   whispercppAutoStart: boolean;
   globalVoiceEnabled: boolean;
   globalVoicePushToTalk: PushToTalkKey;
@@ -296,6 +299,7 @@ const KEY_WHISPERCPP_ACCELERATION = "whispercppAcceleration";
 const KEY_OPEN_LINKS_IN_ANBO = "openLinksInAnbo";
 const KEY_ASK_BEFORE_RESUME = "askBeforeResume";
 const KEY_AGENT_CHECKPOINTS = "agentCheckpoints";
+const KEY_SNAPSHOT_SHORTCUT = "snapshotShortcut";
 const KEY_WHISPERCPP_MODEL = "whispercppModel";
 const KEY_WHISPERCPP_AUTO_START = "whispercppAutoStart";
 const KEY_GLOBAL_VOICE_ENABLED = "globalVoiceEnabled";
@@ -400,6 +404,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   openLinksInAnbo: DEFAULT_OPEN_LINKS_IN_ANBO,
   askBeforeResume: true,
   agentCheckpoints: true,
+  snapshotShortcut: true,
   whispercppAutoStart: true,
   globalVoiceEnabled: false,
   globalVoicePushToTalk: "win",
@@ -586,6 +591,9 @@ export async function loadPreferences(): Promise<Preferences> {
     agentCheckpoints:
       get<boolean>(KEY_AGENT_CHECKPOINTS) ??
       DEFAULT_PREFERENCES.agentCheckpoints,
+    snapshotShortcut:
+      get<boolean>(KEY_SNAPSHOT_SHORTCUT) ??
+      DEFAULT_PREFERENCES.snapshotShortcut,
     globalVoiceEnabled:
       get<boolean>(KEY_GLOBAL_VOICE_ENABLED) ??
       DEFAULT_PREFERENCES.globalVoiceEnabled,
@@ -929,6 +937,10 @@ export async function setAgentCheckpoints(value: boolean): Promise<void> {
   await writePref(KEY_AGENT_CHECKPOINTS, value);
 }
 
+export async function setSnapshotShortcut(value: boolean): Promise<void> {
+  await writePref(KEY_SNAPSHOT_SHORTCUT, value);
+}
+
 export async function setWhispercppAutoStart(value: boolean): Promise<void> {
   await writePref(KEY_WHISPERCPP_AUTO_START, value);
 }
@@ -1182,6 +1194,7 @@ export async function onPreferencesChange(
     [KEY_OPEN_LINKS_IN_ANBO]: "openLinksInAnbo",
     [KEY_ASK_BEFORE_RESUME]: "askBeforeResume",
     [KEY_AGENT_CHECKPOINTS]: "agentCheckpoints",
+    [KEY_SNAPSHOT_SHORTCUT]: "snapshotShortcut",
     [KEY_WHISPERCPP_MODEL]: "whispercppModel",
     [KEY_WHISPERCPP_AUTO_START]: "whispercppAutoStart",
     [KEY_GLOBAL_VOICE_ENABLED]: "globalVoiceEnabled",

@@ -26,6 +26,16 @@ export type ThreadActions = {
   restartThread: (leafId: number) => void;
   /** Closes the tab; the session then lists as archived. */
   archiveThread: (leafId: number) => void;
+  /**
+   * The same message to other models (round 178, as T3): a new Claude for
+   * each, in a worktree of its own, given the message once it is ready.
+   */
+  sendToModels: (leafId: number, message: string, models: string[]) => void;
+  /**
+   * After /clear (Codex: /new) sent at `since`: the thread moves to the
+   * session the CLI starts, once its file shows up.
+   */
+  followFreshSession: (leafId: number, since: number) => void;
 };
 
 let actions: ThreadActions | null = null;

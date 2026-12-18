@@ -21,6 +21,17 @@ import { highlight, isHighlightable, type HighlightedNode } from "./chat-code-le
 const StreamingCtx = createContext(false);
 export const ChatStreamingProvider = StreamingCtx.Provider;
 
+/**
+ * Where Run sends a command. A thread runs it in a terminal of its own beside
+ * the thread: the tab in front there is the agent's, and the command would
+ * land in its prompt. Without one, the AI panel types it into the terminal
+ * in front.
+ */
+const RunCommandCtx = createContext<((command: string) => boolean) | null>(
+  null,
+);
+export const RunCommandProvider = RunCommandCtx.Provider;
+
 const POSIX_SHELL = new Set([
   "bash",
   "sh",
@@ -215,9 +226,13 @@ function CommandCard({ code, lang }: { code: string; lang: string }) {
 function RunInTerminalButton({ command }: { command: string }) {
   const [sent, setSent] = useState(false);
   const tRef = useRef<number>(0);
+  const run = useContext(RunCommandCtx);
   useEffect(() => () => window.clearTimeout(tRef.current), []);
+  const label = run ? "Run in a new terminal" : "Run in active terminal";
   const onRun = () => {
-    const ok = useChatStore.getState().live.injectIntoActivePty(command);
+    const ok = run
+      ? run(command)
+      : useChatStore.getState().live.injectIntoActivePty(command);
     if (!ok) return;
     setSent(true);
     tRef.current = window.setTimeout(() => setSent(false), 1500);
@@ -229,8 +244,8 @@ function RunInTerminalButton({ command }: { command: string }) {
       variant="ghost"
       onClick={onRun}
       className="h-5 gap-1 px-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground"
-      aria-label="Run in active terminal"
-      title="Run in active terminal"
+      aria-label={label}
+      title={label}
     >
       <HugeiconsIcon
         icon={sent ? TerminalIcon : ArrowRight01Icon}

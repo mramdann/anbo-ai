@@ -1786,10 +1786,12 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
               browserGroupId: browserGroupIdRef.current,
             }));
         const tabPath = (tab as { path?: unknown }).path;
-        const ask =
-          typeof tabPath === "string" && !restoredTabIdsRef.current.has(tab.id)
-            ? takeOpenBeside(tabPath)
-            : null;
+        // A file by its path; a terminal a thread opens by its tab id.
+        const ask = restoredTabIdsRef.current.has(tab.id)
+          ? null
+          : takeOpenBeside(
+              typeof tabPath === "string" ? tabPath : `tab:${tab.id}`,
+            );
         // The asking thread's own group, found by its pane; the group in use
         // when that pane is not found.
         const askingPane =

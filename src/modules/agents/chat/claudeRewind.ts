@@ -1,4 +1,8 @@
-import { readTerminalScreen, writeToSession } from "@/modules/terminal";
+import {
+  readPromptGhost,
+  readTerminalScreen,
+  writeToSession,
+} from "@/modules/terminal";
 
 /**
  * Drives Claude Code's own /rewind as a person would (round 174): opens the
@@ -101,7 +105,21 @@ export function inputText(lines: string[]): string | null {
     if (/^[─━]{8,}/.test(line.trim())) break;
     parts.push(line.trim());
   }
-  return parts.join("\n").trim();
+  const text = parts.join("\n").trim();
+  // A new Claude shows an example in its empty input, such as
+  // Try "how does <filepath> work?": nothing is typed there.
+  return /^Try "[^"\n]*"$/.test(text) ? "" : text;
+}
+
+/**
+ * Whether Claude's input in this pane holds nothing typed (round 178): empty,
+ * or only the next prompt Claude suggests, drawn faint. Null while a menu
+ * stands where the input was.
+ */
+export function inputIsEmpty(leafId: number): boolean | null {
+  const text = inputText(screenLines(leafId));
+  if (text === null) return null;
+  return text === "" || text === readPromptGhost(leafId);
 }
 
 async function waitFor<T>(
@@ -150,8 +168,7 @@ export async function rewindClaude(
   message: string,
   { skip = 0, keepInput = false }: { skip?: number; keepInput?: boolean } = {},
 ): Promise<RewindResult> {
-  const start = inputText(screenLines(leafId));
-  if (start === null || start) return "busy";
+  if (!inputIsEmpty(leafId)) return "busy";
   if (!writeToSession(leafId, "/rewind", "user")) return "failed";
   await delay(450);
   writeToSession(leafId, "\r", "user");

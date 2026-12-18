@@ -83,6 +83,9 @@ describe("Claude's rewind menu", () => {
   it("reads Claude's input, empty or not, and nothing while a menu is up", () => {
     expect(inputText(INPUT(""))).toBe("");
     expect(inputText(INPUT("jadi"))).toBe("jadi");
+    // A new Claude's example in its empty input is not typed text.
+    expect(inputText(INPUT('Try "how does <filepath> work?"'))).toBe("");
+    expect(inputText(INPUT('Try "x" and more'))).toBe('Try "x" and more');
     expect(inputText(MENU)).toBeNull();
   });
 });

@@ -1,15 +1,29 @@
+import { ChatCodeBlock } from "@/components/ai-elements/chat-code";
 import {
   MarkdownCode,
   markdownCodeText,
 } from "@/components/ai-elements/markdown-code";
+import { MessageResponse } from "@/components/ai-elements/message";
+import { cn } from "@/lib/utils";
+import { useTheme } from "@/modules/theme";
 import {
   type ComponentProps,
   type ComponentType,
   createContext,
   type ReactNode,
   useContext,
+  useRef,
+  useState,
 } from "react";
-import { defaultComponents, defaultRehypePlugins } from "streamdown";
+import {
+  type ControlsConfig,
+  defaultComponents,
+  defaultRehypePlugins,
+  extractTableDataFromElement,
+  tableDataToCSV,
+  tableDataToMarkdown,
+} from "streamdown";
+import { pluginKey, useThreadPlugins } from "./threadMarkdownPlugins";
 import {
   type FileRef,
   fileName,
@@ -154,6 +168,43 @@ function ThreadImage(
   return <LocalMedia path={ref.path} name={props.alt || undefined} />;
 }
 
+const DefaultCode = defaultComponents.code as ComponentType<
+  WithNode<{ className?: string; children?: ReactNode }>
+>;
+
+/** Set while a reply's Mermaid plugin has loaded (ThreadMarkdown). */
+const DiagramsReady = createContext(false);
+
+/** A diagram, with its code a click away, as T3 shows one. */
+function MermaidBlock(
+  props: WithNode<{ className?: string; children?: ReactNode }>,
+) {
+  const [code, setCode] = useState(false);
+  const source = markdownCodeText(props.children).replace(/\n$/, "");
+  return (
+    <div className="not-prose my-2">
+      <div className="mb-1 flex items-center gap-1 text-note text-muted-foreground">
+        <span className="font-mono text-[10px] uppercase tracking-wide">
+          mermaid
+        </span>
+        <button
+          type="button"
+          aria-pressed={code}
+          onClick={() => setCode((value) => !value)}
+          className="ml-auto rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
+        >
+          {code ? "Show the diagram" : "Show the code"}
+        </button>
+      </div>
+      {code ? (
+        <ChatCodeBlock code={source} lang="mermaid" />
+      ) : (
+        <DefaultCode {...props} />
+      )}
+    </div>
+  );
+}
+
 function ThreadCode(
   props: WithNode<{
     className?: string;
@@ -162,6 +213,9 @@ function ThreadCode(
   }>,
 ) {
   const cwd = useContext(ThreadCwd);
+  const diagrams = useContext(DiagramsReady);
+  if (diagrams && /\blanguage-mermaid\b/.test(props.className ?? ""))
+    return <MermaidBlock {...props} />;
   const inline =
     !/language-/.test(props.className ?? "") && !("data-block" in props);
   const ref = inline
@@ -180,11 +234,125 @@ function ThreadCode(
   );
 }
 
+const DefaultTable = defaultComponents.table as ComponentType<
+  WithNode<ComponentProps<"table">>
+>;
+
+type TableFormat = "md" | "csv" | "html";
+
+/** The table as plain HTML: no classes, styles or data attributes. */
+export function plainTableHtml(table: HTMLTableElement): string {
+  const copy = table.cloneNode(true) as HTMLTableElement;
+  for (const element of [copy, ...copy.querySelectorAll("*")]) {
+    for (const name of element.getAttributeNames()) {
+      if (name === "class" || name === "style" || name.startsWith("data-"))
+        element.removeAttribute(name);
+    }
+  }
+  return copy.outerHTML;
+}
+
+async function copyTable(table: HTMLTableElement, format: TableFormat) {
+  if (format === "html") {
+    const html = plainTableHtml(table);
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/html": new Blob([html], { type: "text/html" }),
+        "text/plain": new Blob([html], { type: "text/plain" }),
+      }),
+    ]);
+    return;
+  }
+  const data = extractTableDataFromElement(table);
+  await navigator.clipboard.writeText(
+    format === "md" ? tableDataToMarkdown(data) : tableDataToCSV(data, ","),
+  );
+}
+
+const TABLE_FORMATS: [TableFormat, string][] = [
+  ["md", "Markdown"],
+  ["csv", "CSV"],
+  ["html", "HTML"],
+];
+
+/** A table with T3's copy choices: Markdown, CSV or HTML. */
+function ThreadTable(props: WithNode<ComponentProps<"table">>) {
+  const box = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState<TableFormat | null>(null);
+  const copy = (format: TableFormat) => {
+    const table = box.current?.querySelector("table");
+    if (!table) return;
+    void copyTable(table, format).then(
+      () => {
+        setCopied(format);
+        setTimeout(() => setCopied(null), 1500);
+      },
+      () => setCopied(null),
+    );
+  };
+  return (
+    <div ref={box} className="group/table relative">
+      <DefaultTable {...props} />
+      <div className="absolute -top-2.5 right-1 flex items-center gap-0.5 rounded-md border border-border/70 bg-popover px-1 py-0.5 text-[10px] text-muted-foreground opacity-0 shadow-sm transition-opacity focus-within:opacity-100 group-hover/table:opacity-100">
+        <span className="px-0.5">Copy as</span>
+        {TABLE_FORMATS.map(([format, label]) => (
+          <button
+            key={format}
+            type="button"
+            onClick={() => copy(format)}
+            className={cn(
+              "rounded px-1 hover:bg-accent hover:text-foreground",
+              copied === format && "text-foreground",
+            )}
+          >
+            {copied === format ? "Copied" : label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** Markdown in a thread: files open in the editor, media shows in place. */
 export const threadComponents = {
   a: ThreadLink,
   img: ThreadImage,
   code: ThreadCode,
+  table: ThreadTable,
   [FILE_LINK]: ThreadLink,
   [FILE_MEDIA]: ThreadImage,
 };
+
+// The thread draws its own table copy choices and code blocks; a diagram
+// keeps Streamdown's view, pan and zoom, without a download the app window
+// would not save.
+const THREAD_CONTROLS: ControlsConfig = {
+  table: false,
+  code: false,
+  mermaid: { copy: true, download: false, fullscreen: true, panZoom: true },
+};
+const LIGHT = { config: { theme: "default" as const } };
+const DARK = { config: { theme: "dark" as const } };
+
+/**
+ * A reply or a plan as markdown. Mermaid and KaTeX load the first time a
+ * reply needs them; the view is drawn again once they have.
+ */
+export function ThreadMarkdown({ text }: { text: string }) {
+  const plugins = useThreadPlugins(text);
+  const dark = useTheme().resolvedMode === "dark";
+  return (
+    <DiagramsReady.Provider value={!!plugins?.mermaid}>
+      <MessageResponse
+        key={`${pluginKey(plugins)}${dark ? "d" : "l"}`}
+        components={threadComponents}
+        rehypePlugins={threadRehypePlugins}
+        plugins={plugins}
+        controls={THREAD_CONTROLS}
+        mermaid={dark ? DARK : LIGHT}
+      >
+        {text}
+      </MessageResponse>
+    </DiagramsReady.Provider>
+  );
+}

@@ -1,4 +1,3 @@
-import { MessageResponse } from "@/components/ai-elements/message";
 import { ChangesRow, type TurnChanges } from "./threadChanges";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
@@ -47,11 +46,7 @@ import {
 } from "./chatItems";
 import { mediaKindOf, openFileRef } from "./threadFiles";
 import { splitAttachments } from "./threadInput";
-import {
-  ThreadCwd,
-  threadComponents,
-  threadRehypePlugins,
-} from "./threadMarkdown";
+import { ThreadCwd, ThreadMarkdown } from "./threadMarkdown";
 import { FileChip, LocalMedia } from "./threadMedia";
 import {
   ImageStrip,
@@ -334,12 +329,7 @@ const AssistantText = memo(function AssistantText({
             : "text-main text-foreground",
         )}
       >
-        <MessageResponse
-          components={threadComponents}
-          rehypePlugins={threadRehypePlugins}
-        >
-          {item.text}
-        </MessageResponse>
+        <ThreadMarkdown text={item.text} />
       </div>
       {quiet ? null : (
         <MessageActions
@@ -685,12 +675,7 @@ function PlanCard({ item, cwd }: { item: ChatItem; cwd: string | null }) {
       </div>
       {open ? (
         <div className="thread-md max-h-[28rem] overflow-y-auto border-border/60 border-t px-3 py-2 text-body text-foreground panel-scrollbar">
-          <MessageResponse
-            components={threadComponents}
-            rehypePlugins={threadRehypePlugins}
-          >
-            {plan}
-          </MessageResponse>
+          <ThreadMarkdown text={plan} />
         </div>
       ) : null}
       {saved ? (

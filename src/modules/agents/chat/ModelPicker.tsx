@@ -113,6 +113,8 @@ export function ModelPicker({
   menu = null,
   onCommand,
   signal,
+  alsoTo = [],
+  onAlsoTo,
 }: {
   agent: ThreadAgent;
   model?: string;
@@ -124,6 +126,10 @@ export function ModelPicker({
   /** The agent waits in its terminal; a command now would land there. */
   disabled: boolean;
   onCommand: (command: string) => void;
+  /** Models the next message also goes to, each in a new thread and worktree
+   *  (Shift+click a model, as in T3). */
+  alsoTo?: string[];
+  onAlsoTo?: (models: string[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   // Codex's model list is its own terminal menu: a second press closes it.
@@ -213,6 +219,8 @@ export function ModelPicker({
             onCommand(command);
           }}
           onClose={() => close(true)}
+          alsoTo={alsoTo}
+          onAlsoTo={onAlsoTo}
         />
       ) : null}
     </div>
@@ -227,6 +235,8 @@ function ClaudePicker({
   disabled,
   onPick,
   onClose,
+  alsoTo = [],
+  onAlsoTo,
 }: {
   models: ModelChoice[];
   loading: boolean;
@@ -235,6 +245,8 @@ function ClaudePicker({
   disabled: boolean;
   onPick: (command: string) => void;
   onClose: () => void;
+  alsoTo?: string[];
+  onAlsoTo?: (models: string[]) => void;
 }) {
   const [query, setQuery] = useState("");
   const [more, setMore] = useState(false);
@@ -361,7 +373,20 @@ function ClaudePicker({
                   role="option"
                   aria-selected={chosen}
                   data-at={at}
-                  onClick={() => pickModel(choice)}
+                  onClick={(event) => {
+                    // Shift+click: the next message also goes to this model,
+                    // in a thread of its own.
+                    if (event.shiftKey && onAlsoTo && choice !== current) {
+                      if (!/^[\w.-]+$/.test(choice.value)) return;
+                      onAlsoTo(
+                        alsoTo.includes(choice.value)
+                          ? alsoTo.filter((value) => value !== choice.value)
+                          : [...alsoTo, choice.value].slice(0, 4),
+                      );
+                      return;
+                    }
+                    pickModel(choice);
+                  }}
                   onMouseEnter={() => setActive(at)}
                   className={cn(
                     "flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left",
@@ -411,6 +436,14 @@ function ClaudePicker({
                   >
                     <HugeiconsIcon icon={StarIcon} size={11} />
                   </span>
+                  {alsoTo.includes(choice.value) ? (
+                    <span
+                      title="The next message also goes to this model"
+                      className="mt-0.5 shrink-0 rounded bg-primary/15 px-1 text-note text-primary"
+                    >
+                      + also
+                    </span>
+                  ) : null}
                   {chosen ? (
                     <HugeiconsIcon
                       icon={Tick02Icon}
@@ -438,6 +471,12 @@ function ClaudePicker({
               >
                 Show more
               </button>
+            ) : null}
+            {onAlsoTo ? (
+              <p className="px-2 pt-1 pb-0.5 text-note text-muted-foreground">
+                Shift+click: the next message also goes to that model, in a new
+                thread and worktree of its own.
+              </p>
             ) : null}
           </div>
         </div>

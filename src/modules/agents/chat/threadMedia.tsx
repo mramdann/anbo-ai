@@ -4,10 +4,11 @@ import {
   File01Icon,
   FileEditIcon,
   MusicNote01Icon,
+  PencilEdit01Icon,
   Video01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { Lightbox, localImage } from "./ThreadRows";
 import { fileName, mediaKindOf, mediaUrl, openFileRef } from "./threadFiles";
 
@@ -177,19 +178,27 @@ export function LocalMedia({
  * opens large, with its remove button on hover. One the page may not show
  * stays the chip it is given.
  */
+const ImageAnnotator = lazy(() =>
+  import("./ImageAnnotator").then((m) => ({ default: m.ImageAnnotator })),
+);
+
 export function AttachmentThumb({
   path,
   name,
   onRemove,
+  onDrawn,
   fallback,
 }: {
   path: string;
   name: string;
   onRemove: () => void;
+  /** The drawing saved over the image, as a new PNG to put in its place. */
+  onDrawn?: (png: Blob) => Promise<void>;
   fallback: ReactNode;
 }) {
   const { url, error } = useMediaUrl(path);
   const [open, setOpen] = useState(false);
+  const [drawing, setDrawing] = useState(false);
   if (error) return fallback;
   return (
     <span className="group/thumb relative inline-block size-12 shrink-0">
@@ -211,6 +220,27 @@ export function AttachmentThumb({
       >
         <HugeiconsIcon icon={Cancel01Icon} size={9} />
       </button>
+      {onDrawn && url ? (
+        <button
+          type="button"
+          aria-label={`Draw on ${name}`}
+          title="Draw on it"
+          onClick={() => setDrawing(true)}
+          className="-bottom-1.5 -right-1.5 absolute grid size-4 place-items-center rounded-full border border-border bg-popover text-muted-foreground opacity-0 shadow-sm hover:text-foreground focus-visible:opacity-100 group-hover/thumb:opacity-100"
+        >
+          <HugeiconsIcon icon={PencilEdit01Icon} size={9} />
+        </button>
+      ) : null}
+      {drawing && url && onDrawn ? (
+        <Suspense fallback={null}>
+          <ImageAnnotator
+            url={url}
+            name={name}
+            onSave={onDrawn}
+            onClose={() => setDrawing(false)}
+          />
+        </Suspense>
+      ) : null}
       {open ? (
         <Lightbox
           ids={[localImage(path)]}

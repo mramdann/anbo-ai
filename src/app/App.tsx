@@ -205,6 +205,7 @@ import {
   groupContentStyle,
   useDockContentArea,
 } from "@/modules/tabs/lib/dockContentArea";
+import { useThreadTarget } from "@/modules/agents/lib/threadTarget";
 import { openNextBeside } from "@/modules/tabs/lib/openBeside";
 import { runtimeTabIdAllocator } from "@/modules/tabs/lib/runtimeId";
 import { savedBackgroundAreas } from "@/modules/tabs/lib/savedDockArea";
@@ -1187,6 +1188,66 @@ export default function App() {
     const source: "terminal" | "editor" =
       activeTab?.kind === "editor" ? "editor" : "terminal";
     attachSelection(selection, source);
+  });
+
+  // A selection in a terminal or a file goes to the thread written in last,
+  // as a chip in its message box (round 178).
+  const lastThread = useThreadTarget((s) => s.last);
+  const selectionThread =
+    lastThread &&
+    lastThread.spaceId === activeSpaceId &&
+    tabs.some(
+      (tab) =>
+        tab.kind === "terminal" &&
+        leafIds(tab.paneTree).includes(lastThread.leafId),
+    )
+      ? lastThread
+      : null;
+  const addSelectionToThread = useStableCallback(() => {
+    const target = selectionThread;
+    const t = tabs.find((x) => x.id === activeId);
+    if (!target || !t) return;
+    let chip: {
+      kind: "terminal" | "file";
+      path: string;
+      span: string;
+    } | null = null;
+    let text: string | null = null;
+    if (t.kind === "terminal") {
+      text = terminalRefs.current.get(t.activeLeafId)?.getSelection() ?? null;
+      chip = { kind: "terminal", path: t.customTitle ?? t.title, span: "" };
+    } else if (t.kind === "editor") {
+      const handle = editorRefs.current.get(activeId);
+      text = handle?.getSelection() ?? null;
+      const lines = handle?.getSelectionLines?.() ?? null;
+      const root = activeSpaceRoot?.replace(/[\\/]+$/, "");
+      const inRoot =
+        root &&
+        t.path.toLowerCase().startsWith(`${root.toLowerCase()}`) &&
+        /[\\/]/.test(t.path.charAt(root.length));
+      chip = {
+        kind: "file",
+        path: inRoot ? t.path.slice(root.length + 1) : t.path,
+        span: lines
+          ? lines.from === lines.to
+            ? `${lines.from}`
+            : `${lines.from}-${lines.to}`
+          : "",
+      };
+    }
+    if (!chip || !text?.trim()) return;
+    // Long selections are cut: the agent can read the rest itself.
+    const excerpt = text
+      .split(/\r?\n/)
+      .slice(0, 400)
+      .join("\n")
+      .slice(0, 40_000);
+    const found = { ...chip, side: "new" as const, excerpt, comment: "" };
+    void import("@/modules/agents/chat/reviewComments").then((module) => {
+      module.useReviewComments.getState().add(target.leafId, found);
+      toast.success(`Added to ${target.name}'s message`);
+    });
+    setAskPopup(null);
   });
 
   const { askPopup, setAskPopup, onAskFromSelection } = useSelectionAskAi({
@@ -2839,14 +2900,13 @@ export default function App() {
         return;
       // Fork from an earlier answer: once the fork's Claude waits for input,
       // its own /rewind takes it back to before the prompt after that answer.
-      const { inputText, rewindClaude } = await import(
+      const { inputIsEmpty, rewindClaude } = await import(
         "@/modules/agents/chat/claudeRewind"
       );
       const readyBy = Date.now() + 45_000;
       while (Date.now() < readyBy) {
         const session = useAgentStore.getState().sessions[forkLeaf];
-        const screen = (readTerminalScreen(forkLeaf, 80) ?? "").split("\n");
-        if (session && session.status !== "working" && inputText(screen) === "")
+        if (session && session.status !== "working" && inputIsEmpty(forkLeaf))
           break;
         await new Promise((resolve) => setTimeout(resolve, 400));
       }
@@ -2864,6 +2924,122 @@ export default function App() {
           description:
             "Claude's /rewind did not reach that answer. Use /rewind in the fork's terminal to go back.",
         });
+      }
+    },
+  );
+  // After /clear (Codex: /new) the CLI writes a new session file in the same
+  // folder: the pane takes it, never the one it had nor one another pane holds.
+  const followFreshSession = useStableCallback(
+    async (leafId: number, since: number) => {
+      const found = threadLeaf(leafId);
+      const before = found?.leaf.resume.sessionId;
+      if (!found || !before) return;
+      const { tab, leaf, agent } = found;
+      const spaceId = tab.spaceId ?? DEFAULT_SPACE_ID;
+      const space = spaceEnvironments.find(
+        (candidate) => candidate.id === spaceId,
+      );
+      const cwd = leaf.cwd ?? tab.cwd ?? space?.root;
+      if (!cwd) return;
+      // Codex writes its new session only with the first message after /new.
+      const until = Date.now() + 45_000;
+      while (Date.now() < until) {
+        const ptyId = ptyIdForLeaf(leafId);
+        const current = threadLeaf(leafId);
+        if (ptyId === null || current?.leaf.resume.sessionId !== before) return;
+        const claimed = new Set<string>([before]);
+        for (const other of tabsRef.current) {
+          if (other.kind !== "terminal") continue;
+          for (const each of collectAgentResumeLeaves(other.paneTree)) {
+            if (each.resume.agent === agent && each.resume.sessionId)
+              claimed.add(each.resume.sessionId);
+          }
+        }
+        const sessionId = await invoke<string | null>(
+          "anbo_find_agent_session",
+          {
+            agent,
+            cwd,
+            sinceTs: Math.max(0, since - 1_000),
+            claimed: [...claimed],
+            workspace: workspaceForSpace(spaceId),
+            ptyId,
+            accountDir: leaf.resume.accountDir ?? null,
+          },
+        ).catch(() => null);
+        if (threadLeaf(leafId)?.leaf.resume.sessionId !== before) return;
+        if (sessionId) {
+          pinAgentResumeSession(leafId, sessionId);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
+    },
+  );
+  const sendToModels = useStableCallback(
+    async (leafId: number, message: string, models: string[]) => {
+      const found = threadLeaf(leafId);
+      if (found?.agent !== "claude") return;
+      const { tab, leaf } = found;
+      const spaceId = tab.spaceId ?? DEFAULT_SPACE_ID;
+      const space = spaceEnvironments.find(
+        (candidate) => candidate.id === spaceId,
+      );
+      const base = leaf.resume.command.replace(/\s--model\s+\S+/g, "");
+      const { inputIsEmpty } = await import(
+        "@/modules/agents/chat/claudeRewind"
+      );
+      const { sendThreadMessage } = await import(
+        "@/modules/agents/chat/threadInput"
+      );
+      for (const model of models.filter((value) => /^[\w.-]+$/.test(value))) {
+        const launched = await launchAgentGroupAt(
+          {
+            agent: tab.agent?.launcherId ?? "claude",
+            command: `${base} --model ${model}`,
+            instances: 1,
+            worktree: true,
+          },
+          {
+            spaceId,
+            root: space?.root ?? null,
+            cwd: leaf.cwd ?? tab.cwd ?? space?.root ?? undefined,
+            workspace: workspaceForSpace(spaceId),
+            activate: false,
+          },
+        ).catch(() => null);
+        const newLeaf = launched?.leafIds[0];
+        if (newLeaf === undefined) {
+          toast.error(`Could not start Claude on ${model}`);
+          continue;
+        }
+        void (async () => {
+          const readyBy = Date.now() + 90_000;
+          while (Date.now() < readyBy) {
+            const session = useAgentStore.getState().sessions[newLeaf];
+            if (
+              session &&
+              session.status !== "working" &&
+              inputIsEmpty(newLeaf)
+            )
+              break;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+          try {
+            await sendThreadMessage(spaceId, newLeaf, message);
+            const name =
+              useAgentStore.getState().sessions[newLeaf]?.name ?? model;
+            toast.success(`Sent to ${name} on ${model}`, {
+              description: launched?.worktrees?.[0]
+                ? `In worktree ${launched.worktrees[0].branch}`
+                : undefined,
+            });
+          } catch (error) {
+            toast.error(`The message did not reach Claude on ${model}`, {
+              description: String(error),
+            });
+          }
+        })();
       }
     },
   );
@@ -2966,9 +3142,20 @@ export default function App() {
       forkThread: (leafId, options) => void forkThread(leafId, options),
       restartThread: (leafId) => void restartThread(leafId),
       archiveThread,
+      sendToModels: (leafId, message, models) =>
+        void sendToModels(leafId, message, models),
+      followFreshSession: (leafId, since) =>
+        void followFreshSession(leafId, since),
     });
     return () => registerThreadActions(null);
-  }, [openThreadSession, forkThread, restartThread, archiveThread]);
+  }, [
+    openThreadSession,
+    forkThread,
+    restartThread,
+    archiveThread,
+    sendToModels,
+    followFreshSession,
+  ]);
   const spaceThreads = useMemo<LeafThread[]>(
     () =>
       spaceTabs.flatMap((tab) => {
@@ -3693,6 +3880,89 @@ export default function App() {
     };
   }, [handleOpenFile, openContentHit, spacesHydrated]);
 
+  // Ctrl+Alt+Shift+S: on while the setting is (round 178); the window in
+  // front goes to the message of the thread written in last.
+  const snapshotShortcut = usePreferencesStore((s) => s.snapshotShortcut);
+  useEffect(() => {
+    if (!spacesHydrated) return;
+    void invoke("anbo_snapshot_shortcut", { enabled: snapshotShortcut }).catch(
+      (error) => console.warn("snapshot shortcut:", error),
+    );
+  }, [snapshotShortcut, spacesHydrated]);
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listen<{ id: number; title: string; app: string }>(
+      "anbo:snapshot-window",
+      (e) => {
+        const target = useThreadTarget.getState().last;
+        if (!target) {
+          toast(
+            "Open a thread and write in it first: the snapshot goes to its message.",
+          );
+          return;
+        }
+        const shown = e.payload.title || e.payload.app;
+        void import("@/modules/agents/chat/windowSnapshot")
+          .then((module) => module.snapshotWindow(e.payload))
+          .then(
+            (files) => {
+              useThreadTarget.getState().deliver(target.leafId, files);
+              toast.success(
+                `Snapshot of ${shown} added to ${target.name}'s message`,
+              );
+            },
+            (error) => toast.error(`Snapshot failed: ${String(error)}`),
+          );
+      },
+    ).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Run on a command in a thread's reply: a new terminal beside the thread,
+  // in its folder (round 178).
+  useEffect(() => {
+    if (!spacesHydrated) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listen<{ command: string; cwd: string | null; leaf: number | null }>(
+      "anbo:run-in-terminal",
+      (e) => {
+        const { command, cwd, leaf } = e.payload;
+        if (typeof command !== "string" || !command.trim()) return;
+        const tabId = newTab(typeof cwd === "string" && cwd ? cwd : undefined);
+        openNextBeside(`tab:${tabId}`, typeof leaf === "number" ? leaf : null);
+        void (async () => {
+          for (let tries = 0; tries < 40; tries++) {
+            const tab = tabsRef.current.find((t) => t.id === tabId);
+            if (tab?.kind === "terminal") {
+              const lines = command.replace(/\r?\n$/, "").split(/\r?\n/);
+              await writeToReadySession(
+                tab.activeLeafId,
+                `${lines.join("\r")}\r`,
+              );
+              return;
+            }
+            await new Promise((done) => setTimeout(done, 50));
+          }
+        })();
+      },
+    ).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [newTab, spacesHydrated]);
+
   useEffect(() => {
     setLspNavigator({ openFile: openContentHit });
     return () => setLspNavigator(null);
@@ -4217,6 +4487,8 @@ export default function App() {
                   y={askPopup?.y ?? 0}
                   onAsk={onAskFromSelection}
                   onDismiss={() => setAskPopup(null)}
+                  threadName={selectionThread?.name}
+                  onAddToThread={addSelectionToThread}
                 />
               ) : null}
 

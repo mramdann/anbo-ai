@@ -3,6 +3,8 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { RunCommandProvider } from "@/components/ai-elements/chat-code";
+import { runInTerminalBeside } from "./threadFiles";
 import { cn } from "@/lib/utils";
 import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
@@ -52,7 +54,9 @@ import {
   modelLabel,
   pendingQuestion,
 } from "./chatItems";
+import { useFreshSessions } from "./freshSession";
 import { effortLabel } from "./modelChoices";
+import { EarlierSessions } from "./ThreadEarlier";
 import { startSideChat } from "./sideChat";
 import {
   type TurnChanges,
@@ -662,6 +666,16 @@ export default function AgentChatView(props: Props) {
   const session = useAgentStore((s) => s.sessions[leafId]);
   const showTerminalFor = useLeafView((s) => s.showTerminal);
   const { list, load } = useChatTranscript(props, session?.startedAt);
+  // A new session in the same tab (after /clear): the one before stays
+  // readable above a "New session" divider. A fork's first session is not a
+  // move.
+  const lastSession = useRef(props.sessionId);
+  useEffect(() => {
+    const previous = lastSession.current;
+    lastSession.current = props.sessionId;
+    if (previous && props.sessionId && previous !== props.sessionId)
+      useFreshSessions.getState().moved(leafId, previous);
+  }, [props.sessionId, leafId]);
   const name = session?.name || displayAgent(agent);
   const [subagent, setSubagent] = useState<string | null>(null);
   const [panel, setPanel] = useState<PanelState | null>(null);
@@ -1154,6 +1168,8 @@ export default function AgentChatView(props: Props) {
     });
     setPanel({ tab: "side", side: id });
   };
+  // Run on a command in a reply: a new terminal beside the thread.
+  const runCommand = useStableRun(cwd, leafId);
   const askInSideChat = (text: string) =>
     setPanel({
       tab: "side",
@@ -1352,21 +1368,27 @@ export default function AgentChatView(props: Props) {
                       onShowTerminal={showTerminal}
                     />
                   ) : null}
-                  <ThreadTimeline
-                    turns={turns}
-                    cwd={cwd}
-                    working={working}
-                    toolView={toolView}
-                    liveTail={liveTail}
-                    noteActions={noteActions}
-                    onOpenSubagent={(item) =>
-                      setPanel({ tab: "subagents", subagent: item.id })
-                    }
-                    onAskSide={sideChats ? askInSideChat : undefined}
-                    onQuote={(text) => setInsert({ text, at: Date.now() })}
-                    branch={branch}
-                    changes={changes}
+                  <EarlierSessions
+                    source={props}
+                    processKey={session?.startedAt}
                   />
+                  <RunCommandProvider value={runCommand}>
+                    <ThreadTimeline
+                      turns={turns}
+                      cwd={cwd}
+                      working={working}
+                      toolView={toolView}
+                      liveTail={liveTail}
+                      noteActions={noteActions}
+                      onOpenSubagent={(item) =>
+                        setPanel({ tab: "subagents", subagent: item.id })
+                      }
+                      onAskSide={sideChats ? askInSideChat : undefined}
+                      onQuote={(text) => setInsert({ text, at: Date.now() })}
+                      branch={branch}
+                      changes={changes}
+                    />
+                  </RunCommandProvider>
                   <QueuedBubbles texts={queuedTexts} />
                 </div>
               </div>
@@ -1492,6 +1514,8 @@ export default function AgentChatView(props: Props) {
                 offline={offline}
                 compactHint={compactHint}
                 onSideChat={sideChats ? openSideChat : undefined}
+                sessionId={props.sessionId}
+                accountDir={props.accountDir}
                 onSent={() => {
                   toEnd();
                   setSentAt(Date.now());
@@ -1531,5 +1555,22 @@ export default function AgentChatView(props: Props) {
       ) : null}
       {revert.dialog}
     </section>
+  );
+}
+
+/** One function per thread, so the replies are not drawn again for it. */
+function useStableRun(cwd: string | null, leafId: number) {
+  const where = useRef({ cwd, leafId });
+  where.current = { cwd, leafId };
+  return useMemo(
+    () => (command: string) => {
+      void runInTerminalBeside(
+        command,
+        where.current.cwd,
+        where.current.leafId,
+      );
+      return true;
+    },
+    [],
   );
 }

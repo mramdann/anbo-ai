@@ -9,6 +9,9 @@ export type SelectionAskAiProps = {
   y: number;
   onAsk: () => void;
   onDismiss: () => void;
+  /** The thread written in last, which can take the selection as a chip. */
+  threadName?: string;
+  onAddToThread?: () => void;
 };
 
 const ESTIMATED_WIDTH = 118;
@@ -20,7 +23,10 @@ export function SelectionAskAi({
   y,
   onAsk,
   onDismiss,
+  threadName,
+  onAddToThread,
 }: SelectionAskAiProps) {
+  const width = ESTIMATED_WIDTH + (threadName && onAddToThread ? 130 : 0);
   const pos = useRef({ top: 0, left: 0 });
   const open = state === "open";
 
@@ -36,10 +42,7 @@ export function SelectionAskAi({
   if (open) {
     pos.current = {
       top: Math.max(8, y - OFFSET),
-      left: Math.max(
-        8,
-        Math.min(x - ESTIMATED_WIDTH / 2, window.innerWidth - ESTIMATED_WIDTH - 8),
-      ),
+      left: Math.max(8, Math.min(x - width / 2, window.innerWidth - width - 8)),
     };
   }
 
@@ -48,7 +51,7 @@ export function SelectionAskAi({
       data-selection-ask-ai
       data-state={state}
       style={{ top: pos.current.top, left: pos.current.left }}
-      className="fixed z-50 whitespace-nowrap duration-150 ease-out data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-bottom-1 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:slide-out-to-bottom-1"
+      className="fixed z-50 flex gap-1 whitespace-nowrap duration-150 ease-out data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-bottom-1 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:slide-out-to-bottom-1"
     >
       <button
         type="button"
@@ -65,6 +68,19 @@ export function SelectionAskAi({
           </Kbd>
         </KbdGroup>
       </button>
+      {threadName && onAddToThread ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAddToThread();
+          }}
+          title={`Add the selection to ${threadName}'s message as an excerpt`}
+          className="inline-flex h-7 max-w-48 items-center whitespace-nowrap rounded-md border border-border/60 bg-card/95 px-2.5 text-xs shadow-lg backdrop-blur-md hover:border-border hover:bg-accent"
+        >
+          <span className="truncate font-medium">Add to {threadName}</span>
+        </button>
+      ) : null}
     </div>
   );
 }

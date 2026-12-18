@@ -358,6 +358,67 @@ export function readTerminalScreen(
   return rows.join("\n");
 }
 
+/** A faint cell: Claude Code draws a suggested prompt this way. */
+function faint(cell: {
+  isDim(): number;
+  isFgPalette(): boolean;
+  isFgRGB(): boolean;
+  getFgColor(): number;
+}): boolean {
+  if (cell.isDim()) return true;
+  if (cell.isFgPalette()) {
+    const color = cell.getFgColor();
+    return color === 8 || (color >= 238 && color <= 250);
+  }
+  if (cell.isFgRGB()) {
+    const color = cell.getFgColor();
+    const r = (color >> 16) & 255;
+    const g = (color >> 8) & 255;
+    const b = color & 255;
+    return Math.max(r, g, b) - Math.min(r, g, b) < 12 && r > 70 && r < 175;
+  }
+  return false;
+}
+
+/**
+ * The prompt Claude Code suggests next (round 178): faint text in its empty
+ * input row, after the "❯" marker. Null when the row holds typed text, or
+ * only Claude's "Try …" placeholder, or the pane is not live.
+ */
+export function readPromptGhost(leafId: number): string | null {
+  if (!sessions.has(leafId)) return null;
+  const slot = getLiveSlotForLeaf(leafId);
+  if (!slot) return null;
+  const buffer = slot.term.buffer.active;
+  const cell = buffer.getNullCell();
+  const top = Math.max(0, buffer.length - 16);
+  for (let index = buffer.length - 1; index >= top; index--) {
+    const line = buffer.getLine(index);
+    if (!line) continue;
+    const text = line.translateToString(true);
+    const marker = /^(\s*│?\s*)(❯|>)\s/.exec(text);
+    if (!marker) continue;
+    let ghost = "";
+    for (let x = marker[0].length; x < line.length; x++) {
+      line.getCell(x, cell);
+      const chars = cell.getChars();
+      if (cell.getWidth() === 0) continue;
+      if (!chars || chars === " ") {
+        ghost += " ";
+        continue;
+      }
+      if (chars === "│") break;
+      // Claude draws its cursor on the suggestion's first letter, inverted.
+      if (!faint(cell) && !cell.isInverse()) return null;
+      ghost += chars;
+    }
+    const suggestion = ghost.replace(/\s+/g, " ").trim();
+    if (!suggestion || /^Try "/.test(suggestion)) return null;
+    return suggestion;
+  }
+  return null;
+}
+
 // Block-overlay viewport listeners, keyed by leafId at module scope so the
 // overlay (a child) can subscribe before the parent effect creates the session.
 const blockViewportListeners = new Map<number, Set<() => void>>();

@@ -182,3 +182,24 @@ export function fileName(path: string): string {
   const name = path.split(/[\\/]/).pop() || path;
   return SAVED_ATTACHMENT.test(path) ? name.slice(9) : name;
 }
+
+/**
+ * Runs a command from a reply in a new terminal beside the thread, in the
+ * thread's folder (round 178). Not in the agent's own terminal: what lands
+ * there is typed into its prompt.
+ */
+export async function runInTerminalBeside(
+  command: string,
+  cwd: string | null,
+  leaf: number,
+): Promise<void> {
+  const [{ emitTo }, { getCurrentWebviewWindow }] = await Promise.all([
+    import("@tauri-apps/api/event"),
+    import("@tauri-apps/api/webviewWindow"),
+  ]);
+  await emitTo(getCurrentWebviewWindow().label, "anbo:run-in-terminal", {
+    command,
+    cwd,
+    leaf,
+  }).catch(() => {});
+}

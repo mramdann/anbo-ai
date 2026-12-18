@@ -71,6 +71,8 @@ export type EditorPaneHandle = {
   openSearch: () => void;
   focus: () => void;
   getSelection: () => string | null;
+  /** The first and last line the selection touches, counted from 1. */
+  getSelectionLines?: () => { from: number; to: number } | null;
   getPath: () => string;
   /** Re-read the file from disk. Skips silently if the buffer is dirty. */
   reload: () => boolean;
@@ -492,6 +494,17 @@ export const EditorPane = memo(
           const { from, to } = view.state.selection.main;
           if (from === to) return null;
           return view.state.sliceDoc(from, to);
+        },
+        getSelectionLines: () => {
+          const view = cmRef.current?.view;
+          if (!view) return null;
+          const { from, to } = view.state.selection.main;
+          if (from === to) return null;
+          const doc = view.state.doc;
+          // A selection ending at a line's start does not take that line.
+          const last = doc.lineAt(to);
+          const end = last.from === to && to > from ? doc.lineAt(to - 1) : last;
+          return { from: doc.lineAt(from).number, to: end.number };
         },
         getPath: () => path,
         reload: () => reloadRef.current(),

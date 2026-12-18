@@ -19,6 +19,7 @@ import type { ThemePref } from "@/modules/settings/store";
 import {
   setAgentCheckpoints,
   setAskBeforeResume,
+  setSnapshotShortcut,
   setAutostart,
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
@@ -89,6 +90,7 @@ export function GeneralSection() {
   const openLinksInAnbo = usePreferencesStore((s) => s.openLinksInAnbo);
   const askBeforeResume = usePreferencesStore((s) => s.askBeforeResume);
   const agentCheckpoints = usePreferencesStore((s) => s.agentCheckpoints);
+  const snapshotShortcut = usePreferencesStore((s) => s.snapshotShortcut);
   const showHidden = usePreferencesStore((s) => s.showHidden);
   const explorerGitDecorations = usePreferencesStore(
     (s) => s.explorerGitDecorations,
@@ -524,6 +526,15 @@ export function GeneralSection() {
             <Switch
               checked={agentCheckpoints}
               onCheckedChange={(v) => void setAgentCheckpoints(v)}
+            />
+          </SettingRow>
+          <SettingRow
+            title="Snapshot a window with Ctrl+Alt+Shift+S"
+            description="From any app, the shortcut takes the window in front, as a picture with the text Windows reads in it, and attaches it to the message of the thread you wrote in last. Nothing is sent until you send that message."
+          >
+            <Switch
+              checked={snapshotShortcut}
+              onCheckedChange={(v) => void setSnapshotShortcut(v)}
             />
           </SettingRow>
         </div>

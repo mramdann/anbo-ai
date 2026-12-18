@@ -410,6 +410,11 @@ pub fn run() {
                         };
                         if shortcut.id() == expected.id() {
                             global_voice::handle_shortcut(app);
+                        } else if modules::snapshot::SHORTCUT
+                            .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                            .is_ok_and(|snapshot| shortcut.id() == snapshot.id())
+                        {
+                            modules::snapshot::handle_shortcut(app);
                         }
                     }
                 })
@@ -703,6 +708,8 @@ pub fn run() {
             anbo::chat::anbo_unwatch_agent_chat,
             anbo::chat::anbo_watch_agent_subchat,
             anbo::chat::anbo_chat_save_attachment,
+            anbo::chat::anbo_export_agent_thread,
+            anbo::pull_requests::anbo_list_pull_requests,
             anbo::chat::anbo_chat_file,
             anbo::agent_sessions::anbo_list_agent_sessions,
             anbo::agent_sessions::anbo_search_agent_sessions,
@@ -734,6 +741,10 @@ pub fn run() {
             voice_runtime::whisper_runtime_stop,
             voice_runtime::whisper_runtime_uninstall,
             global_voice::global_voice_status,
+            modules::snapshot::anbo_snapshot_windows,
+            modules::snapshot::anbo_snapshot_window,
+            modules::snapshot::anbo_snapshot_text,
+            modules::snapshot::anbo_snapshot_shortcut,
             global_voice::global_voice_set_enabled,
             global_voice::global_voice_show_orb,
             global_voice::global_voice_set_push_to_talk,

@@ -14,6 +14,7 @@ pub mod chat;
 pub mod claude_models;
 pub mod codex_turn;
 pub mod keep_awake;
+pub mod pull_requests;
 pub mod resume;
 pub mod side_chat;
 pub mod transcript;
