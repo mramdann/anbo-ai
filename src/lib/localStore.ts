@@ -1,6 +1,9 @@
 import { appLocalDataDir, join } from "@tauri-apps/api/path";
 import { LazyStore, type StoreOptions } from "@tauri-apps/plugin-store";
 
+/** A call that has not answered by then stops holding up the next ones. */
+const STUCK_MS = 15_000;
+
 // No onChange: plugin-store delivers the changes of every store to such a
 // listener, in every window that holds one (see PREFS_CHANGED_EVENT in
 // settings/store). Announce a write with a Tauri event of its own instead.
@@ -27,7 +30,14 @@ export class LocalLazyStore {
   }
 
   private inOrder<T>(call: (store: LazyStore) => Promise<T>): Promise<T> {
-    const result = this.queue.then(() => this.store()).then(call);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const previous = Promise.race([
+      this.queue,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, STUCK_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    const result = previous.then(() => this.store()).then(call);
     this.queue = result.catch(() => {});
     return result;
   }

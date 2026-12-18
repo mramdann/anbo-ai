@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -62,6 +62,31 @@ struct Running {
 }
 
 static RUNNING: LazyLock<Mutex<Option<Running>>> = LazyLock::new(Default::default);
+/// The folders whose files a device may fetch: the workspaces and agent
+/// folders the page lists, as the main window sets them. None until it does.
+static ROOTS: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(Default::default);
+/// Whether Tailscale Serve brings devices in, and this computer's name on
+/// the tailnet when Tailscale told it.
+static TAILNET_ON: AtomicBool = AtomicBool::new(false);
+static TAILNET_NAME: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+
+/// The folders a device may fetch files from; those that do not exist drop.
+pub fn set_roots(roots: Vec<PathBuf>) {
+    let mut kept: Vec<PathBuf> = roots
+        .into_iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .filter(|root| root.is_dir())
+        .collect();
+    kept.sort();
+    kept.dedup();
+    *lock(&ROOTS) = kept;
+}
+
+/// Tailscale Serve on or off, and the tailnet name it serves.
+pub fn set_tailnet(on: bool, name: Option<String>) {
+    *lock(&TAILNET_NAME) = name.map(|name| name.to_ascii_lowercase());
+    TAILNET_ON.store(on, Ordering::Relaxed);
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -328,15 +353,33 @@ fn host_ok(headers: &HeaderMap) -> bool {
         return false;
     };
     let name = host_name(host).to_ascii_lowercase();
-    if name == "localhost" || name.parse::<IpAddr>().is_ok() || name.ends_with(".ts.net") {
+    if name == "localhost" || name.parse::<IpAddr>().is_ok() {
         return true;
     }
-    computer_name().is_some_and(|computer| {
-        name == computer
-            || name
-                .strip_prefix(&computer)
-                .is_some_and(|rest| rest.starts_with('.'))
-    })
+    if name.ends_with(".ts.net") {
+        // This computer's own tailnet name; any, if Tailscale did not say it.
+        return TAILNET_ON.load(Ordering::Relaxed)
+            && lock(&TAILNET_NAME).as_deref().is_none_or(|own| own == name);
+    }
+    computer_name().is_some_and(|computer| local_name_ok(&name, &computer))
+}
+
+/// The computer's name, bare or with a home network's own suffix: never
+/// under a public domain, which a page elsewhere could point here.
+fn local_name_ok(name: &str, computer: &str) -> bool {
+    const LOCAL: &[&str] = &[
+        "local",
+        "lan",
+        "home",
+        "internal",
+        "localdomain",
+        "home.arpa",
+    ];
+    name == computer
+        || name
+            .strip_prefix(computer)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|suffix| LOCAL.contains(&suffix))
 }
 
 /// A POST from a browser names its page's origin: it has to be this server,
@@ -585,8 +628,9 @@ fn me(device: Option<DeviceView>) -> Response<Body> {
         StatusCode::OK,
         &json!({
             "paired": device.is_some(),
+            // The computer's name only to a device it knows.
+            "host": device.as_ref().and(computer_name()),
             "device": device,
-            "host": computer_name(),
             "version": env!("CARGO_PKG_VERSION"),
         }),
     )
@@ -679,6 +723,10 @@ fn events(req: &Request<Incoming>, app: &AppHandle, device: DeviceView) -> Respo
             sender,
         },
     );
+    // Taken off the list while this stream was starting: it ends now.
+    if !devices::is_paired(&device.id) {
+        lock(&CLIENTS).remove(&client_id);
+    }
     announce_clients(app);
 
     // A comment every so often keeps proxies and phones from closing an idle
@@ -757,6 +805,9 @@ async fn call(req: Request<Incoming>, app: &AppHandle, device: &DeviceView) -> R
         return refuse(StatusCode::SERVICE_UNAVAILABLE, &error.to_string());
     }
     match tokio::time::timeout(Duration::from_millis(wait), answer.receiver()).await {
+        Ok(Ok(_)) if !devices::is_paired(&device.id) => {
+            refuse(StatusCode::UNAUTHORIZED, "this device is not paired")
+        }
         Ok(Ok(text)) => respond(StatusCode::OK, "application/json", text),
         Ok(Err(_)) => refuse(StatusCode::SERVICE_UNAVAILABLE, "Anbo dropped the request"),
         Err(_) => refuse(
@@ -797,14 +848,26 @@ fn file(req: &Request<Incoming>, app: &AppHandle) -> Response<Body> {
     let Ok(path) = std::fs::canonicalize(PathBuf::from(&path)) else {
         return refuse(StatusCode::NOT_FOUND, "no such file");
     };
-    if !path.is_file() || !app.asset_protocol_scope().is_allowed(&path) {
+    let attachments = app
+        .path()
+        .app_local_data_dir()
+        .ok()
+        .and_then(|dir| std::fs::canonicalize(dir.join("attachments")).ok());
+    let shared =
+        attachments.is_some_and(|dir| path.starts_with(dir)) || under_roots(&path, &lock(&ROOTS));
+    if !path.is_file() || !shared || !app.asset_protocol_scope().is_allowed(&path) {
         return refuse(StatusCode::FORBIDDEN, "not shared with this page");
     }
     let Ok(mut opened) = std::fs::File::open(&path) else {
         return refuse(StatusCode::NOT_FOUND, "no such file");
     };
     let size = opened.metadata().map(|meta| meta.len()).unwrap_or(0);
-    let mime = mime_for(&path.to_string_lossy());
+    let mut mime = mime_for(&path.to_string_lossy());
+    // A ".pdf" that is not one would run as a page in the viewer's frame.
+    let real_pdf = mime == "application/pdf" && starts_with(&mut opened, b"%PDF-");
+    if mime == "application/pdf" && !real_pdf {
+        mime = "application/octet-stream";
+    }
     let range = req
         .headers()
         .get(header::RANGE)
@@ -822,6 +885,7 @@ fn file(req: &Request<Incoming>, app: &AppHandle) -> Response<Body> {
         response
             .headers_mut()
             .insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+        sandbox_file(&mut response, real_pdf);
         return response;
     };
     let end = end.min(start + FILE_CHUNK - 1);
@@ -835,7 +899,43 @@ fn file(req: &Request<Incoming>, app: &AppHandle) -> Response<Body> {
     if let Ok(value) = format!("bytes {start}-{end}/{size}").parse() {
         headers.insert(header::CONTENT_RANGE, value);
     }
+    sandbox_file(&mut response, real_pdf);
     response
+}
+
+/// A file opened on its own (an SVG, a page) runs no script and has no
+/// origin, so it cannot call Anbo with the device's cookie. A PDF is left
+/// to the browser's viewer, which a sandbox would refuse to show.
+fn sandbox_file(response: &mut Response<Body>, real_pdf: bool) {
+    if real_pdf {
+        return;
+    }
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+            .parse()
+            .unwrap(),
+    );
+}
+
+fn starts_with(file: &mut std::fs::File, magic: &[u8]) -> bool {
+    let mut head = vec![0u8; magic.len()];
+    let read = file.read_exact(&mut head).is_ok() && head == magic;
+    let _ = file.seek(SeekFrom::Start(0));
+    read
+}
+
+/// Inside one of `roots`, and in no hidden file or folder below it (a
+/// `.env`, `.git`, `.ssh`).
+fn under_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| {
+        path.strip_prefix(root).is_ok_and(|rest| {
+            rest.components().all(|part| match part {
+                Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
+                _ => false,
+            })
+        })
+    })
 }
 
 /// `bytes=a-b`, `bytes=a-` or `bytes=-n` inside a file of `size` bytes.
@@ -877,6 +977,7 @@ mod tests {
 
     #[test]
     fn hosts_from_other_sites_are_refused() {
+        set_tailnet(true, Some("box.tail1a2b.ts.net".into()));
         for host in [
             "127.0.0.1:7345",
             "localhost:7345",
@@ -890,10 +991,42 @@ mod tests {
             "evil.example:7345",
             "ts.net.evil.example",
             "rebind.attacker.test",
+            "other.tail9z.ts.net:7345",
         ] {
             assert!(!host_ok(&headers(&[("host", host)])), "{host}");
         }
         assert!(!host_ok(&HeaderMap::new()));
+        // With Tailscale off, no tailnet name gets in.
+        set_tailnet(false, None);
+        assert!(!host_ok(&headers(&[("host", "box.tail1a2b.ts.net")])));
+    }
+
+    #[test]
+    fn the_computer_name_counts_only_on_a_home_network() {
+        assert!(local_name_ok("desk", "desk"));
+        assert!(local_name_ok("desk.local", "desk"));
+        assert!(local_name_ok("desk.home.arpa", "desk"));
+        assert!(!local_name_ok("desk.attacker.test", "desk"));
+        assert!(!local_name_ok("desktop", "desk"));
+        assert!(!local_name_ok("desk.", "desk"));
+    }
+
+    #[test]
+    fn files_come_only_from_the_listed_folders_and_never_hidden_ones() {
+        let root = std::env::temp_dir().join("anbo-remote-roots-test");
+        let roots = vec![root.clone()];
+        assert!(under_roots(&root.join("src").join("a.png"), &roots));
+        assert!(!under_roots(&root.join(".env"), &roots));
+        assert!(!under_roots(&root.join(".git").join("config"), &roots));
+        assert!(!under_roots(
+            &root.join("sub").join(".ssh").join("id"),
+            &roots
+        ));
+        assert!(!under_roots(
+            &std::env::temp_dir().join("other.png"),
+            &roots
+        ));
+        assert!(!under_roots(&root.join("a.png"), &[]));
     }
 
     #[test]

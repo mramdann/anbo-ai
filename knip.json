@@ -2,6 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "src/modules/lsp/lib/protocolShim.ts",
+    "src/remote/main.tsx",
     "scripts/*.mjs",
     "src/styles/globals.css"
   ],

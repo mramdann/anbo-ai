@@ -2,7 +2,9 @@
  * The commands a remote page (round 180) may have Anbo run, shared by the
  * page's Tauri stand-in, which sends only these, and Anbo's host, which
  * runs only these. Reads, and the work of the thread itself; nothing that
- * runs a command line or writes a file.
+ * runs a command line. The one write is a turn's Revert, which puts back
+ * only files of one of this repository's checkpoints, with an Undo; the
+ * host checks each command's folders, terminals and sessions (hostArgs.ts).
  */
 export const REMOTE_COMMANDS: ReadonlySet<string> = new Set([
   "anbo_subagent_overview",

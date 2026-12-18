@@ -22,7 +22,10 @@ const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CODE_LEN: usize = 12;
 pub const CODE_TTL_MS: u64 = 10 * 60 * 1000;
 const OPEN_OFFERS: usize = 5;
+/// Wrong codes one address may try in a minute; all addresses together get
+/// more, so one device guessing does not lock the others out.
 const FAILURES_ALLOWED: usize = 5;
+const FAILURES_ALLOWED_ALL: usize = 30;
 const FAILURE_WINDOW_MS: u64 = 60 * 1000;
 /// How often a device's last use is written down: every request would write
 /// the file all the time.
@@ -103,7 +106,8 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
     })
 });
 static OFFERS: LazyLock<Mutex<HashMap<String, Offer>>> = LazyLock::new(Default::default);
-static FAILURES: LazyLock<Mutex<VecDeque<u64>>> = LazyLock::new(Default::default);
+/// Wrong codes in the last minute: when, and from which address.
+static FAILURES: LazyLock<Mutex<VecDeque<(u64, String)>>> = LazyLock::new(Default::default);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -225,15 +229,17 @@ pub fn redeem(
     address: Option<String>,
 ) -> Result<(DeviceView, String), RedeemError> {
     let now = now_ms();
+    let from = address.clone().unwrap_or_default();
     {
         let mut failures = lock(&FAILURES);
         while failures
             .front()
-            .is_some_and(|at| now.saturating_sub(*at) > FAILURE_WINDOW_MS)
+            .is_some_and(|(at, _)| now.saturating_sub(*at) > FAILURE_WINDOW_MS)
         {
             failures.pop_front();
         }
-        if failures.len() >= FAILURES_ALLOWED {
+        let own = failures.iter().filter(|(_, by)| *by == from).count();
+        if own >= FAILURES_ALLOWED || failures.len() >= FAILURES_ALLOWED_ALL {
             return Err(RedeemError::Locked);
         }
     }
@@ -243,7 +249,7 @@ pub fn redeem(
         offers.remove(&normalize_code(code))
     };
     let Some(offer) = offer else {
-        lock(&FAILURES).push_back(now);
+        lock(&FAILURES).push_back((now, from));
         return Err(RedeemError::Refused);
     };
     let token = random_bytes::<32>()
@@ -306,6 +312,12 @@ pub fn list() -> Vec<DeviceView> {
     views
 }
 
+/// Whether a device is still on the list: one taken off while its request
+/// was on the way gets no answer.
+pub fn is_paired(id: &str) -> bool {
+    book().devices.iter().any(|device| device.id == id)
+}
+
 /// Takes a device off the list. Its token stops working at once.
 pub fn revoke(id: &str) -> bool {
     let mut book = book();
@@ -356,7 +368,8 @@ mod tests {
         );
         assert!(!book().devices.iter().any(|d| d.token_hash == token));
 
-        // Four more wrong ones lock every code, a good one too.
+        // Four more wrong ones lock every code for that address, a good
+        // one too; another address still gets in.
         for _ in 0..4 {
             assert_eq!(
                 redeem("AAAA-AAAA-AAAA", None, None, None).unwrap_err(),
@@ -368,6 +381,10 @@ mod tests {
             redeem(&fresh.code, None, None, None).unwrap_err(),
             RedeemError::Locked
         );
+        let (other, _) = redeem(&fresh.code, None, None, Some("100.64.0.9".into())).unwrap();
+        assert!(is_paired(&other.id));
+        assert!(revoke(&other.id));
+        assert!(!is_paired(&other.id));
 
         assert!(revoke(&view.id));
         assert!(authenticate(&token, None).is_none());

@@ -310,6 +310,14 @@ pub fn remove(
             top.git_path,
         ));
     }
+    // Only a worktree Anbo made: in the repository's own worktrees folder.
+    let home = worktrees_home(&main).and_then(|home| std::fs::canonicalize(home).ok());
+    if !home.is_some_and(|home| top.local_path.starts_with(&home) && top.local_path != home) {
+        return Err(GitError::command(
+            "Anbo removes only the worktrees it made",
+            top.git_path,
+        ));
+    }
     let main_git = display_path(&main);
     let status = run_git(
         workspace,
@@ -342,6 +350,32 @@ pub fn remove(
         ["rev-parse", "--abbrev-ref", "HEAD"],
     )?
     .filter(|branch| branch != "HEAD");
+    // A detached HEAD's commits live only in this worktree's own log, which
+    // goes with it: kept when no branch or tag has them.
+    if branch.is_none() {
+        let stray = run_git(
+            workspace,
+            Some(&top.git_path),
+            [
+                "rev-list",
+                "-n",
+                "1",
+                "HEAD",
+                "--not",
+                "--branches",
+                "--tags",
+                "--remotes",
+            ],
+            DEFAULT_TIMEOUT_SECS,
+        )?;
+        ensure_success(&stray, "git rev-list failed")?;
+        if !String::from_utf8_lossy(&stray.stdout).trim().is_empty() {
+            return Err(GitError::command(
+                "the worktree has commits on no branch",
+                "put them on a branch first (git switch -c <name>)".to_string(),
+            ));
+        }
+    }
     // Checked clean above but for Anbo's own files, which --force lets go.
     let output = run_git(
         workspace,
@@ -513,9 +547,40 @@ mod tests {
         assert!(!gone.branch_deleted);
         assert!(!folder.exists());
 
+        // A commit on a detached HEAD is on no branch: the worktree stays.
+        let second_folder = PathBuf::from(&second.path);
+        git(&second_folder, &["switch", "-q", "--detach"]);
+        std::fs::write(second_folder.join("c.txt"), "c").unwrap();
+        git(&second_folder, &["add", "c.txt"]);
+        git(&second_folder, &["commit", "-q", "-m", "detached"]);
+        let refused = remove(&registry, &second.path, &local).unwrap_err();
+        assert!(refused.to_string().contains("no branch"), "{refused}");
+        assert!(second_folder.exists());
+        git(&second_folder, &["switch", "-q", "anbo/Leander-2"]);
+
         // One with no commits of its own takes its branch with it.
         let gone = remove(&registry, &second.path, &local).unwrap();
         assert!(gone.branch_deleted);
+        // A linked worktree Anbo did not make is not Anbo's to remove.
+        let other = tmp.path().join("elsewhere");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "mine",
+                &other.to_string_lossy(),
+            ],
+        );
+        registry.authorize(&other).unwrap();
+        let refused = remove(&registry, &other.to_string_lossy(), &local).unwrap_err();
+        assert!(
+            refused.to_string().contains("only the worktrees it made"),
+            "{refused}"
+        );
+        assert!(other.exists());
         // The main checkout is never removed this way.
         assert!(remove(&registry, &repo.to_string_lossy(), &local).is_err());
         // The folder beside the repository goes once it is empty.

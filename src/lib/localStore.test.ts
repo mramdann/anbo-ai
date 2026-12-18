@@ -70,4 +70,23 @@ describe("LocalLazyStore", () => {
     await store.set("after", 1);
     expect(await store.get("after")).toBe(1);
   });
+
+  it("goes on when a call never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = new LocalLazyStore("stuck.json");
+      void (
+        store as unknown as {
+          inOrder: (call: () => Promise<never>) => Promise<never>;
+        }
+      ).inOrder(() => new Promise<never>(() => {}));
+      const after = store.set("after", 1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(100);
+      await after;
+      expect(landed.map(([key]) => key)).toContain("after");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -768,13 +768,15 @@ pub fn commits(
         .collect())
 }
 
-/// What goes back and what goes between a checkpoint and the tree of now.
-fn plan_between(
-    ws: &WorkspaceEnv,
-    root: &str,
-    commit: &str,
-    now: &str,
-) -> Result<(Vec<String>, Vec<String>)> {
+/// What goes back and what goes between a checkpoint and the tree of now,
+/// and which of the files written back the tree of now does not have.
+struct Plan {
+    write: Vec<String>,
+    remove: Vec<String>,
+    absent_now: Vec<String>,
+}
+
+fn plan_between(ws: &WorkspaceEnv, root: &str, commit: &str, now: &str) -> Result<Plan> {
     let out = git(
         ws,
         root,
@@ -791,27 +793,75 @@ fn plan_between(
         STEP_TIMEOUT_SECS,
         "git diff failed",
     )?;
+    // A cut list could end in half a path, naming another file.
+    if out.truncated {
+        return Err(GitError::command(
+            "too many changes to put back safely",
+            "revert them with git instead".to_string(),
+        ));
+    }
     Ok(parse_name_status(&out.stdout))
 }
 
-fn parse_name_status(raw: &[u8]) -> (Vec<String>, Vec<String>) {
-    let mut write = Vec::new();
-    let mut remove = Vec::new();
+fn parse_name_status(raw: &[u8]) -> Plan {
+    let mut plan = Plan {
+        write: Vec::new(),
+        remove: Vec::new(),
+        absent_now: Vec::new(),
+    };
     let mut fields = raw.split(|byte| *byte == 0).filter(|f| !f.is_empty());
     while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
         let path = String::from_utf8_lossy(path).into_owned();
         match status.first() {
             // Present now, absent then: made since.
-            Some(b'A') => remove.push(path),
-            Some(b'M' | b'D' | b'T') => write.push(path),
+            Some(b'A') => plan.remove.push(path),
+            Some(b'D') => {
+                plan.absent_now.push(path.clone());
+                plan.write.push(path);
+            }
+            Some(b'M' | b'T') => plan.write.push(path),
             _ => {}
         }
     }
-    (write, remove)
+    plan
 }
 
-fn checked_commit(commit: &str) -> Result<()> {
-    if is_hex(commit) {
+/// Files the checkpoint would write over that the tree of now left out,
+/// as too big or ignored, though they are on disk: Undo could not bring
+/// them back, so the revert does not start.
+fn refuse_unkept(top: &Path, plan: &Plan) -> Result<()> {
+    let unkept: Vec<&str> = plan
+        .absent_now
+        .iter()
+        .filter(|rel| is_safe_pathspec(rel))
+        .filter(|rel| std::fs::symlink_metadata(top.join(rel)).is_ok())
+        .map(String::as_str)
+        .collect();
+    if unkept.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = unkept.iter().take(5).copied().collect();
+    Err(GitError::command(
+        "some files could not be kept for Undo (too big, or ignored now)",
+        format!(
+            "move or commit {}{} first",
+            shown.join(", "),
+            if unkept.len() > shown.len() {
+                format!(" and {} more", unkept.len() - shown.len())
+            } else {
+                String::new()
+            }
+        ),
+    ))
+}
+
+/// Only a checkpoint of this repository goes back, never any other commit.
+fn checked_commit(ws: &WorkspaceEnv, root: &str, commit: &str) -> Result<()> {
+    let known = is_hex(commit)
+        && read_refs(ws, root)?
+            .iter()
+            .any(|checkpoint| checkpoint.commit.eq_ignore_ascii_case(commit));
+    if known {
         Ok(())
     } else {
         Err(GitError::command("not a checkpoint", commit.to_string()))
@@ -833,16 +883,17 @@ pub fn revert_plan(
     commit: &str,
     ws: &WorkspaceEnv,
 ) -> Result<RevertPlan> {
-    checked_commit(commit)?;
     let top = checkout_required(registry, cwd, ws)?;
     let root = &top.git_path;
+    checked_commit(ws, root, commit)?;
     let lock = root_lock(root);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let now = snapshot(ws, &top)?;
-    let (write, remove) = plan_between(ws, root, commit, &now.tree)?;
+    let plan = plan_between(ws, root, commit, &now.tree)?;
+    refuse_unkept(&top.local_path, &plan)?;
     Ok(RevertPlan {
-        write,
-        remove,
+        write: plan.write,
+        remove: plan.remove,
         head_moved: head_moved(ws, root, commit)?,
     })
 }
@@ -883,15 +934,19 @@ pub fn revert(
     session: Option<&str>,
     ws: &WorkspaceEnv,
 ) -> Result<RevertResult> {
-    checked_commit(commit)?;
     let top = checkout_required(registry, cwd, ws)?;
     let root = &top.git_path;
+    checked_commit(ws, root, commit)?;
     let instance = plain_instance(instance);
     let session = session.filter(|s| !s.trim().is_empty());
     let lock = root_lock(root);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // The plan asked first refuses as well; this catches a file that grew
+    // or became ignored since.
     let undo = capture_locked(ws, &top, "before-revert", &instance, session)?;
-    let (write, remove) = plan_between(ws, root, commit, &undo.tree)?;
+    let plan = plan_between(ws, root, commit, &undo.tree)?;
+    refuse_unkept(&top.local_path, &plan)?;
+    let Plan { write, remove, .. } = plan;
     if !write.is_empty() {
         let index = TempIndex::new();
         git(
@@ -1092,7 +1147,9 @@ mod tests {
 
     #[test]
     fn name_status_tells_what_goes_back_and_what_goes() {
-        let (write, remove) = parse_name_status(b"M\0a.txt\0A\0new.txt\0D\0gone.txt\0T\0link\0");
+        let plan = parse_name_status(b"M\0a.txt\0A\0new.txt\0D\0gone.txt\0T\0link\0");
+        assert_eq!(plan.absent_now, vec!["gone.txt".to_string()]);
+        let (write, remove) = (plan.write, plan.remove);
         assert_eq!(write, vec!["a.txt", "gone.txt", "link"]);
         assert_eq!(remove, vec!["new.txt"]);
     }
@@ -1248,5 +1305,25 @@ mod tests {
                 .name,
             "main"
         );
+
+        // Only a checkpoint goes back, never another commit.
+        let head = git_in(&repo, &["rev-parse", "HEAD"]);
+        assert!(revert_plan(&registry, &cwd, &head, &ws).is_err());
+        assert!(revert(&registry, &cwd, &head, "pty7", None, &ws).is_err());
+
+        // A file the checkpoint has that is ignored now: Undo could not keep
+        // it, so the revert does not start, and it stays as it is.
+        std::fs::write(repo.join("todo.md"), "draft\n").unwrap();
+        let mark = capture(&registry, &cwd, "start", "pty7", None, &ws)
+            .unwrap()
+            .unwrap();
+        std::fs::write(repo.join("todo.md"), "newer draft\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "*.log\ntodo.md\n").unwrap();
+        let before = list(&registry, &cwd, &ws).unwrap().len();
+        assert!(revert_plan(&registry, &cwd, &mark.commit, &ws).is_err());
+        assert!(revert(&registry, &cwd, &mark.commit, "pty7", None, &ws).is_err());
+        assert_eq!(read(&repo, "todo.md").as_deref(), Some("newer draft\n"));
+        // The refused revert left its Undo checkpoint at most.
+        assert!(list(&registry, &cwd, &ws).unwrap().len() <= before + 1);
     }
 }

@@ -258,7 +258,12 @@ pub fn pty_stop_process(
     }
     #[cfg(windows)]
     {
-        let tree = descendants(pid, &pids, &super::process_snapshot());
+        let processes = super::process_snapshot();
+        let tree = descendants(pid, &pids, &processes);
+        // The agent can start a server, never be stopped as one.
+        if stops_an_agent(&tree, &processes) {
+            return Err("that would stop the agent itself".into());
+        }
         let mut ended = 0;
         // Children first: a parent that outlives them cannot start them again.
         for target in tree.iter().rev() {
@@ -273,6 +278,31 @@ pub fn pty_stop_process(
         let _ = pid;
         Err("stopping a server is for Windows for now".into())
     }
+}
+
+/// Agent CLIs by their program's name.
+#[cfg(any(windows, test))]
+const AGENT_PROGRAMS: &[&str] = &[
+    "claude",
+    "codex",
+    "opencode",
+    "agy",
+    "kimi",
+    "gemini",
+    "qwen",
+    "droid",
+    "amp",
+    "cursor-agent",
+];
+
+/// Whether one of `tree` is an agent CLI.
+#[cfg(any(windows, test))]
+fn stops_an_agent(tree: &[u32], processes: &[(u32, u32, String)]) -> bool {
+    processes.iter().any(|(pid, _, name)| {
+        let name = name.to_ascii_lowercase();
+        let program = name.strip_suffix(".exe").unwrap_or(&name);
+        tree.contains(pid) && AGENT_PROGRAMS.contains(&program)
+    })
 }
 
 /// `root` and the processes below it, parents before children, among the
@@ -358,6 +388,29 @@ mod tests {
             reach("::".parse().unwrap()),
             "::1".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[test]
+    fn a_stop_that_would_end_the_agent_is_refused() {
+        let processes = vec![
+            (10, 1, "pwsh.exe".to_string()),
+            (20, 10, "claude.exe".to_string()),
+            (30, 20, "node.exe".to_string()),
+            (40, 30, "esbuild.exe".to_string()),
+        ];
+        let job: HashSet<u32> = [10, 20, 30, 40].into_iter().collect();
+        assert!(!stops_an_agent(
+            &descendants(30, &job, &processes),
+            &processes
+        ));
+        assert!(stops_an_agent(
+            &descendants(20, &job, &processes),
+            &processes
+        ));
+        assert!(stops_an_agent(
+            &descendants(10, &job, &processes),
+            &processes
+        ));
     }
 
     #[test]

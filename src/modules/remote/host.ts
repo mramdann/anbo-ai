@@ -39,8 +39,17 @@ import {
   readTerminalScreen,
 } from "@/modules/terminal/lib/terminalBridge";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { REMOTE_COMMANDS, REMOTE_UNWATCHES, REMOTE_WATCHES } from "./commands";
+import { appLocalDataDir, join } from "@tauri-apps/api/path";
 import { onRemoteAppChange, type RemoteSpace, remoteApp } from "./appHooks";
+import { REMOTE_COMMANDS, REMOTE_UNWATCHES, REMOTE_WATCHES } from "./commands";
+import {
+  accountArg as checkedAccount,
+  checkCommandArgs,
+  dropPrivate,
+  plainText,
+  sessionArg as checkedSession,
+  visibleThreadRecords,
+} from "./hostArgs";
 
 export type RemoteRequest = {
   requestId: string;
@@ -77,7 +86,6 @@ const STORE_ACTIONS: Record<string, { store: () => unknown; fns: string[] }> = {
   },
 };
 
-const SESSION_ID = /^[A-Za-z0-9-]{8,80}$/;
 const MODEL = /^[A-Za-z0-9._:[\]-]{1,64}$/;
 const SCREEN_ROWS = 80;
 const SCREEN_EVERY_MS = 450;
@@ -92,6 +100,8 @@ let lastState = "";
 let stateTimer: number | undefined;
 let screenTimer: number | undefined;
 let unsubscribe: Array<() => void> = [];
+let sharedRoots = "";
+let attachmentsDir: Promise<string | null> | null = null;
 
 function push(clientId: string | null, message: unknown): Promise<unknown> {
   return invoke("remote_push", { clientId, message }).catch(() => 0);
@@ -103,6 +113,34 @@ function spaces(): RemoteSpace[] {
 
 function threadLeaves(): Set<number> {
   return new Set(spaces().flatMap((s) => s.threads.map((t) => t.leafId)));
+}
+
+function privateSessions(): ReadonlySet<string> {
+  return remoteApp()?.privateSessions() ?? new Set();
+}
+
+/** The folders a device may name: the workspaces' and the listed agents'. */
+function roots(list = spaces()): string[] {
+  const all = list.flatMap((space) => [
+    ...(space.root ? [space.root] : []),
+    ...space.threads.flatMap((thread) => (thread.cwd ? [thread.cwd] : [])),
+  ]);
+  return [...new Set(all)].sort();
+}
+
+/** Rust serves files only from these; told again when they change. */
+function shareRoots(next: string[]) {
+  const key = JSON.stringify(next);
+  if (key === sharedRoots) return;
+  sharedRoots = key;
+  void invoke("remote_set_roots", { roots: next }).catch(() => {});
+}
+
+function attachments(): Promise<string | null> {
+  attachmentsDir ??= appLocalDataDir()
+    .then((dir) => join(dir, "attachments"))
+    .catch(() => null);
+  return attachmentsDir;
 }
 
 function only<T>(record: Record<number, T>, leaves: Set<number>) {
@@ -117,6 +155,8 @@ export function snapshot() {
   const leaves = new Set(list.flatMap((s) => s.threads.map((t) => t.leafId)));
   const meta = useThreadMeta.getState();
   const tasks = useScheduledTasks.getState();
+  const hidden = privateSessions();
+  shareRoots(roots(list));
   return {
     spaces: list,
     accountDirs: remoteApp()?.accountDirs() ?? [],
@@ -127,8 +167,8 @@ export function snapshot() {
       agent: { sessions: only(useAgentStore.getState().sessions, leaves) },
       usage: { byLeaf: only(useAgentUsageStore.getState().byLeaf, leaves) },
       meta: {
-        meta: meta.meta,
-        autoTitles: meta.autoTitles,
+        meta: visibleThreadRecords(meta.meta, hidden, leaves),
+        autoTitles: visibleThreadRecords(meta.autoTitles, hidden, leaves),
         hydrated: meta.hydrated,
       },
       worktrees: { byLeaf: only(useAgentWorktrees.getState().byLeaf, leaves) },
@@ -194,6 +234,7 @@ function startFollowing() {
 function stopFollowing() {
   for (const stop of unsubscribe) stop();
   unsubscribe = [];
+  shareRoots([]);
   window.clearInterval(screenTimer);
   window.clearTimeout(stateTimer);
   screenTimer = undefined;
@@ -230,21 +271,11 @@ function leafArg(value: unknown, leaves = threadLeaves()): number {
 }
 
 function sessionArg(value: unknown): string {
-  if (typeof value !== "string" || !SESSION_ID.test(value)) {
-    throw new Error("That is not a session id");
-  }
-  return value;
+  return checkedSession(value, privateSessions());
 }
 
 function accountArg(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  if (
-    typeof value === "string" &&
-    (remoteApp()?.accountDirs() ?? []).includes(value)
-  ) {
-    return value;
-  }
-  throw new Error("Unknown account folder");
+  return checkedAccount(value, remoteApp()?.accountDirs() ?? []);
 }
 
 function argsOf(params: unknown): unknown[] {
@@ -258,11 +289,25 @@ async function runCommand(clientId: string, params: unknown): Promise<unknown> {
     args?: Record<string, unknown>;
   };
   if (typeof cmd !== "string") throw new Error("No command");
-  const given = { ...(args ?? {}) };
   const unwatchOf = REMOTE_WATCHES[cmd];
   if (!REMOTE_COMMANDS.has(cmd) && !unwatchOf && !REMOTE_UNWATCHES.has(cmd)) {
     throw new Error(`${cmd} is not open to remote devices`);
   }
+  const list = spaces();
+  const hidden = privateSessions();
+  const leaves = new Set(list.flatMap((s) => s.threads.map((t) => t.leafId)));
+  const given = checkCommandArgs(cmd, args ?? {}, {
+    clientId,
+    roots: roots(list),
+    attachments: "path" in (args ?? {}) ? await attachments() : null,
+    ptyIds: new Set(
+      [...leaves]
+        .map((leaf) => ptyIdForLeaf(leaf))
+        .filter((id): id is number => typeof id === "number"),
+    ),
+    privateSessions: hidden,
+    accountDirs: remoteApp()?.accountDirs() ?? [],
+  });
   if (unwatchOf || REMOTE_UNWATCHES.has(cmd)) {
     if (typeof given.key !== "string") throw new Error("No key");
     const own = `remote:${clientId}:${given.key}`;
@@ -281,6 +326,8 @@ async function runCommand(clientId: string, params: unknown): Promise<unknown> {
     const channel = new Channel<unknown>();
     let index = 0;
     channel.onmessage = (message) => {
+      // A search's hit from a private tab's session stays here.
+      if (dropPrivate(message, hidden) === undefined) return;
       void push(clientId, {
         type: "channel",
         id,
@@ -289,7 +336,10 @@ async function runCommand(clientId: string, params: unknown): Promise<unknown> {
     };
     given[name] = channel;
   }
-  return invoke(cmd, given);
+  const result = await invoke(cmd, given);
+  return cmd === "anbo_list_agent_sessions"
+    ? dropPrivate(result, hidden)
+    : result;
 }
 
 async function thread(name: string, args: unknown[]): Promise<unknown> {
@@ -299,7 +349,7 @@ async function thread(name: string, args: unknown[]): Promise<unknown> {
       return sendThreadMessage(
         String(args[0]),
         leafArg(args[1], leaves),
-        String(args[2] ?? ""),
+        plainText(args[2]),
         { steer: (args[3] as { steer?: boolean })?.steer === true },
       );
     case "interrupt":
@@ -309,8 +359,8 @@ async function thread(name: string, args: unknown[]): Promise<unknown> {
     case "answerQuestion":
       return answerQuestion(
         leafArg(args[0], leaves),
-        String(args[1] ?? ""),
-        Array.isArray(args[2]) ? args[2].map(String) : [],
+        plainText(args[1]),
+        Array.isArray(args[2]) ? args[2].map(plainText) : [],
         Number(args[3]),
       );
     case "answerPrompt":
@@ -379,7 +429,7 @@ function action(name: string, args: unknown[]): unknown {
       }
       return actions.sendToModels(
         leafArg(args[0]),
-        String(args[1] ?? ""),
+        plainText(args[1]),
         models.map(String),
       );
     }

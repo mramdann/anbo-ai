@@ -1,5 +1,5 @@
 import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { leafIds } from "@/modules/terminal/lib/panes";
+import { findLeafCwd, leafIds } from "@/modules/terminal/lib/panes";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
@@ -41,11 +41,32 @@ export function useWorktreeTabs(
     }
     useAgentWorktrees.getState().sync(byLeaf);
     for (const [path, gone] of held.current) {
-      if (!now.has(path))
-        offerRemoval(gone, workspaceRef.current(gone.spaceId));
+      if (now.has(path)) continue;
+      // Another tab still works in it (a fork, a terminal opened there):
+      // the offer waits until that one closes too.
+      if (tabs.some((tab) => worksIn(tab, path))) now.set(path, gone);
+      else offerRemoval(gone, workspaceRef.current(gone.spaceId));
     }
     held.current = now;
   }, [tabs]);
+}
+
+function inside(folder: string | undefined, path: string): boolean {
+  if (!folder) return false;
+  const norm = (value: string) =>
+    value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const base = norm(path);
+  const at = norm(folder);
+  return at === base || at.startsWith(`${base}/`);
+}
+
+/** Whether one of the tab's terminals is in the folder `path`. */
+function worksIn(tab: Tab, path: string): boolean {
+  if (tab.kind !== "terminal") return false;
+  if (inside(tab.cwd, path)) return true;
+  return leafIds(tab.paneTree).some((id) =>
+    inside(findLeafCwd(tab.paneTree, id), path),
+  );
 }
 
 function offerRemoval(held: Held, workspace: WorkspaceEnv) {

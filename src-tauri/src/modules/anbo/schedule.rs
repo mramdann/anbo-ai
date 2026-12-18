@@ -234,8 +234,18 @@ fn run_gate(cwd: &std::path::Path, script: &str, timeout: Duration) -> Result<Ga
             Err(error) => return Err(format!("the gate script could not be watched: {error}")),
         }
     };
+    // Done or not, what the script left running (a build daemon, say) would
+    // hold its output open, and the run with it: it ends now, as it would
+    // when the child is dropped. The readers get two seconds more.
+    child.kill_tree();
+    let deadline = Instant::now() + Duration::from_secs(2);
     for reader in readers {
-        let _ = reader.join();
+        while !reader.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if reader.is_finished() {
+            let _ = reader.join();
+        }
     }
     let said = stdout
         .lock()

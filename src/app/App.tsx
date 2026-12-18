@@ -143,6 +143,7 @@ import {
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
 import {
+  privateSessionIds,
   registerRemoteApp,
   remoteAppChanged,
   remoteSpaces,
@@ -3177,6 +3178,7 @@ export default function App() {
   useEffect(() => {
     registerRemoteApp({
       spaces: () => remoteSpaces(tabsRef.current, useSpaces.getState().spaces),
+      privateSessions: () => privateSessionIds(tabsRef.current),
       accountDirs: () =>
         usePreferencesStore
           .getState()

@@ -177,6 +177,7 @@ async fn apply(app: &AppHandle, settings: &RemoteSettings) {
     let _one = APPLYING.lock().await;
     server::stop_and_wait().await;
     let _ = tauri::async_runtime::spawn_blocking(unserve).await;
+    server::set_tailnet(false, None);
     live().error = None;
     if !settings.enabled {
         announce(app, "stopped");
@@ -196,7 +197,13 @@ async fn apply(app: &AppHandle, settings: &RemoteSettings) {
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
         match served {
-            Ok(()) => live().served = Some(port),
+            Ok(()) => {
+                live().served = Some(port);
+                let name = tauri::async_runtime::spawn_blocking(|| tailscale::state(None).dns_name)
+                    .await
+                    .unwrap_or_default();
+                server::set_tailnet(true, name);
+            }
             Err(error) => {
                 log::warn!("[remote] Tailscale Serve failed: {error}");
                 live().error = Some(format!("Tailscale: {error}"));
@@ -324,6 +331,17 @@ pub fn remote_push(
         return Err("only Anbo's main window talks to remote pages".into());
     }
     Ok(server::push(client_id.as_deref(), &message))
+}
+
+/// The folders a device may fetch files from: the main window's remote host
+/// names the workspaces and agent folders it lists.
+#[tauri::command]
+pub fn remote_set_roots(webview: tauri::Webview, roots: Vec<String>) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("only Anbo's main window talks to remote pages".into());
+    }
+    server::set_roots(roots.into_iter().map(std::path::PathBuf::from).collect());
+    Ok(())
 }
 
 /// The pages connected now, for the main window's remote host.

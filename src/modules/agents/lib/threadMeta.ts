@@ -119,15 +119,35 @@ function persist(meta: Record<ThreadKey, ThreadMeta>): void {
 
 let hydrating: Promise<void> | null = null;
 
+type Change = (current: ThreadMeta) => Partial<ThreadMeta>;
+
+function applied(
+  meta: Record<ThreadKey, ThreadMeta>,
+  key: ThreadKey,
+  change: Change,
+): Record<ThreadKey, ThreadMeta> {
+  const current = meta[key] ?? {};
+  const next = tidy({ ...current, ...change(current) });
+  const out = { ...meta };
+  if (next) out[key] = next;
+  else delete out[key];
+  return out;
+}
+
+/** Changes made before the file was read: done again on what it holds, so
+ *  the save that follows keeps every other thread's names and marks. */
+const early: Array<[ThreadKey, Change]> = [];
+
 export const useThreadMeta = create<ThreadMetaState>((set, get) => {
-  const update = (key: ThreadKey, patch: Partial<ThreadMeta>) => {
-    const current = get().meta[key] ?? {};
-    const next = tidy({ ...current, ...patch });
-    const meta = { ...get().meta };
-    if (next) meta[key] = next;
-    else delete meta[key];
+  const update = (key: ThreadKey, change: Change) => {
+    const meta = applied(get().meta, key, change);
     set({ meta });
-    persist(meta);
+    if (get().hydrated) {
+      persist(meta);
+    } else {
+      early.push([key, change]);
+      void get().hydrate();
+    }
   };
   return {
     hydrated: false,
@@ -137,46 +157,62 @@ export const useThreadMeta = create<ThreadMetaState>((set, get) => {
       hydrating ??= store
         .get<Record<ThreadKey, ThreadMeta>>("meta")
         .then((saved) => {
-          const meta: Record<ThreadKey, ThreadMeta> = {};
+          let meta: Record<ThreadKey, ThreadMeta> = {};
           for (const [key, entry] of Object.entries(saved ?? {})) {
             const clean =
               entry && typeof entry === "object" ? tidy(entry) : null;
             if (clean) meta[key] = clean;
           }
-          // Whatever changed before the file was read stays on top.
-          set({ meta: { ...meta, ...get().meta }, hydrated: true });
+          const changes = early.splice(0);
+          for (const [key, change] of changes) {
+            meta = applied(meta, key, change);
+          }
+          set({ meta, hydrated: true });
+          if (changes.length > 0) persist(meta);
         })
-        .catch(() => set({ hydrated: true }));
+        .catch(() => {
+          // Unread, the file is not written over: early changes stay in
+          // memory for this session only.
+          early.length = 0;
+          set({ hydrated: true });
+        });
       return hydrating;
     },
-    rename: (key, title) => update(key, { title: title.trim() || undefined }),
-    setPinned: (key, pinned) =>
-      update(key, {
-        pinnedAt: pinned ? Date.now() : undefined,
+    rename: (key, title) =>
+      update(key, () => ({ title: title.trim() || undefined })),
+    setPinned: (key, pinned) => {
+      const at = Date.now();
+      update(key, () => ({
+        pinnedAt: pinned ? at : undefined,
         ...(pinned && { archivedAt: undefined }),
-      }),
-    snooze: (key, until) => update(key, { snoozedUntil: until ?? undefined }),
-    setArchived: (key, archived) =>
-      update(key, {
-        archivedAt: archived ? Date.now() : undefined,
+      }));
+    },
+    snooze: (key, until) =>
+      update(key, () => ({ snoozedUntil: until ?? undefined })),
+    setArchived: (key, archived) => {
+      const at = Date.now();
+      update(key, () => ({
+        archivedAt: archived ? at : undefined,
         ...(archived && { pinnedAt: undefined, snoozedUntil: undefined }),
-      }),
+      }));
+    },
     addSideChat: (key, chat) =>
-      update(key, {
-        sideChats: [...(get().meta[key]?.sideChats ?? []), chat],
-      }),
+      update(key, (current) => ({
+        sideChats: [
+          ...(current.sideChats ?? []).filter((c) => c.id !== chat.id),
+          chat,
+        ],
+      })),
     setSideChatSession: (key, id, sessionId) =>
-      update(key, {
-        sideChats: (get().meta[key]?.sideChats ?? []).map((chat) =>
+      update(key, (current) => ({
+        sideChats: (current.sideChats ?? []).map((chat) =>
           chat.id === id ? { ...chat, sessionId } : chat,
         ),
-      }),
+      })),
     removeSideChat: (key, id) =>
-      update(key, {
-        sideChats: (get().meta[key]?.sideChats ?? []).filter(
-          (chat) => chat.id !== id,
-        ),
-      }),
+      update(key, (current) => ({
+        sideChats: (current.sideChats ?? []).filter((chat) => chat.id !== id),
+      })),
     noteAutoTitle: (key, title) => {
       const clean = title?.trim();
       if (!clean || get().autoTitles[key] === clean) return;

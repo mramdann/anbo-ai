@@ -40,6 +40,10 @@ const GATE_TIMEOUT_MS = 300_000;
 const TICK_CAP_MS = 60_000;
 
 const activeRuns = new Set<string>();
+/** Threads a run is typing into now: two tasks due at once take turns. */
+const busyLeaves = new Set<number>();
+/** How long a run waits for a thread's box to be free and no question open. */
+const READY_LIMIT_MS = 10 * 60_000;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let started = false;
 
@@ -71,20 +75,38 @@ async function inputIsEmptyFor(kind: AgentKind) {
   return inputIsEmpty;
 }
 
+async function terminalPromptFor() {
+  const { terminalPromptOf } = await import(
+    "@/modules/agents/chat/threadInput"
+  );
+  return terminalPromptOf;
+}
+
 /**
  * Until the agent in this pane is up and idle with nothing typed in its
- * box: Claude's own "Try ..." placeholder counts as empty.
+ * box and no question or permission menu on its screen: Claude's own
+ * "Try ..." placeholder counts as empty. With `working`, a turn that is
+ * going counts as ready too (a steer joins it).
  */
 async function waitForIdle(
   leafId: number,
   kind: AgentKind,
   limitMs: number,
+  working = false,
 ): Promise<boolean> {
-  const empty = await inputIsEmptyFor(kind);
+  const [empty, promptOf] = await Promise.all([
+    inputIsEmptyFor(kind),
+    terminalPromptFor(),
+  ]);
   const until = Date.now() + limitMs;
   for (;;) {
     const session = useAgentStore.getState().sessions[leafId];
-    if (session && session.status !== "working" && empty(leafId) !== false)
+    if (
+      session &&
+      (working || session.status !== "working") &&
+      empty(leafId) !== false &&
+      promptOf(leafId) === null
+    )
       return true;
     if (Date.now() >= until) return false;
     await delay(500);
@@ -213,6 +235,7 @@ export async function runTask(
   const end = (status: RunStatus, patch: Partial<TaskRun> = {}) =>
     update({ status, endedAt: Date.now(), ...patch });
   let releaseToast: (() => void) | undefined;
+  let heldLeaf: number | null = null;
   try {
     const actions = scheduleActions();
     if (!actions) {
@@ -285,6 +308,17 @@ export async function runTask(
     const leaf = leafId;
     update({ leafId: leaf });
     const session = () => useAgentStore.getState().sessions[leaf];
+    if (busyLeaves.has(leaf)) {
+      update({ note: "Waits for another task's run in this thread" });
+      const until = Date.now() + QUEUE_LIMIT_MS;
+      while (busyLeaves.has(leaf) && Date.now() < until) await delay(500);
+      if (busyLeaves.has(leaf)) {
+        end("failed", { note: "Another task kept this thread for 3 hours." });
+        return;
+      }
+    }
+    busyLeaves.add(leaf);
+    heldLeaf = leaf;
 
     if (launched) {
       update({ note: "Waiting for its agent to start" });
@@ -307,7 +341,20 @@ export async function runTask(
       end("failed", { note: "Its agent ended." });
       return;
     }
-    const steer = task.sendMode === "auto" && session()?.status === "working";
+    let steer = task.sendMode === "auto" && session()?.status === "working";
+    // Never into a draft the user is typing, nor as the answer to a
+    // permission menu: the run waits until the box is free.
+    if (!launched && !(await waitForIdle(leaf, launcher.kind, 2_000, steer))) {
+      update({ note: "Waits until its box is empty and nothing is asked" });
+      if (!(await waitForIdle(leaf, launcher.kind, READY_LIMIT_MS, steer))) {
+        end("failed", {
+          note: "Its agent had a draft in its box, or asked something, for 10 minutes.",
+        });
+        return;
+      }
+      // The turn may have ended meanwhile: a steer only joins one going.
+      steer = task.sendMode === "auto" && session()?.status === "working";
+    }
     const { sendThreadMessage } = await import(
       "@/modules/agents/chat/threadInput"
     );
@@ -393,6 +440,7 @@ export async function runTask(
     });
   } finally {
     releaseToast?.();
+    if (heldLeaf !== null) busyLeaves.delete(heldLeaf);
     activeRuns.delete(task.id);
   }
 }

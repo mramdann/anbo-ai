@@ -41,6 +41,8 @@ export type RemoteLaunch = {
 export type RemoteAppHooks = {
   spaces: () => RemoteSpace[];
   accountDirs: () => string[];
+  /** The sessions of private tabs' agents, which no device may open. */
+  privateSessions: () => ReadonlySet<string>;
   /** Starts the workspace's agent with its configured command. */
   launch: (spaceId: string, launch: RemoteLaunch) => Promise<boolean>;
 };
@@ -67,6 +69,24 @@ export function onRemoteAppChange(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** The sessions the agents of private tabs run or ran. */
+export function privateSessionIds(tabs: readonly Tab[]): Set<string> {
+  const ids = new Set<string>();
+  for (const tab of tabs) {
+    if (tab.kind !== "terminal" || !tab.private) continue;
+    for (const leaf of collectAgentResumeLeaves(tab.paneTree)) {
+      for (const id of [
+        leaf.resume.sessionId,
+        leaf.resume.pastSessionId,
+        leaf.resume.forkedFrom,
+      ]) {
+        if (id) ids.add(id);
+      }
+    }
+  }
+  return ids;
 }
 
 /** Every workspace's agent threads, private tabs left out. */
