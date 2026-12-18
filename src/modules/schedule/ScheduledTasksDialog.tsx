@@ -135,6 +135,14 @@ export function ScheduledTasksDialog({
     startScheduler();
   }, []);
 
+  // An open list has been seen, and so has a run that failed while it was
+  // open: the sidebar button's red count clears on open and on close.
+  useEffect(() => {
+    const seen = () => useScheduledTasks.getState().markSeen();
+    seen();
+    return seen;
+  }, []);
+
   const rooted = spaces.filter((space) => space.root);
   const fallbackSpace =
     rooted.find((space) => space.id === activeSpaceId) ?? rooted[0] ?? null;

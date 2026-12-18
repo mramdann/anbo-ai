@@ -315,7 +315,7 @@ const openBrowsers = EXTERNAL_BROWSERS_ENABLED
   : null;
 
 /**
- * The title bar (round 183, as T3): the sidebar's button, then where you are
+ * The title bar (round 183, as T3): the mark, the sidebar's button, then where you are
  * (workspace, then the thread or the folder and file). On the right: the
  * agent's usage, search, the agent launcher, the built-in AI agent and one
  * menu. The notification bell and the Chrome and Edge menu show themselves
@@ -364,8 +364,22 @@ export function Header({
         IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"
       }`}
     >
-      {/* Left: the sidebar's button, then where you are. */}
+      {/* Left: the mark, the sidebar's button, then where you are. The
+          mark is part of the drag handle, so the corner still moves the
+          window. */}
       <div className="flex min-w-0 items-center gap-1" data-tauri-drag-region>
+        <span
+          data-tauri-drag-region
+          title={version ? `Anbo v${version}` : "Anbo"}
+          className="flex size-6 shrink-0 items-center justify-center"
+        >
+          <img
+            src="/logo.svg"
+            alt="Anbo"
+            draggable={false}
+            className="pointer-events-none size-[18px] rounded-[5px]"
+          />
+        </span>
         <Button
           variant="ghost"
           size="icon"

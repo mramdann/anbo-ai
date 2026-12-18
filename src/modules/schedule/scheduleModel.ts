@@ -442,6 +442,37 @@ export const TASK_TEMPLATES: {
   },
 ];
 
+/** What the sidebar's Scheduled tasks button shows (round 184). */
+export type ScheduleBadge = {
+  /** On, with a run still ahead. */
+  scheduled: number;
+  /** Running now, or queued behind the agent's turn. */
+  running: number;
+  /** Failed or waiting for the user since the list was last opened. */
+  attention: number;
+};
+
+export function badgeOf(
+  tasks: Pick<ScheduledTask, "enabled" | "nextRunAt" | "runs">[],
+  seenAt: number,
+): ScheduleBadge {
+  let scheduled = 0;
+  let running = 0;
+  let attention = 0;
+  for (const task of tasks) {
+    if (task.enabled && task.nextRunAt !== null) scheduled += 1;
+    const run = task.runs[task.runs.length - 1];
+    if (!run) continue;
+    if (run.status === "running" || run.status === "queued") running += 1;
+    else if (
+      (run.status === "failed" || run.status === "needs_input") &&
+      (run.endedAt ?? run.at) > seenAt
+    )
+      attention += 1;
+  }
+  return { scheduled, running, attention };
+}
+
 /** The last run, if any. */
 export function lastRun(
   task: Pick<ScheduledTask, "runs">,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  badgeOf,
   describeSchedule,
   launcherPermission,
   nextRunAt,
@@ -8,6 +9,7 @@ import {
   scheduleFromInput,
   taskCommand,
   taskProblem,
+  type TaskRun,
 } from "./scheduleModel";
 
 const at = (text: string) => new Date(text).getTime();
@@ -215,5 +217,48 @@ describe("taskProblem and inputs", () => {
   it("titles a task by its prompt's first line", () => {
     expect(promptTitle("Check the build\nand more")).toBe("Check the build");
     expect(promptTitle("x".repeat(80)).length).toBe(58);
+  });
+});
+
+describe("badgeOf", () => {
+  const run = (status: TaskRun["status"], at: number, endedAt?: number) => ({
+    status,
+    at,
+    endedAt,
+  });
+  const task = (
+    enabled: boolean,
+    nextRunAt: number | null,
+    runs: TaskRun[] = [],
+  ) => ({ enabled, nextRunAt, runs });
+
+  it("counts only tasks that are on with a run still ahead", () => {
+    const badge = badgeOf(
+      [task(true, 100), task(false, null), task(true, null), task(true, 200)],
+      0,
+    );
+    expect(badge).toEqual({ scheduled: 2, running: 0, attention: 0 });
+  });
+
+  it("counts what runs or waits behind a turn", () => {
+    const badge = badgeOf(
+      [
+        task(true, 100, [run("running", 10)]),
+        task(true, 100, [run("succeeded", 5, 6), run("queued", 20)]),
+      ],
+      0,
+    );
+    expect(badge.running).toBe(2);
+  });
+
+  it("asks for the user only about what failed or waits since the list was seen", () => {
+    const tasks = [
+      task(true, 100, [run("failed", 10, 12)]),
+      task(true, 100, [run("needs_input", 30, 40)]),
+      task(true, 100, [run("failed", 10, 11), run("succeeded", 50, 55)]),
+    ];
+    expect(badgeOf(tasks, 0).attention).toBe(2);
+    expect(badgeOf(tasks, 20).attention).toBe(1);
+    expect(badgeOf(tasks, 40).attention).toBe(0);
   });
 });

@@ -4,7 +4,17 @@
  * Scheduled tasks dialog, and the actions App registers for the scheduler.
  * The scheduler, its store and its dialog load later, on their own.
  */
-import type { AgentKind, ScheduledTask } from "./scheduleModel";
+import { create } from "zustand";
+import type { AgentKind, ScheduleBadge, ScheduledTask } from "./scheduleModel";
+
+/**
+ * The sidebar button's summary of the tasks (round 184). The store fills it
+ * once it has loaded, a few seconds after start, so the button needs none of
+ * the scheduler's code in the startup bundle.
+ */
+export const useScheduleBadge = create<ScheduleBadge & { paused: boolean }>(
+  () => ({ scheduled: 0, running: 0, attention: 0, paused: false }),
+);
 
 export const OPEN_SCHEDULED_TASKS_EVENT = "anbo:open-scheduled-tasks";
 

@@ -1,3 +1,4 @@
+import { useScheduleBadge } from "@/modules/schedule/scheduleBridge";
 import { useShortcutLabel } from "@/modules/shortcuts";
 import {
   Activity01Icon,
@@ -19,7 +20,49 @@ type Props = {
 };
 
 const ICON =
-  "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
+  "relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
+
+/**
+ * Scheduled tasks with what they are doing: how many are scheduled (grey),
+ * how many failed or wait for you since you last looked (red, instead), and
+ * a green dot while one runs.
+ */
+function ScheduledTasksButton({ onOpen }: { onOpen: () => void }) {
+  const { scheduled, running, attention, paused } = useScheduleBadge();
+  const count = attention || scheduled;
+  const parts = [
+    scheduled ? `${scheduled} scheduled` : null,
+    running ? `${running} running` : null,
+    attention ? `${attention} need${attention === 1 ? "s" : ""} you` : null,
+    paused ? "all paused" : null,
+  ].filter(Boolean);
+  const title = ["Scheduled tasks", ...parts].join(" · ");
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={title}
+      title={title}
+      className={ICON}
+    >
+      <HugeiconsIcon icon={Calendar03Icon} size={14} strokeWidth={1.75} />
+      {count > 0 ? (
+        <span
+          className={
+            attention
+              ? "absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-0.5 text-[9px] font-semibold leading-none tabular-nums text-white"
+              : "absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-foreground/[0.12] px-0.5 text-[9px] font-semibold leading-none tabular-nums text-foreground"
+          }
+        >
+          {count > 9 ? "9+" : count}
+        </span>
+      ) : null}
+      {running > 0 ? (
+        <span className="absolute right-0 bottom-0 size-1.5 rounded-full bg-emerald-500 ring-2 ring-card" />
+      ) : null}
+    </button>
+  );
+}
 
 /**
  * The sidebar's foot (round 183): the branch with its changed files, which
@@ -59,15 +102,7 @@ export function SidebarFooter({
         </button>
       ) : null}
       <span className="min-w-1 flex-1" />
-      <button
-        type="button"
-        onClick={onOpenScheduledTasks}
-        aria-label="Scheduled tasks"
-        title="Scheduled tasks"
-        className={ICON}
-      >
-        <HugeiconsIcon icon={Calendar03Icon} size={14} strokeWidth={1.75} />
-      </button>
+      <ScheduledTasksButton onOpen={onOpenScheduledTasks} />
       <button
         type="button"
         onClick={onOpenTaskManager}
