@@ -43,6 +43,11 @@ import {
 const ThreadDiffPanel = lazy(() =>
   import("./ThreadDiffPanel").then((m) => ({ default: m.ThreadDiffPanel })),
 );
+const ThreadTasksPanel = lazy(() =>
+  import("@/modules/schedule/ThreadTasksPanel").then((m) => ({
+    default: m.ThreadTasksPanel,
+  })),
+);
 const ThreadServersPanel = lazy(() =>
   import("./ThreadServersPanel").then((m) => ({
     default: m.ThreadServersPanel,
@@ -55,7 +60,7 @@ const ThreadServersPanel = lazy(() =>
  * since round 177 also the changes its turns made, and the servers it runs.
  */
 
-export type PanelTab = "subagents" | "side" | "diff" | "servers";
+export type PanelTab = "subagents" | "side" | "diff" | "servers" | "tasks";
 
 /** What the Diff tab needs from the thread. */
 export type DiffContext = {
@@ -672,15 +677,34 @@ export function ThreadSidePanel({
   const runningSubagents = subagents.filter(
     (item) => item.status === "running",
   ).length;
+  const listShown =
+    !openSubagent && !(state.side && (state.side === "new" || openChat));
+  const tabList = useRef<HTMLDivElement>(null);
+  // In a narrow panel the tabs scroll: the chosen one is kept in view, clear
+  // of the close button.
+  useEffect(() => {
+    const list = tabList.current;
+    const chosen = list?.querySelector<HTMLElement>(
+      `[data-panel-tab="${state.tab}"]`,
+    );
+    if (!listShown || !list || !chosen) return;
+    const right = chosen.offsetLeft + chosen.offsetWidth + 32;
+    if (right > list.scrollLeft + list.clientWidth) {
+      list.scrollLeft = right - list.clientWidth;
+    } else if (chosen.offsetLeft < list.scrollLeft) {
+      list.scrollLeft = Math.max(0, chosen.offsetLeft - 8);
+    }
+  }, [state.tab, listShown]);
 
   const tabButton = (tab: PanelTab, label: string, count: number) => (
     <button
       type="button"
       role="tab"
+      data-panel-tab={tab}
       aria-selected={state.tab === tab}
       onClick={() => onState({ tab, diff: state.diff })}
       className={cn(
-        "inline-flex h-6 items-center gap-1 rounded-md px-2 text-chrome",
+        "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-chrome",
         state.tab === tab
           ? "bg-accent text-foreground"
           : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -714,7 +738,8 @@ export function ThreadSidePanel({
         "flex shrink-0 flex-col border-border/50 border-l bg-background @max-[46rem]/thread:absolute @max-[46rem]/thread:inset-y-0 @max-[46rem]/thread:right-0 @max-[46rem]/thread:z-20 @max-[46rem]/thread:shadow-xl",
         wide
           ? "w-[min(52rem,60%)] @max-[46rem]/thread:left-0 @max-[46rem]/thread:w-auto"
-          : "w-[22rem]",
+          : // Over a thread narrower than the panel, it fits the thread.
+            "w-[22rem] @max-[46rem]/thread:max-w-full",
       )}
     >
       {openSubagent ? (
@@ -743,19 +768,21 @@ export function ThreadSidePanel({
       ) : (
         <>
           <div
+            ref={tabList}
             role="tablist"
-            className="flex h-9 shrink-0 items-center gap-1 border-border/50 border-b px-2"
+            className="relative flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-border/50 border-b px-2"
           >
             {tabButton("subagents", "Subagents", runningSubagents)}
             {tabButton("side", "Side chats", runningSide)}
             {tabButton("diff", "Diff", 0)}
             {tabButton("servers", "Servers", 0)}
+            {tabButton("tasks", "Tasks", 0)}
             <button
               type="button"
               onClick={onClose}
               aria-label="Close the panel"
               title="Close (Ctrl+Alt+B)"
-              className="ml-auto grid size-6 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="sticky right-0 ml-auto grid size-6 shrink-0 place-items-center rounded-md bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <HugeiconsIcon icon={Cancel01Icon} size={12} />
             </button>
@@ -775,6 +802,17 @@ export function ThreadSidePanel({
           ) : state.tab === "servers" ? (
             <Suspense fallback={fallback}>
               <ThreadServersPanel leafId={props.leafId} name={name} />
+            </Suspense>
+          ) : state.tab === "tasks" ? (
+            <Suspense fallback={fallback}>
+              <ThreadTasksPanel
+                leafId={props.leafId}
+                spaceId={props.spaceId}
+                agent={props.agent}
+                sessionId={props.sessionId}
+                accountDir={props.accountDir}
+                name={name}
+              />
             </Suspense>
           ) : (
             <div className="panel-scrollbar min-h-0 flex-1 overflow-y-auto p-2">

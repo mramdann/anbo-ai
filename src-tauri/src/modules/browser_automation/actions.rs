@@ -1202,6 +1202,20 @@ async fn handle_action_attempt(
         )
         .await;
     }
+    // Scheduled tasks remember who made them (round 179): an agent's task can
+    // continue its own conversation, and the user is told an agent made it.
+    if method.starts_with("schedule_") {
+        if let Some(object) = params.as_object_mut() {
+            object.insert(
+                "caller".into(),
+                serde_json::to_value(caller).unwrap_or(Value::Null),
+            );
+        }
+        return crate::modules::browser_automation::agent_actions::handle_agent_action(
+            app, method, params,
+        )
+        .await;
+    }
     // Skills are documents, not surfaces. Reading one drives nothing the user
     // can see, so it is not something to hold a browser session for.
     // The session is the gate, not a formality. Every browser action runs under

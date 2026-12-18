@@ -1,13 +1,13 @@
+import { RunCommandProvider } from "@/components/ai-elements/chat-code";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { RunCommandProvider } from "@/components/ai-elements/chat-code";
-import { runInTerminalBeside } from "./threadFiles";
 import { cn } from "@/lib/utils";
 import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
+import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
 import { readTerminalScreen } from "@/modules/terminal";
 import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
@@ -56,13 +56,7 @@ import {
 } from "./chatItems";
 import { useFreshSessions } from "./freshSession";
 import { effortLabel } from "./modelChoices";
-import { EarlierSessions } from "./ThreadEarlier";
 import { startSideChat } from "./sideChat";
-import {
-  type TurnChanges,
-  useTurnRanges,
-  useTurnRevert,
-} from "./threadChanges";
 import {
   AttentionBanner,
   PromptCard,
@@ -70,6 +64,7 @@ import {
   TodoCard,
 } from "./ThreadCards";
 import { ThreadComposer } from "./ThreadComposer";
+import { EarlierSessions } from "./ThreadEarlier";
 import { revealItem, ThreadFindBar, ThreadRail } from "./ThreadNav";
 import {
   BackgroundLine,
@@ -98,7 +93,13 @@ import {
   samePrompt,
   type TerminalPrompt,
 } from "./terminalPrompt";
+import {
+  type TurnChanges,
+  useTurnRanges,
+  useTurnRevert,
+} from "./threadChanges";
 import { type CliProblem, cliProblemOf, liveTailOf } from "./threadExtras";
+import { runInTerminalBeside } from "./threadFiles";
 import {
   answerTerminalPrompt,
   cancelTerminalPrompt,
@@ -678,6 +679,35 @@ export default function AgentChatView(props: Props) {
   }, [props.sessionId, leafId]);
   const name = session?.name || displayAgent(agent);
   const [subagent, setSubagent] = useState<string | null>(null);
+  // Prompts a scheduled task sent into this thread (round 179), for the
+  // "Scheduled" label above them. A string, so a run's status changes do
+  // not draw the timeline again.
+  const scheduledKey = useScheduledTasks((state) => {
+    const ownKey = props.sessionId ? `${agent}:${props.sessionId}` : null;
+    return state.tasks
+      .filter((task) =>
+        task.runs.some(
+          (run) =>
+            run.leafId === leafId ||
+            (ownKey !== null && run.threadKey === ownKey),
+        ),
+      )
+      .map((task) => `${task.prompt.trim()}\u0000${task.title}`)
+      .join("\u0001");
+  });
+  const scheduledTitle = useMemo(() => {
+    const titles = new Map(
+      scheduledKey
+        ? scheduledKey.split("\u0001").map((entry) => {
+            const [prompt, title] = entry.split("\u0000");
+            return [prompt, title] as const;
+          })
+        : [],
+    );
+    return titles.size
+      ? (text: string) => titles.get(text.trim()) ?? null
+      : undefined;
+  }, [scheduledKey]);
   const [panel, setPanel] = useState<PanelState | null>(null);
   const panelBusy = usePanelBusy(agent, props.sessionId, leafId, list.items);
   // Claude's status line names its model and effort as they are now, also
@@ -1387,6 +1417,7 @@ export default function AgentChatView(props: Props) {
                       onQuote={(text) => setInsert({ text, at: Date.now() })}
                       branch={branch}
                       changes={changes}
+                      scheduledTitle={scheduledTitle}
                     />
                   </RunCommandProvider>
                   <QueuedBubbles texts={queuedTexts} />

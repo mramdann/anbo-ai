@@ -8,6 +8,7 @@ import {
 import { leafIds } from "@/modules/terminal";
 import {
   Activity01Icon,
+  Calendar03Icon,
   Cancel01Icon,
   Coins01Icon,
   DashboardSquare01Icon,
@@ -67,6 +68,7 @@ export type CommandPaletteActionContext = {
   openSpacesOverview: () => void;
   openUsage: () => void;
   openAgentUsage: () => void;
+  openScheduledTasks: () => void;
   newSpace: () => void;
   switchSpace: (id: string) => void;
   layoutMode: WorkspaceLayoutMode;
@@ -163,6 +165,24 @@ export function createCommandItems(
       ],
       icon: Coins01Icon,
       run: ctx.openAgentUsage,
+    },
+    {
+      id: "scheduledTasks.open",
+      title: "Scheduled tasks",
+      group: "View",
+      keywords: [
+        "schedule",
+        "automation",
+        "cron",
+        "timer",
+        "recurring",
+        "daily",
+        "every",
+        "task",
+        "agent",
+      ],
+      icon: Calendar03Icon,
+      run: ctx.openScheduledTasks,
     },
     {
       id: "spaces.new",

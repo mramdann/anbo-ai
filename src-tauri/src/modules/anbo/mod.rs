@@ -16,6 +16,7 @@ pub mod codex_turn;
 pub mod keep_awake;
 pub mod pull_requests;
 pub mod resume;
+pub mod schedule;
 pub mod side_chat;
 pub mod transcript;
 pub mod usage_history;

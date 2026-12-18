@@ -25,6 +25,19 @@ type RouteArgs = {
   onActivate: () => void;
 };
 
+/** Panes whose turn has its own toast (a scheduled task's run). */
+const ownToast = new Set<number>();
+
+/**
+ * While a scheduled run watches a pane's turn, its "finished" or "needs your
+ * input" toast says more than the agent's own, so the agent's own is not
+ * shown; its alert and system notification still are. Returns the undo.
+ */
+export function hushAgentToast(leafId: number): () => void {
+  ownToast.add(leafId);
+  return () => ownToast.delete(leafId);
+}
+
 export function routeAgentNotification({
   source,
   agent,
@@ -59,7 +72,7 @@ export function routeAgentNotification({
         durationMs,
       });
     }
-    if (allowToast) {
+    if (allowToast && !ownToast.has(leafId)) {
       showAgentToast({
         agent,
         title,

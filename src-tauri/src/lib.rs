@@ -713,6 +713,8 @@ pub fn run() {
             anbo::chat::anbo_chat_file,
             anbo::agent_sessions::anbo_list_agent_sessions,
             anbo::agent_sessions::anbo_search_agent_sessions,
+            anbo::schedule::anbo_run_gate_script,
+            anbo::chat::anbo_agent_last_reply,
             anbo::side_chat::anbo_side_chat_run,
             anbo::side_chat::anbo_side_chat_stop,
             anbo::side_chat::anbo_subagent_overview,

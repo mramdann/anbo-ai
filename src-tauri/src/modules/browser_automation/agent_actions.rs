@@ -14,6 +14,8 @@ const MAX_TERMINAL_TITLE_BYTES: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
 const MAX_MESSAGE_ID_BYTES: usize = 128;
 const MAX_CURSOR_BYTES: usize = 128;
+const MAX_TASK_ID_BYTES: usize = 64;
+const MAX_TASK_TITLE_BYTES: usize = 320;
 const MAX_READ_CHARS: u64 = 12_000;
 /// terminal_insert and terminal_execute text, counted as the schema's
 /// maxLength and the UI's check count it (UTF-16 units): in bytes, text
@@ -143,6 +145,13 @@ fn validate_params(method: &str, params: &mut Value) -> Result<u64, (String, Str
             | "terminal_close"
     ) {
         required_bounded_string(params, "terminalId", MAX_TERMINAL_ID_BYTES)?;
+    } else if method.starts_with("schedule_") {
+        if matches!(
+            method,
+            "schedule_update" | "schedule_delete" | "schedule_run"
+        ) {
+            required_bounded_string(params, "taskId", MAX_TASK_ID_BYTES)?;
+        }
     } else if !matches!(method, "agent_list" | "agent_spawn" | "terminal_list") {
         required_bounded_string(params, "agentId", MAX_AGENT_ID_BYTES)?;
     }
@@ -235,6 +244,43 @@ fn validate_params(method: &str, params: &mut Value) -> Result<u64, (String, Str
             let timeout = clamped_integer(params, "timeout", 100, MAX_HELD_MS)?.unwrap_or(30_000);
             Ok(timeout + 2_000)
         }
+        // Scheduled tasks (round 179, as T3): the UI keeps them; a call only
+        // reads or edits that list, so it answers quickly.
+        // schedule_run is the CLI's "task run": not an MCP tool.
+        "schedule_list" | "schedule_delete" | "schedule_run" => Ok(10_000),
+        "schedule_create" | "schedule_update" => {
+            if method == "schedule_create" {
+                required_bounded_string(params, "prompt", MAX_MESSAGE_BYTES)?;
+                if !params.get("schedule").is_some_and(Value::is_object) {
+                    return Err((
+                        error_codes::INVALID_REQUEST.to_string(),
+                        "schedule is required: {type: once|daily|interval, ...}".to_string(),
+                    ));
+                }
+            } else {
+                optional_bounded_string(params, "prompt", MAX_MESSAGE_BYTES)?;
+            }
+            optional_bounded_string(params, "title", MAX_TASK_TITLE_BYTES)?;
+            optional_bounded_string(params, "agent", 71)?;
+            for flag in ["enabled", "bindToCurrentThread", "freshSession", "worktree"] {
+                if params.get(flag).is_some_and(|value| !value.is_boolean()) {
+                    return Err((
+                        error_codes::INVALID_REQUEST.to_string(),
+                        format!("{flag} must be true or false"),
+                    ));
+                }
+            }
+            if let Some(mode) = params.get("sendMode") {
+                if !matches!(mode.as_str(), Some("queue" | "auto")) {
+                    return Err((
+                        error_codes::INVALID_REQUEST.to_string(),
+                        "sendMode must be queue or auto".to_string(),
+                    ));
+                }
+            }
+            Ok(10_000)
+        }
+        "agent_reply" => Ok(10_000),
         "agent_wait" => {
             if let Some(status) = params.get("status") {
                 if !matches!(status.as_str(), Some("working" | "waiting" | "finished")) {
@@ -324,6 +370,39 @@ mod tests {
     fn check(method: &str, params: Value) -> Result<u64, (String, String)> {
         let mut params = params;
         validate_params(method, &mut params)
+    }
+
+    #[test]
+    fn schedule_calls_need_their_task_and_a_schedule_to_create() {
+        assert!(check("schedule_list", json!({ "workspace": "C:/repo" })).is_ok());
+        assert!(check("schedule_list", json!({})).is_err());
+        assert!(check("schedule_delete", json!({ "workspace": "C:/repo" })).is_err());
+        assert!(check(
+            "schedule_delete",
+            json!({ "workspace": "C:/repo", "taskId": "t1" })
+        )
+        .is_ok());
+        assert!(check(
+            "schedule_create",
+            json!({ "workspace": "C:/repo", "prompt": "check" })
+        )
+        .is_err());
+        assert!(check(
+            "schedule_create",
+            json!({ "workspace": "C:/repo", "prompt": "check", "schedule": { "type": "daily", "time": "09:30" } })
+        )
+        .is_ok());
+        let bad_mode = check(
+            "schedule_update",
+            json!({ "workspace": "C:/repo", "taskId": "t1", "sendMode": "now" }),
+        )
+        .unwrap_err();
+        assert!(bad_mode.1.contains("sendMode"));
+        assert!(check(
+            "schedule_update",
+            json!({ "workspace": "C:/repo", "taskId": "t1", "enabled": "yes" })
+        )
+        .is_err());
     }
 
     #[test]

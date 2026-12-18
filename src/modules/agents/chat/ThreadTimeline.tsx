@@ -1,6 +1,6 @@
-import { ChangesRow, type TurnChanges } from "./threadChanges";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
+import { currentWorkspaceEnv } from "@/modules/workspace/env";
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -26,7 +26,6 @@ import {
   UndoIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { currentWorkspaceEnv } from "@/modules/workspace/env";
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useMemo, useState } from "react";
 import {
@@ -39,26 +38,27 @@ import {
   relativeSummary,
   type SubagentMeta,
   type ToolKind,
-  toolKind,
   type Turn,
+  toolKind,
   type WorkEntry,
   workSummary,
 } from "./chatItems";
-import { mediaKindOf, openFileRef } from "./threadFiles";
-import { splitAttachments } from "./threadInput";
-import { ThreadCwd, ThreadMarkdown } from "./threadMarkdown";
-import { FileChip, LocalMedia } from "./threadMedia";
 import {
   ImageStrip,
-  localImage,
   LiveTail,
+  localImage,
   type NoteActions,
   NoteRow,
   ReadAloudButton,
   SteerBubble,
   ToolDetail,
 } from "./ThreadRows";
+import { ChangesRow, type TurnChanges } from "./threadChanges";
 import { commandProgram } from "./threadExtras";
+import { mediaKindOf, openFileRef } from "./threadFiles";
+import { splitAttachments } from "./threadInput";
+import { ThreadCwd, ThreadMarkdown } from "./threadMarkdown";
+import { FileChip, LocalMedia } from "./threadMedia";
 
 const KIND_ICON: Record<ToolKind, typeof Tick02Icon> = {
   read: FileViewIcon,
@@ -241,9 +241,12 @@ const LONG_MESSAGE = 900;
 const UserMessage = memo(function UserMessage({
   item,
   branch,
+  scheduled,
 }: {
   item: ChatItem;
   branch?: BranchActions;
+  /** The scheduled task that sent it (round 179). */
+  scheduled?: string | null;
 }) {
   const { text, files } = splitAttachments(item.text);
   const images = files.filter((file) => mediaKindOf(file.path) === "image");
@@ -260,6 +263,11 @@ const UserMessage = memo(function UserMessage({
       data-thread-user=""
       className="group/message flex flex-col items-end gap-1"
     >
+      {scheduled ? (
+        <span className="text-note text-muted-foreground">
+          Scheduled · {scheduled}
+        </span>
+      ) : null}
       {images.length ? (
         <div className="max-w-[80%]">
           <ImageStrip
@@ -748,6 +756,7 @@ const TurnView = memo(function TurnView({
   onAskSide,
   branch,
   changes,
+  scheduledTitle,
 }: {
   turn: Extract<Turn, { kind: "turn" }>;
   cwd: string | null;
@@ -761,6 +770,7 @@ const TurnView = memo(function TurnView({
   onAskSide?: (text: string) => void;
   branch?: BranchActions;
   changes?: TurnChanges;
+  scheduledTitle?: (text: string) => string | null;
 }) {
   // A prompt whose turn has a checkpoint can put the files back.
   const hasRange = !!changes?.ranges.has(turn.id);
@@ -819,6 +829,7 @@ const TurnView = memo(function TurnView({
           <UserMessage
             item={turn.user}
             branch={live ? undefined : turnBranch}
+            scheduled={scheduledTitle?.(turn.user.text)}
           />
         ) : null}
         {toolView === "none" && !live ? (
@@ -956,6 +967,7 @@ export function ThreadTimeline({
   onAskSide,
   branch,
   changes,
+  scheduledTitle,
 }: {
   turns: Turn[];
   cwd: string | null;
@@ -971,6 +983,8 @@ export function ThreadTimeline({
   branch?: BranchActions;
   /** What each turn changed, from Anbo's checkpoints (round 177). */
   changes?: TurnChanges;
+  /** The title of the scheduled task that sent a prompt, if one did. */
+  scheduledTitle?: (text: string) => string | null;
 }) {
   let day = "";
   let lastTurn = -1;
@@ -1020,6 +1034,7 @@ export function ThreadTimeline({
             onAskSide={onAskSide}
             branch={branch}
             changes={changes}
+            scheduledTitle={scheduledTitle}
           />,
         ];
       })}

@@ -69,6 +69,7 @@ import { claudeStatuslineSettings } from "@/modules/agents/lib/claudeStatusline"
 import { admitAgentResume } from "@/modules/agents/lib/resumeAdmission";
 import { AgentSessionDiscoveryQueue } from "@/modules/agents/lib/sessionDiscoveryQueue";
 import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
+import { useThreadTarget } from "@/modules/agents/lib/threadTarget";
 import { useWorktreeTabs } from "@/modules/agents/lib/useWorktreeTabs";
 import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
@@ -141,6 +142,11 @@ import {
   type SearchTarget,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
+import { ScheduleHost } from "@/modules/schedule/ScheduleHost";
+import {
+  openScheduledTasks,
+  registerScheduleActions,
+} from "@/modules/schedule/scheduleBridge";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
@@ -205,7 +211,6 @@ import {
   groupContentStyle,
   useDockContentArea,
 } from "@/modules/tabs/lib/dockContentArea";
-import { useThreadTarget } from "@/modules/agents/lib/threadTarget";
 import { openNextBeside } from "@/modules/tabs/lib/openBeside";
 import { runtimeTabIdAllocator } from "@/modules/tabs/lib/runtimeId";
 import { savedBackgroundAreas } from "@/modules/tabs/lib/savedDockArea";
@@ -2473,6 +2478,8 @@ export default function App() {
             spawnedTerminals,
             getShellState: getTerminalSessionState,
             discardSpawn: (tabId) => closeTabUnasked(tabId),
+            lastReply: (session) =>
+              invoke<string | null>("anbo_agent_last_reply", session),
             prepare: prepareTerminalAutomationSession,
             unpreparedReason: terminalAutomationRefusal,
             subscribeInput: subscribeTerminalInput,
@@ -2592,13 +2599,17 @@ export default function App() {
           });
           return {
             handle: (request) =>
-              request.method.startsWith("terminal_")
-                ? terminalService.handle(
-                    request.method as TerminalAutomationMethod,
-                    request.params,
-                    request.deadline,
+              request.method.startsWith("schedule_")
+                ? import("@/modules/schedule/scheduleAutomation").then(
+                    (module) => module.handleScheduleRequest(request),
                   )
-                : agentService.handle(request),
+                : request.method.startsWith("terminal_")
+                  ? terminalService.handle(
+                      request.method as TerminalAutomationMethod,
+                      request.params,
+                      request.deadline,
+                    )
+                  : agentService.handle(request),
             dispose: () => agentService.dispose(),
           };
         },
@@ -3155,6 +3166,156 @@ export default function App() {
     archiveThread,
     sendToModels,
     followFreshSession,
+  ]);
+  // Scheduled tasks (round 179): what the scheduler asks of the shell.
+  useEffect(() => {
+    const leafOf = (leafId: number) => {
+      for (const tab of tabsRef.current) {
+        if (tab.kind !== "terminal") continue;
+        const leaf = collectAgentResumeLeaves(tab.paneTree).find(
+          (candidate) => candidate.id === leafId,
+        );
+        if (leaf) return { tab, leaf };
+      }
+      return null;
+    };
+    registerScheduleActions({
+      launch: async (task, { command, resumeSessionId }) => {
+        const space = useSpaces
+          .getState()
+          .spaces.find((candidate) => candidate.id === task.spaceId);
+        if (!space?.root) return null;
+        if (resumeSessionId) {
+          // Its pane is still open with the CLI ended, or restored and not
+          // shown yet: bring the session back there, not in a second tab.
+          for (const tab of tabsRef.current) {
+            if (tab.kind !== "terminal") continue;
+            for (const leaf of collectAgentResumeLeaves(tab.paneTree)) {
+              if (
+                leaf.resume.sessionId !== resumeSessionId &&
+                leaf.resume.pastSessionId !== resumeSessionId
+              ) {
+                continue;
+              }
+              warmTab(tab.id);
+              if (leaf.resume.sessionId !== resumeSessionId) {
+                resumeThreadLeaf(leaf.id);
+              }
+              return { leafId: leaf.id, tabId: tab.id, spaceId: tab.spaceId };
+            }
+          }
+        }
+        const preferences = usePreferencesStore.getState();
+        const request = configuredAgentLaunchRequest(
+          task.agent,
+          preferences.agentLaunchCommands,
+          preferences.customCliAgents,
+        );
+        if (!request) return null;
+        const launched = await launchAgentGroupAt(
+          {
+            ...request,
+            command,
+            instances: 1,
+            ...(resumeSessionId
+              ? { resumeSessionId }
+              : { worktree: task.checkout === "worktree" }),
+          },
+          {
+            spaceId: space.id,
+            root: space.root,
+            cwd: space.root,
+            workspace: workspaceForSpace(space.id),
+            activate: false,
+          },
+        ).catch(() => null);
+        const leafId = launched?.leafIds[0];
+        const tabId = launched?.tabIds[0];
+        if (leafId === undefined || tabId === undefined) return null;
+        return {
+          leafId,
+          tabId,
+          spaceId: space.id,
+          worktree: launched?.worktrees?.[0],
+        };
+      },
+      findLeaf: (agent, sessionId) => {
+        const sessions = useAgentStore.getState().sessions;
+        for (const tab of tabsRef.current) {
+          if (tab.kind !== "terminal") continue;
+          for (const leaf of collectAgentResumeLeaves(tab.paneTree)) {
+            if (
+              leaf.resume.agent === agent &&
+              leaf.resume.sessionId === sessionId &&
+              sessions[leaf.id]
+            ) {
+              return leaf.id;
+            }
+          }
+        }
+        return null;
+      },
+      leafSession: (leafId) => {
+        const found = leafOf(leafId);
+        if (!found) return null;
+        const { tab, leaf } = found;
+        const space = useSpaces
+          .getState()
+          .spaces.find((candidate) => candidate.id === tab.spaceId);
+        return {
+          agent: leaf.resume.agent,
+          launcher: tab.agent?.launcherId ?? null,
+          name:
+            tab.agent?.name ??
+            useAgentStore.getState().sessions[leafId]?.name ??
+            leaf.resume.agent,
+          sessionId: leaf.resume.sessionId ?? null,
+          cwd: tab.worktree?.path ?? leaf.cwd ?? space?.root ?? null,
+          accountDir: leaf.resume.accountDir ?? null,
+          spaceId: tab.spaceId,
+        };
+      },
+      focus: (leafId) => {
+        const found = leafOf(leafId);
+        if (found) activateAgentTarget(found.tab.id, leafId);
+      },
+      space: (spaceId) => {
+        const space = useSpaces
+          .getState()
+          .spaces.find((candidate) => candidate.id === spaceId);
+        return space?.root
+          ? { id: space.id, root: space.root, name: space.name }
+          : null;
+      },
+      launcher: (agent) => {
+        const preferences = usePreferencesStore.getState();
+        const launcher = findAgentLauncher(agent, preferences.customCliAgents);
+        const request = configuredAgentLaunchRequest(
+          agent,
+          preferences.agentLaunchCommands,
+          preferences.customCliAgents,
+        );
+        if (!launcher || !request) return null;
+        const family = launcherResumeAgent(launcher);
+        return {
+          command: request.command,
+          kind:
+            family === "claude"
+              ? "claude"
+              : family === "codex"
+                ? "codex"
+                : "other",
+          label: launcher.label,
+        };
+      },
+    });
+    return () => registerScheduleActions(null);
+  }, [
+    launchAgentGroupAt,
+    resumeThreadLeaf,
+    activateAgentTarget,
+    warmTab,
+    workspaceForSpace,
   ]);
   const spaceThreads = useMemo<LeafThread[]>(
     () =>
@@ -3812,6 +3973,7 @@ export default function App() {
             openSpacesOverview: () => setSwitcherOpen(true),
             openUsage: () => setUsageOpen(true),
             openAgentUsage: () => setAgentUsageOpen(true),
+            openScheduledTasks: () => openScheduledTasks(),
             newSpace: () => void handleNewSpace(),
             switchSpace: (id) => useSpaces.getState().setActive(id),
             layoutMode: activeSpaceLayout,
@@ -4540,6 +4702,7 @@ export default function App() {
                   />
                 </Suspense>
               ) : null}
+              <ScheduleHost />
               <UsageDialog
                 open={usageOpen}
                 onOpenChange={setUsageOpen}

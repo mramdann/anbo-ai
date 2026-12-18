@@ -52,7 +52,7 @@ pub const SERVER_INSTRUCTIONS: &str = concat!(
     "Streaming pages need an explicit text/URL/locator condition, not networkIdle. ",
     "Tools that take a workspace argument need your own workspace root, ",
     "never the one currently on screen. ",
-    "For files, downloads, dialogs, terminals or other agents, call skills_list ",
+    "For files, downloads, dialogs, terminals, other agents or scheduled tasks, call skills_list ",
     "with your workspace root: it lists this project's own procedures and Anbo's ",
     "built-in skill, which skills_read returns section by section."
 );
@@ -147,6 +147,24 @@ fn page_expectation_prop() -> Value {
 const ALWAYS_LOAD_KEY: &str = "antigravity/alwaysLoad";
 
 /// The `tools` array returned by `tools/list`, grouped by capability prefix.
+/// When a scheduled task runs (round 179): its own small schema, shared by
+/// schedule_create and schedule_update.
+fn schedule_prop() -> Value {
+    json!({
+        "type": "object",
+        "description": "When it runs. once: at, a local date and time such as 2026-12-19T09:30. daily: time HH:MM (24 h, local), with weekdays 0-6 (0 is Sunday) or none for every day. interval: everyMinutes, at least 1.",
+        "properties": {
+            "type": { "type": "string", "enum": ["once", "daily", "interval"] },
+            "at": { "type": "string", "maxLength": 40 },
+            "time": { "type": "string", "pattern": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$" },
+            "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 }, "maxItems": 7 },
+            "everyMinutes": { "type": "integer", "minimum": 1, "maximum": 43200 }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+    })
+}
+
 pub fn tool_definitions() -> Value {
     let tab = tab_id_prop();
     let refr = ref_prop();
@@ -198,6 +216,10 @@ pub fn tool_definitions() -> Value {
         { "name": "agent_read", "description": "Read a redacted, bounded increment of an agent terminal. Reuse the returned opaque cursor to receive only newer output; reset indicates that terminal history changed or the cursor expired.", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "agentId": agent_id.clone(), "cursor": { "type": "string", "description": "Opaque cursor returned by an earlier agent_read call." }, "maxChars": { "type": "integer", "minimum": 1, "maximum": 12000, "default": 4000 } }, "required": ["workspace", "agentId"] } },
         { "name": "agent_send", "description": "Send one bounded instruction to a live agent without activating its workspace. By default waits until the agent is ready, serializes concurrent sends to the same agent, and rejects duplicate message ids. Set waitForReady to false to deliver immediately even while the reported state is working. When the agent takes a long message in more slowly than the timeout allows, the result says delivery: typing; Anbo keeps typing it and presses Enter itself, so do not send it again.", "annotations": { "readOnlyHint": false }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "agentId": agent_id.clone(), "message": { "type": "string", "minLength": 1, "maxLength": 8000 }, "waitForReady": { "type": "boolean", "default": true }, "timeout": { "type": "integer", "minimum": 100, "maximum": 60000, "default": 30000 }, "sourceAgentId": { "type": "string", "description": "Optional sender agent id. Sending to the same id is rejected." }, "messageId": { "type": "string", "maxLength": 128, "description": "Optional idempotency key scoped to the target agent." } }, "required": ["workspace", "agentId", "message"] } },
         { "name": "agent_wait", "description": "Wait for an agent to become working, waiting for input, or finished, or for its state to change when status is omitted; at most 50 s per call. A normal timeout is returned as timedOut rather than a tool error.", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "agentId": agent_id, "status": { "type": "string", "enum": ["working", "waiting", "finished"] }, "timeout": { "type": "integer", "minimum": 100, "maximum": 60000, "default": 10000 } }, "required": ["workspace", "agentId"] } },
+        { "name": "schedule_create", "description": "Schedule a prompt to run later or again and again in this workspace, as the user's own Scheduled tasks in Anbo do. Called from an agent in this workspace, each run by default continues your own conversation: the prompt arrives as a new message to you (freshSession: true starts each later run in a fresh session of your CLI instead). With bindToCurrentThread: false each run starts a new agent from the workspace's launcher (agent picks which, worktree: true gives each run its own git worktree). Runs happen only while Anbo is open; a run missed while it was closed happens once when it opens again. The user sees the task, can change or delete it, and is told you created it. Returns the task with its taskId and nextRunAt.", "annotations": { "readOnlyHint": false }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "prompt": { "type": "string", "minLength": 1, "maxLength": 8000, "description": "What each run sends, as a message from the user." }, "title": { "type": "string", "maxLength": 80, "description": "A short name for the task list; omitted, the prompt's first line." }, "schedule": schedule_prop(), "bindToCurrentThread": { "type": "boolean", "description": "Continue your own conversation on each run (default when you are an agent in this workspace)." }, "freshSession": { "type": "boolean", "default": false, "description": "With bindToCurrentThread: each run after the first starts a fresh session of your CLI in your tab." }, "agent": { "type": "string", "minLength": 1, "maxLength": 71, "description": "For a new agent each run: a launcher id or name, as agent_spawn takes. Default: your own CLI, else claude." }, "worktree": { "type": "boolean", "default": false, "description": "For a new agent each run: start it in its own git worktree." }, "sendMode": { "type": "string", "enum": ["queue", "auto"], "default": "queue", "description": "queue: a run waits until the agent is idle; auto: it joins a turn that is already running." }, "enabled": { "type": "boolean", "default": true } }, "required": ["workspace", "prompt", "schedule"] } },
+        { "name": "schedule_list", "description": "List the scheduled tasks of a workspace: title, prompt, schedule, next run, last run and its status, whether each is enabled, where it runs and who created it.", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone() }, "required": ["workspace"] } },
+        { "name": "schedule_update", "description": "Change a scheduled task of this workspace; only the fields given change, and enabled: false pauses it. The user may have changed it since it was made, so schedule_list first.", "annotations": { "readOnlyHint": false }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "taskId": { "type": "string", "minLength": 1, "maxLength": 64 }, "prompt": { "type": "string", "minLength": 1, "maxLength": 8000 }, "title": { "type": "string", "maxLength": 80 }, "schedule": schedule_prop(), "enabled": { "type": "boolean" }, "freshSession": { "type": "boolean" }, "sendMode": { "type": "string", "enum": ["queue", "auto"] } }, "required": ["workspace", "taskId"] } },
+        { "name": "schedule_delete", "description": "Delete a scheduled task of this workspace. Threads its runs started stay open.", "annotations": { "destructiveHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "taskId": { "type": "string", "minLength": 1, "maxLength": 64 } }, "required": ["workspace", "taskId"] } },
         { "name": "terminal_open", "description": "Open a shared terminal in an explicit workspace. Displays the first tab only in an empty active workspace; later opens stay in the background and inactive workspaces never activate.", "annotations": { "readOnlyHint": false }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "title": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Required purpose-specific tab title." } }, "required": ["workspace", "title"] } },
         { "name": "terminal_close", "description": "Close an idle terminal created by terminal_open or agent_spawn during the current Anbo application session, once any agent CLI in it has ended. Refuses user-created terminals, agents the user opened, a running agent_spawn agent, pending input, and foreground processes; force true closes it anyway, ending its shell and everything running in it, an agent_spawn agent stuck at its own question included.", "annotations": { "readOnlyHint": false, "destructiveHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "terminalId": terminal_id.clone(), "force": { "type": "boolean", "default": false } }, "required": ["workspace", "terminalId"] } },
         { "name": "terminal_list", "description": "List normal non-private Anbo shell terminals in an explicitly selected workspace. Agent CLI terminals are excluded. Does not activate the workspace or move UI focus. Status is idle, busy, starting, exited, dormant (restored and not started yet; terminal_execute starts it and runs the command once its prompt shows) or failed (its shell could not start; terminal_execute starts it again). A terminal you opened, or agent_spawn made, stays listed after its agent CLI ran. unsubmittedInput is there while a line stands at the prompt unsubmitted: user (they typed it; it takes no command until they submit it, so leave it and use another terminal) or tool (staged with terminal_insert).", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone() }, "required": ["workspace"] } },
@@ -411,6 +433,10 @@ pub fn tool_name_to_method(name: &str) -> Option<&'static str> {
         "agent_read" => "agent_read",
         "agent_send" => "agent_send",
         "agent_wait" => "agent_wait",
+        "schedule_create" => "schedule_create",
+        "schedule_list" => "schedule_list",
+        "schedule_update" => "schedule_update",
+        "schedule_delete" => "schedule_delete",
         "terminal_open" => "terminal_open",
         "terminal_close" => "terminal_close",
         "terminal_list" => "terminal_list",
@@ -506,7 +532,7 @@ mod tests {
     #[test]
     fn tools_have_capability_prefixes_and_unique_names() {
         let tools = tool_definitions().as_array().unwrap().clone();
-        assert_eq!(tools.len(), 50);
+        assert_eq!(tools.len(), 54);
         let mut names = std::collections::HashSet::new();
         for t in &tools {
             let n = t.get("name").and_then(|v| v.as_str()).unwrap();
@@ -514,6 +540,7 @@ mod tests {
                 n.starts_with("browser_")
                     || n.starts_with("agent_")
                     || n.starts_with("terminal_")
+                    || n.starts_with("schedule_")
                     || n.starts_with("skills_"),
                 "{n} missing capability prefix"
             );
@@ -1265,6 +1292,31 @@ mod tests {
                     .contains(&json!("absent")));
             }
         }
+    }
+
+    #[test]
+    fn schedule_tools_need_a_workspace_and_map_to_their_methods() {
+        let tools = tool_definitions();
+        let schedule_tools: Vec<_> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("schedule_"))
+            })
+            .collect();
+        assert_eq!(schedule_tools.len(), 4);
+        for tool in schedule_tools {
+            let name = tool["name"].as_str().unwrap();
+            assert_eq!(tool_name_to_method(name), Some(name));
+            assert!(tool["inputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("workspace")));
+        }
+        assert!(include_str!("../skills/anbo.md").contains("## Scheduled tasks"));
     }
 
     #[test]

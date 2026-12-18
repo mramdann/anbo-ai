@@ -117,6 +117,16 @@ type ServiceDependencies = {
   ) => { spawnFailed?: boolean; spawnError?: string | null } | null;
   /** Closes a tab agent_spawn made whose CLI never started. */
   discardSpawn?: (tabId: number) => void;
+  /**
+   * The final answer of the session's last turn, from its transcript
+   * (agent_reply, round 179): Claude and Codex only.
+   */
+  lastReply?: (session: {
+    agent: string;
+    sessionId: string;
+    accountDir: string | null;
+    cwd: string;
+  }) => Promise<string | null>;
   /** Terminals that are the caller's own to close, shared with the terminal
    *  tools: an agent_spawn terminal is, once its CLI has ended. */
   openedTerminals?: Set<string>;
@@ -185,9 +195,20 @@ function findResumeSessionId(
   tab: TerminalTab,
   leafId: number,
 ): string | undefined {
-  const visit = (node: TerminalTab["paneTree"]): string | undefined => {
+  return findResumeLeaf(tab, leafId)?.resume.sessionId;
+}
+
+function findResumeLeaf(
+  tab: TerminalTab,
+  leafId: number,
+): { resume: NonNullable<LeafResume>; cwd?: string } | undefined {
+  const visit = (
+    node: TerminalTab["paneTree"],
+  ): { resume: NonNullable<LeafResume>; cwd?: string } | undefined => {
     if (node.kind === "leaf") {
-      return node.id === leafId ? node.agentResume?.sessionId : undefined;
+      return node.id === leafId && node.agentResume
+        ? { resume: node.agentResume, cwd: node.cwd }
+        : undefined;
     }
     for (const child of node.children) {
       const found = visit(child);
@@ -197,6 +218,11 @@ function findResumeSessionId(
   };
   return visit(tab.paneTree);
 }
+
+type LeafResume = Extract<
+  TerminalTab["paneTree"],
+  { kind: "leaf" }
+>["agentResume"];
 
 function tabHasLeaf(tab: TerminalTab, leafId: number): boolean {
   const visit = (node: TerminalTab["paneTree"]): boolean =>
@@ -1354,6 +1380,42 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
         return !resolved.ok
           ? resolved.response
           : { result: { agent: resolved.agent } };
+      }
+      if (request.method === "agent_reply") {
+        // Only looks: a dormant agent stays dormant; its transcript is there.
+        const resolved = resolveTarget(params, { wake: false });
+        if (!resolved.ok) return resolved.response;
+        const tab = deps
+          .getTabs()
+          .find(
+            (candidate): candidate is TerminalTab =>
+              candidate.kind === "terminal" &&
+              candidate.id === resolved.agent.tabId,
+          );
+        const leaf = tab ? findResumeLeaf(tab, resolved.leafId) : undefined;
+        const sessionId = leaf?.resume.sessionId;
+        const cwd =
+          resolved.agent.worktree?.path ?? leaf?.cwd ?? resolved.workspace.root;
+        if (!sessionId || !deps.lastReply) {
+          return {
+            result: {
+              agentId: resolved.agent.agentId,
+              reply: null,
+              reason: sessionId
+                ? "Anbo reads answers from Claude and Codex transcripts only; use agent_read."
+                : "Its session is not known yet; use agent_read.",
+            },
+          };
+        }
+        const reply = await deps
+          .lastReply({
+            agent: leaf.resume.agent,
+            sessionId,
+            accountDir: leaf.resume.accountDir ?? null,
+            cwd,
+          })
+          .catch(() => null);
+        return { result: { agentId: resolved.agent.agentId, reply } };
       }
       if (request.method === "agent_read") {
         const resolved = resolveTarget(params);

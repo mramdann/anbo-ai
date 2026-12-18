@@ -31,6 +31,7 @@ import {
   EXTERNAL_BROWSERS_ENABLED,
   useExternalBrowsers,
 } from "@/modules/browser/external/store";
+import { openScheduledTasks } from "@/modules/schedule/scheduleBridge";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { type AgentViewMode, setAgentView } from "@/modules/settings/store";
 import { useShortcutLabel } from "@/modules/shortcuts/lib/useShortcutLabel";
@@ -41,6 +42,7 @@ import {
   AiWebBrowsingIcon,
   ArrowDown01Icon,
   BubbleChatIcon,
+  Calendar03Icon,
   CommandIcon,
   ComputerTerminal01Icon,
   GitBranchIcon,
@@ -202,6 +204,10 @@ function MoreMenu({
             strokeWidth={1.75}
           />
           Agent notifications
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={after(() => openScheduledTasks())}>
+          <HugeiconsIcon icon={Calendar03Icon} size={14} strokeWidth={1.75} />
+          Scheduled tasks
         </DropdownMenuItem>
         {onOpenBrowsers ? (
           <DropdownMenuItem onSelect={after(onOpenBrowsers)}>

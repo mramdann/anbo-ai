@@ -2299,6 +2299,71 @@ pub async fn anbo_export_agent_thread(
     .map_err(|e| e.to_string())?
 }
 
+/// The longest reply [`anbo_agent_last_reply`] answers, in characters.
+const LAST_REPLY_CHARS: usize = 2_000;
+
+/// The agent's final answer of its last turn: the last assistant message
+/// after the last prompt. None when the turn wrote no answer, as a scheduled
+/// task that found nothing to do may.
+fn last_reply<'a>(items: impl DoubleEndedIterator<Item = &'a ChatItem>) -> Option<String> {
+    for item in items.rev() {
+        match item.kind {
+            ChatKind::User => return None,
+            ChatKind::Assistant => {
+                let text = item.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let mut reply: String = text.chars().take(LAST_REPLY_CHARS).collect();
+                if text.chars().count() > LAST_REPLY_CHARS {
+                    reply.push('…');
+                }
+                return Some(reply);
+            }
+            ChatKind::Tool | ChatKind::Note => {}
+        }
+    }
+    None
+}
+
+/// The last answer in a session's transcript (round 179): a scheduled task's
+/// notice shows it, and `anbo-browser agent show` prints it. Reads the
+/// transcript's tail the way the thread view does.
+#[tauri::command]
+pub async fn anbo_agent_last_reply(
+    app: tauri::AppHandle,
+    cwd: String,
+    agent: String,
+    session_id: String,
+    account_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let mut reader = ChatReader::for_agent(&agent).ok_or("no chat reader for this agent")?;
+    let account = super::resume::resolve_account_dir(account_dir.as_deref())?;
+    let cwd = authorize_existing_path(
+        &app.state::<WorkspaceRegistry>(),
+        &cwd,
+        &WorkspaceEnv::Local,
+    )?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = transcript_path(&agent, &cwd, &session_id, account.as_deref())
+            .ok_or("exact workspace session not found")?;
+        let (start, _) = tail_start(&path).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        for line in bytes.split(|byte| *byte == b'\n') {
+            if !line.is_empty() {
+                reader.line(line);
+            }
+        }
+        Ok(last_reply(reader.items.iter()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn thread_markdown<'a>(
     title: &str,
     agent: &str,
@@ -2640,6 +2705,38 @@ mod tests {
             text,
             "# Thread: Bug\n\nClaude session abc.\nEarlier messages are left out.\n\n## User\n\nFix the bug\n\n- Read: src/a.ts (failed)\n\n## Claude\n\nDone.\n"
         );
+    }
+
+    #[test]
+    fn the_last_reply_is_the_final_answer_after_the_last_prompt() {
+        let item = |id: &str, kind, text: &str| ChatItem::new(id.into(), kind, text.into(), None);
+        let items = [
+            item("1", ChatKind::User, "check the build"),
+            item("2", ChatKind::Assistant, "Looking."),
+            item("3", ChatKind::Tool, "pnpm build"),
+            item("4", ChatKind::Assistant, "The build passes."),
+            item("5", ChatKind::Note, "/model opus"),
+        ];
+        assert_eq!(
+            last_reply(items.iter()).as_deref(),
+            Some("The build passes.")
+        );
+        // A turn that has not answered yet has no reply, not the one before.
+        let waiting = [
+            item("1", ChatKind::User, "first"),
+            item("2", ChatKind::Assistant, "One."),
+            item("3", ChatKind::User, "second"),
+            item("4", ChatKind::Tool, "ls"),
+        ];
+        assert_eq!(last_reply(waiting.iter()), None);
+        let long = [item(
+            "1",
+            ChatKind::Assistant,
+            &"x".repeat(LAST_REPLY_CHARS + 5),
+        )];
+        let reply = last_reply(long.iter()).unwrap();
+        assert_eq!(reply.chars().count(), LAST_REPLY_CHARS + 1);
+        assert!(reply.ends_with('…'));
     }
 
     fn kinds(batch: &ChatBatch) -> Vec<(ChatKind, String)> {

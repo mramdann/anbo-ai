@@ -18,6 +18,14 @@ export type AgentAutomationMethod =
   | "agent_read"
   | "agent_send"
   | "agent_wait"
+  /** The agent's last answer: anbo-browser agent show and --wait (round 179). */
+  | "agent_reply"
+  /** Scheduled tasks (round 179); schedule_run only from the CLI. */
+  | "schedule_create"
+  | "schedule_list"
+  | "schedule_update"
+  | "schedule_delete"
+  | "schedule_run"
   | TerminalAutomationMethod;
 
 export type AgentAutomationRequest = {

@@ -48,6 +48,7 @@ function baseContext(
     openSpacesOverview: noop,
     openUsage: noop,
     openAgentUsage: noop,
+    openScheduledTasks: noop,
     newSpace: noop,
     switchSpace: noop,
     layoutMode: "free",

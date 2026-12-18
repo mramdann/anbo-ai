@@ -380,6 +380,29 @@ changed rather than as new work.
 There is no agent close tool, deliberately. Ending another agent's session
 stays the user's call, so deliver your instruction and leave the tab alone.
 
+## Scheduled tasks
+
+Scheduled tasks send a prompt later or on a schedule, as the user's own
+Scheduled tasks in Anbo do. `schedule_create {workspace, prompt, schedule}`
+makes one: `schedule` is `{type:"once", at:"2026-12-19T09:30"}` (local time),
+`{type:"daily", time:"09:30", weekdays:[1,2,3,4,5]}` (0 is Sunday; omit
+`weekdays` for every day) or `{type:"interval", everyMinutes:360}`. Called from
+an agent in that workspace, each run continues your own conversation by
+default: the prompt arrives as a new message to you, so write it as the
+instruction you will want then, not as a note to yourself. `freshSession: true`
+starts each later run in a fresh session of your CLI in the same tab. With
+`bindToCurrentThread: false` every run starts a new agent from the workspace's
+launcher (`agent` as `agent_spawn` takes it, `worktree: true` for a worktree of
+its own). `sendMode: "queue"` (the default) waits until the agent is idle;
+`"auto"` joins a turn already running.
+
+Runs happen only while Anbo is open; one missed while it was closed runs once
+when it opens again. A run still going when the next is due makes that one
+skip. The user sees every task in Scheduled tasks, is told when an agent made
+one, and may change or delete it, so call `schedule_list` before
+`schedule_update` or `schedule_delete`, and only change tasks you were asked to
+or made yourself. Do not schedule work the user did not ask for.
+
 ## Skills
 
 `skills_list` gives every skill in this workspace with a one-line description

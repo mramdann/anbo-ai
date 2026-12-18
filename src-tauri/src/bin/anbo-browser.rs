@@ -10,6 +10,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 // Kept out of src/bin itself: the Tauri bundler takes every file there for a
 // binary of its own, whatever autobins says.
+#[path = "anbo-browser/agent_cli.rs"]
+mod agent_cli;
 #[cfg(windows)]
 #[path = "anbo-browser/browser_native_host.rs"]
 mod browser_native_host;
@@ -98,6 +100,11 @@ pub struct BrowserError {
 }
 
 fn descriptor_path() -> Option<PathBuf> {
+    // Another Anbo than the installed one, such as a development build: the
+    // path of its instance.json (round 179).
+    if let Some(path) = std::env::var_os("ANBO_INSTANCE").map(PathBuf::from) {
+        return path.exists().then_some(path);
+    }
     let local_data = dirs::data_local_dir()?;
     let path = local_data
         .join("com.anbo.desktop")
@@ -287,6 +294,15 @@ async fn run_cli(args: Vec<String>) {
         run_mcp_stdio().await;
         return;
     }
+    if matches!(subcommand, "agent" | "task")
+        && (args.len() == 2
+            || args[2..]
+                .iter()
+                .any(|a| matches!(a.as_str(), "--help" | "-h" | "help")))
+    {
+        print!("{}", agent_cli::usage());
+        return;
+    }
 
     let is_json = args.iter().any(|a| a == "--json");
     let desc = match read_descriptor() {
@@ -303,6 +319,10 @@ async fn run_cli(args: Vec<String>) {
             exit(code);
         }
     };
+
+    if matches!(subcommand, "agent" | "task") {
+        exit(agent_cli::run(&desc, subcommand, &args[2..]).await);
+    }
 
     let (method, params) = match parse_cli_args(subcommand, &args[2..]) {
         Ok(res) => res,
@@ -363,6 +383,8 @@ fn print_usage() {
     eprintln!("  wait --tab <id> --text \"msg\" [--timeout 10000]");
     eprintln!("  screenshot --tab <id> [--context <task>] [--label <step>] [--workspace <root>]");
     eprintln!("  mcp --stdio                           Run Model Context Protocol stdio server");
+    eprintln!("  agent list|start|send|wait|show|read  Drive agents (anbo-browser agent --help)");
+    eprintln!("  task list|run|enable|disable|delete   Scheduled tasks of the workspace");
 }
 
 fn parse_cli_args(subcommand: &str, args: &[String]) -> Result<(String, Value), String> {
