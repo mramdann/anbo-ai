@@ -71,33 +71,6 @@ function useModelMarks(models: ModelChoice[]) {
   return { favorites, fresh, toggle };
 }
 
-const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
-
-/** The effort as T3 draws it: bars that fill up to the level. */
-export function EffortBars({ effort }: { effort: string }) {
-  const level = EFFORT_ORDER.indexOf(effort);
-  if (level < 0) return <span>{effortLabel(effort)}</span>;
-  return (
-    <span
-      role="img"
-      aria-label={`Effort ${effortLabel(effort)}`}
-      title={`Effort: ${effortLabel(effort)}`}
-      className="inline-flex h-3 items-end gap-[2px]"
-    >
-      {EFFORT_ORDER.map((name, at) => (
-        <span
-          key={name}
-          style={{ height: `${4 + at * 2}px` }}
-          className={cn(
-            "w-[3px] rounded-[1px]",
-            at <= level ? "bg-foreground/80" : "bg-muted-foreground/30",
-          )}
-        />
-      ))}
-    </span>
-  );
-}
-
 /**
  * The model and effort chip of a thread's composer and its picker, laid out
  * as T3's: models with a search on the left, the chosen model's reasoning
@@ -204,7 +177,11 @@ export function ModelPicker({
       >
         <AgentIcon agent={agent} size={13} />
         <span className="min-w-0 truncate text-foreground/90">{label}</span>
-        {effort ? <EffortBars effort={effort} /> : null}
+        {effort ? (
+          <span className="shrink-0 text-muted-foreground">
+            · {effortLabel(effort)}
+          </span>
+        ) : null}
         <HugeiconsIcon icon={ArrowDown01Icon} size={11} />
       </button>
       {open && claude ? (
@@ -505,7 +482,6 @@ function ClaudePicker({
                     }}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-chrome hover:bg-accent/60"
                   >
-                    <EffortBars effort={level} />
                     <span className="flex-1">
                       {EFFORT_LABELS[level] ?? level}
                     </span>
