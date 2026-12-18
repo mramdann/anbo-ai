@@ -223,7 +223,7 @@ export const EditorPane = memo(
           warnedNoLspRef.current = true;
           toast.warning("Format on save skipped", {
             description:
-              "No active language server for this file. Enable one in the statusbar, or pick an external formatter in Settings.",
+              "No active language server for this file. Enable one from the title bar, or pick an external formatter in Settings.",
           });
         }
       }

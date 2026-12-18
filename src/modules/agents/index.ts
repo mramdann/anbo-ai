@@ -1,7 +1,7 @@
 export { AgentNotificationsBridge } from "./components/AgentNotificationsBridge";
 export {
   AgentsPanel,
-  AgentsRailBadge,
+  AgentsWaitingBadge,
   type LeafThread,
 } from "./components/AgentsPanel";
 export { NotificationBell } from "./components/NotificationBell";

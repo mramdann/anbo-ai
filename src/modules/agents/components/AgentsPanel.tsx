@@ -960,7 +960,12 @@ export function AgentsPanel({
 }
 
 /** How many agents in these tabs wait for the user, on the rail's button. */
-export function AgentsRailBadge({ tabIds }: { tabIds: ReadonlySet<number> }) {
+/** How many agents of the workspace wait for the user, beside Agents. */
+export function AgentsWaitingBadge({
+  tabIds,
+}: {
+  tabIds: ReadonlySet<number>;
+}) {
   const count = useAgentStore((s) => {
     let waiting = 0;
     for (const session of Object.values(s.sessions)) {
@@ -971,7 +976,7 @@ export function AgentsRailBadge({ tabIds }: { tabIds: ReadonlySet<number> }) {
   });
   if (count === 0) return null;
   return (
-    <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-semibold leading-none tabular-nums text-primary-foreground">
+    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
       {count > 9 ? "9+" : count}
     </span>
   );

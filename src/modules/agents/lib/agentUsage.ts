@@ -138,7 +138,7 @@ export function limitWindowLabel(minutes: number): string {
 }
 
 /**
- * The short form of an agent's usage, as the status bar meter and the agents
+ * The short form of an agent's usage, as the title bar meter and the agents
  * list show it: the context now, the cost at API prices, and the plan limit
  * closest to running out. Empty when nothing has been counted yet.
  */

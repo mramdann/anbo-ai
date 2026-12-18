@@ -13,6 +13,7 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
   DropdownMenuTrigger,
@@ -24,6 +25,8 @@ import {
 } from "@/components/ui/popover";
 import { WindowControls } from "@/components/WindowControls";
 import { IS_MAC, KEY_SEP, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
+import { useChatStore } from "@/modules/ai";
+import { AiOpenButton } from "@/modules/ai/components/AiOpenButton";
 import { NotificationBell } from "@/modules/agents";
 import { AgentLauncherPanel } from "@/modules/agents/components/AgentLauncherPanel";
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
@@ -45,7 +48,6 @@ import {
   Calendar03Icon,
   CommandIcon,
   ComputerTerminal01Icon,
-  GitBranchIcon,
   MoreHorizontalIcon,
   Notification01Icon,
   Settings01Icon,
@@ -86,11 +88,15 @@ type Props = {
   onShowBrowserTab: (tabId: number) => void;
   onCloseBrowserTab: (tabId: number) => void;
   onNewBrowserTab: () => number;
-  /** The workspace's git branch, or null outside a repository. */
-  branch: string | null;
-  changedCount: number;
-  onOpenSourceControl: () => void;
   onLaunchAgents: (request: AgentLaunchRequest) => void;
+  /** The sidebar shows: its button reads as pressed. */
+  sidebarOpen: boolean;
+  /** Where you are after the workspace: the thread, or the folder or file. */
+  context: ReactNode;
+  /** The focused agent's usage, when it has one. */
+  meter: ReactNode;
+  /** Opens or closes the built-in AI agent's panel. */
+  onToggleAi: () => void;
 };
 
 const ICON_BUTTON =
@@ -146,6 +152,7 @@ function MoreMenu({
   voiceVisible,
   onToggleVoice,
   onOpenSettings,
+  version,
 }: {
   onOpenCommandPalette: () => void;
   onToggleSidebar: () => void;
@@ -154,6 +161,7 @@ function MoreMenu({
   voiceVisible: boolean;
   onToggleVoice: () => void;
   onOpenSettings: () => void;
+  version: string | null;
 }) {
   const pending = useRef<(() => void) | null>(null);
   const kPalette = useShortcutLabel("commandPalette.open", KEY_SEP);
@@ -231,6 +239,11 @@ function MoreMenu({
           Settings
           <DropdownMenuShortcut>{kSettings}</DropdownMenuShortcut>
         </DropdownMenuItem>
+        {version ? (
+          <DropdownMenuLabel className="pt-1.5 pb-1 text-[11px] font-normal text-muted-foreground">
+            Anbo v{version}
+          </DropdownMenuLabel>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -302,11 +315,12 @@ const openBrowsers = EXTERNAL_BROWSERS_ENABLED
   : null;
 
 /**
- * The title bar (round 167's calm arrangement): where you are on the left
- * (workspace, branch, changed files), and on the right only search, the
- * agent launcher and one menu. The notification bell and the Chrome and
- * Edge menu show themselves while something waits; otherwise they open from
- * the menu.
+ * The title bar (round 183, as T3): the sidebar's button, then where you are
+ * (workspace, then the thread or the folder and file). On the right: the
+ * agent's usage, search, the agent launcher, the built-in AI agent and one
+ * menu. The notification bell and the Chrome and Edge menu show themselves
+ * while something waits; otherwise they open from the menu. The branch and
+ * the Task Manager sit at the sidebar's foot.
  */
 export function Header({
   onToggleSidebar,
@@ -325,13 +339,14 @@ export function Header({
   onShowBrowserTab,
   onCloseBrowserTab,
   onNewBrowserTab,
-  branch,
-  changedCount,
-  onOpenSourceControl,
   onLaunchAgents,
+  sidebarOpen,
+  context,
+  meter,
+  onToggleAi,
 }: Props) {
-  // The mark doubles as the one place the running version is a hover away.
-  // Outside Tauri (tests, a plain browser) there is no version to ask for.
+  // The menu's foot names the running version. Outside Tauri (tests, a
+  // plain browser) there is no version to ask for.
   const [version, setVersion] = useState<string | null>(null);
   useEffect(() => {
     void getVersion()
@@ -339,6 +354,8 @@ export function Header({
       .catch(() => {});
   }, []);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const aiOpen = useChatStore((s) => s.panelOpen);
+  const kSidebar = useShortcutLabel("sidebar.toggle", KEY_SEP);
 
   return (
     <div
@@ -347,43 +364,21 @@ export function Header({
         IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"
       }`}
     >
-      {/* Left: the mark, then where you are. The mark is part of the drag
-          handle, so the corner still moves the window. */}
-      <div className="flex min-w-0 items-center gap-1.5" data-tauri-drag-region>
-        <span
-          data-tauri-drag-region
-          title={version ? `Anbo v${version}` : "Anbo"}
-          className="flex size-6 shrink-0 items-center justify-center"
+      {/* Left: the sidebar's button, then where you are. */}
+      <div className="flex min-w-0 items-center gap-1" data-tauri-drag-region>
+        <Button
+          variant="ghost"
+          size="icon"
+          className={`${ICON_BUTTON} aria-pressed:text-foreground`}
+          onClick={onToggleSidebar}
+          aria-label="Toggle sidebar"
+          aria-pressed={sidebarOpen}
+          title={kSidebar ? `Toggle sidebar · ${kSidebar}` : "Toggle sidebar"}
         >
-          <img
-            src="/logo.svg"
-            alt="Anbo"
-            draggable={false}
-            className="pointer-events-none size-[18px] rounded-[5px]"
-          />
-        </span>
+          <HugeiconsIcon icon={SidebarLeftIcon} size={15} strokeWidth={1.75} />
+        </Button>
         {spaceSwitcher}
-        {branch ? (
-          <button
-            type="button"
-            onClick={onOpenSourceControl}
-            title="Source Control"
-            className="flex h-6 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-chrome text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            <HugeiconsIcon
-              icon={GitBranchIcon}
-              size={13}
-              strokeWidth={1.75}
-              className="shrink-0"
-            />
-            <span className="truncate">{branch}</span>
-            {changedCount > 0 ? (
-              <span className="shrink-0 tabular-nums text-muted-foreground/80">
-                · {changedCount} changed
-              </span>
-            ) : null}
-          </button>
-        ) : null}
+        {context}
         {/* Nothing about an update is needed to draw the app, so it arrives
             after the first paint rather than in the startup bundle. */}
         <Suspense fallback={null}>
@@ -399,6 +394,7 @@ export function Header({
       {/* Right: search (an icon until it is used), the launcher, and one
           menu for the rest. */}
       <div className="flex shrink-0 items-center gap-1" data-tauri-drag-region>
+        {meter}
         <SearchInline
           ref={searchRef}
           target={searchTarget}
@@ -417,6 +413,7 @@ export function Header({
             />
           </Suspense>
         ) : null}
+        <AiOpenButton open={aiOpen} onToggle={onToggleAi} />
         <NotificationBell
           quiet
           open={notificationsOpen}
@@ -434,6 +431,7 @@ export function Header({
           voiceVisible={voiceVisible}
           onToggleVoice={onToggleVoice}
           onOpenSettings={onOpenSettings}
+          version={version}
         />
       </div>
 

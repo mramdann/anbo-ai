@@ -10,8 +10,8 @@ const view = read("UsageDialog.tsx");
 describe("the Task Manager", () => {
   it("is called Task Manager wherever the user reads its name", () => {
     expect(view).toMatch(/Task Manager\s+<\/DialogTitle>/);
-    expect(read("../statusbar/StatusBar.tsx")).toContain(
-      "<span>Task Manager</span>",
+    expect(read("../sidebar/SidebarFooter.tsx")).toContain(
+      'aria-label="Task Manager"',
     );
     expect(read("../command-palette/commands.ts")).toContain(
       'title: "Task Manager: Memory and CPU by workspace"',

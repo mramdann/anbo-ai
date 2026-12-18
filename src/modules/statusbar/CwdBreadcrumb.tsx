@@ -25,21 +25,23 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { DENSE_MENU, DENSE_MENU_ICON, DENSE_MENU_ITEM } from "./lib/denseMenu";
-import { segmentsFromCwd } from "./lib/pathUtils";
+import { segmentsBelow, segmentsFromCwd } from "./lib/pathUtils";
 
-// One chip per path segment, on the status bar's own 11px scale: a hairline
-// border, 20px tall, so the row reads as a path rather than a row of pills.
+// One quiet button per path segment, on the title bar's scale: no border,
+// so the row reads as a path rather than a row of pills.
 const CHIP =
-  "inline-flex h-5 items-center gap-1 rounded-md border border-border/60 px-1.5 text-[11px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
+  "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-chrome leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
 // No gap of its own: the chevron box between two chips is all the room
 // they get.
-const LIST = "gap-0 text-[11px] sm:gap-0";
+const LIST = "flex-nowrap gap-0 text-chrome sm:gap-0";
 
 type Props = {
   cwd: string | null;
   filePath?: string | null;
   home: string | null;
   onCd: (path: string) => void;
+  /** The workspace folder: a path inside it shows from below it on. */
+  root?: string | null;
 };
 
 function dirname(path: string): string {
@@ -48,12 +50,15 @@ function dirname(path: string): string {
   return path.slice(0, i);
 }
 
-export function CwdBreadcrumb({ cwd, filePath, home, onCd }: Props) {
+export function CwdBreadcrumb({ cwd, filePath, home, onCd, root }: Props) {
+  const segmentsOf = (path: string) =>
+    (root ? segmentsBelow(path, root, home) : null) ??
+    segmentsFromCwd(path, home);
   // File mode: dir segments navigate; filename is the terminal leaf.
   if (filePath) {
     const dir = dirname(filePath);
     const name = lastPathPart(filePath);
-    const segments = segmentsFromCwd(dir, home);
+    const segments = segmentsOf(dir);
     const first = segments[0];
     const middle = segments.slice(1);
     return (
@@ -79,7 +84,7 @@ export function CwdBreadcrumb({ cwd, filePath, home, onCd }: Props) {
             </span>
           ))}
           <BreadcrumbItem>
-            <BreadcrumbPage className="px-1 text-[11px] text-foreground">
+            <BreadcrumbPage className="px-1 text-chrome text-foreground">
               {name}
             </BreadcrumbPage>
           </BreadcrumbItem>
@@ -90,11 +95,13 @@ export function CwdBreadcrumb({ cwd, filePath, home, onCd }: Props) {
 
   if (!cwd) {
     return (
-      <span className="text-[11px] text-muted-foreground/70">no directory</span>
+      <span className="text-chrome text-muted-foreground/70">no directory</span>
     );
   }
 
-  const segments = segmentsFromCwd(cwd, home);
+  const segments = segmentsOf(cwd);
+  // At the workspace folder itself: the workspace's name says it all.
+  if (segments.length === 0) return null;
   const current = segments[segments.length - 1];
   const parents = segments.slice(0, -1);
 
@@ -200,7 +207,7 @@ function CurrentSegmentDropdown({
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <BreadcrumbPage className="flex h-5 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] leading-none text-foreground hover:bg-accent">
+        <BreadcrumbPage className="flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-chrome leading-none text-foreground hover:bg-accent">
           {label === "~" ? (
             <>
               <HugeiconsIcon

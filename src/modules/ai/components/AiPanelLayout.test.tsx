@@ -9,8 +9,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (relative: string) =>
   readFileSync(path.join(here, relative), "utf8");
 
-describe("the status bar's AI switch", () => {
-  it("says whether the panel is open and names the shortcut", () => {
+describe("the title bar's AI switch", () => {
+  it("says whether the panel is open", () => {
     const closed = renderToStaticMarkup(
       <AiOpenButton open={false} onToggle={() => {}} />,
     );
@@ -19,10 +19,9 @@ describe("the status bar's AI switch", () => {
     );
 
     expect(closed).toContain('aria-pressed="false"');
-    expect(closed).toContain('title="Open AI agent"');
+    expect(closed).toContain('aria-label="Open AI agent"');
     expect(open).toContain('aria-pressed="true"');
-    expect(open).toContain('title="Close AI agent"');
-    expect(open).toContain("<kbd");
+    expect(open).toContain('aria-label="Close AI agent"');
   });
 });
 
@@ -35,9 +34,9 @@ describe("where the built-in AI lives", () => {
       dock.split("\n").filter((line) => line.includes('from "./AiPanel"')),
     ).toEqual(['import type { AiPanelProps } from "./AiPanel";']);
 
-    const statusBar = read("../../statusbar/StatusBar.tsx");
-    expect(statusBar).not.toContain("AiComposerControls");
-    expect(statusBar).not.toContain("AiPanel");
+    const header = read("../../header/Header.tsx");
+    expect(header).not.toContain("AiComposerControls");
+    expect(header).not.toContain("AiPanel");
   });
 
   it("is docked in the layout, never a fixed layer over the workspace", () => {

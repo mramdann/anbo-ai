@@ -23,7 +23,7 @@ import {
   type AgentLaunchRequest,
   AgentNotificationsBridge,
   AgentsPanel,
-  AgentsRailBadge,
+  AgentsWaitingBadge,
   agentMcpFlavour,
   buildAgentForkCommand,
   buildAgentLaunchCommand,
@@ -164,8 +164,9 @@ import {
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  SidebarFooter,
   SidebarPanel,
-  SidebarRail,
+  SidebarTabs,
   useSidebarPanel,
 } from "@/modules/sidebar";
 import {
@@ -197,7 +198,8 @@ import {
   warmTerminalLeaves,
 } from "@/modules/spaces/lib/pauseSpace";
 import { isSerializableTab } from "@/modules/spaces/lib/serialize";
-import { StatusBar } from "@/modules/statusbar";
+import { HeaderContext } from "@/modules/header/HeaderContext";
+import { AgentUsageMeter, WorkspaceEnvSelector } from "@/modules/statusbar";
 import {
   flushWorkspaceLayoutNow,
   labelFor,
@@ -4018,6 +4020,7 @@ export default function App() {
       onMoveTabToSpace={handleMoveTab}
       onReorderTab={handleReorderTab}
       onReorderSpaces={(ids) => useSpaces.getState().reorder(ids)}
+      footer={<WorkspaceEnvSelector onSelect={handleWorkspaceChange} />}
     />
   );
 
@@ -4383,23 +4386,33 @@ export default function App() {
                   onShowBrowserTab={showBrowserTab}
                   onCloseBrowserTab={closeTab}
                   onNewBrowserTab={newBlankBrowserTab}
-                  branch={sourceControl.status?.branch ?? null}
-                  changedCount={sourceControl.changedCount}
-                  onOpenSourceControl={() => showSidebarView("source-control")}
                   onLaunchAgents={launchAgentGroup}
+                  sidebarOpen={!sidebarCollapsed}
+                  context={
+                    <HeaderContext
+                      tab={activeTab ?? null}
+                      root={activeSpaceRoot}
+                      cwd={activeCwd}
+                      filePath={activeFilePath ?? null}
+                      home={home}
+                      onCd={sendCd}
+                    />
+                  }
+                  meter={
+                    <AgentUsageMeter
+                      leafId={
+                        activeTab?.kind === "terminal"
+                          ? activeTab.activeLeafId
+                          : null
+                      }
+                      onOpen={() => setAgentUsageOpen(true)}
+                    />
+                  }
+                  onToggleAi={togglePanelAndFocus}
                 />
               )}
 
               <main className="zoom-content flex min-h-0 flex-1">
-                {!zenMode && (
-                  <SidebarRail
-                    activeView={sidebarView}
-                    collapsed={sidebarCollapsed}
-                    onSelectView={cycleSidebarView}
-                    changedCount={sourceControl.changedCount}
-                    agentsBadge={<AgentsRailBadge tabIds={spaceTabIds} />}
-                  />
-                )}
                 <ResizablePanelGroup
                   orientation="horizontal"
                   className="min-h-0 min-w-0 flex-1"
@@ -4423,6 +4436,14 @@ export default function App() {
                     collapsedSize={0}
                   >
                     <div className="flex h-full min-h-0 flex-col border-r border-border/60 bg-card">
+                      <SidebarTabs
+                        activeView={sidebarView}
+                        onSelectView={showSidebarView}
+                        changedCount={sourceControl.changedCount}
+                        agentsBadge={
+                          <AgentsWaitingBadge tabIds={spaceTabIds} />
+                        }
+                      />
                       <div
                         key={sidebarView}
                         className="min-h-0 flex-1 anbo-panel-in"
@@ -4473,6 +4494,14 @@ export default function App() {
                           />
                         )}
                       </div>
+                      <SidebarFooter
+                        branch={sourceControl.status?.branch ?? null}
+                        changedCount={sourceControl.changedCount}
+                        onOpenChanges={() => showSidebarView("source-control")}
+                        onOpenScheduledTasks={() => openScheduledTasks()}
+                        onOpenTaskManager={() => setUsageOpen(true)}
+                        onOpenSettings={() => void openSettingsWindow()}
+                      />
                     </div>
                   </SidebarPanel>
                   <ResizableHandle withHandle />
@@ -4665,27 +4694,6 @@ export default function App() {
                   />
                 ) : null}
               </main>
-
-              {!zenMode && (
-                <StatusBar
-                  cwd={activeCwd}
-                  filePath={activeFilePath}
-                  home={home}
-                  onCd={sendCd}
-                  onWorkspaceChange={handleWorkspaceChange}
-                  onToggleAi={togglePanelAndFocus}
-                  privateActive={
-                    activeTab?.kind === "terminal" && activeTab.private === true
-                  }
-                  onOpenUsage={() => setUsageOpen(true)}
-                  agentLeafId={
-                    activeTab?.kind === "terminal"
-                      ? activeTab.activeLeafId
-                      : null
-                  }
-                  onOpenAgentUsage={() => setAgentUsageOpen(true)}
-                />
-              )}
 
               <AgentNotificationsBridge
                 tabs={tabs}

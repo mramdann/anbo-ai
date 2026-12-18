@@ -17,7 +17,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { InlineRename } from "./components/InlineRename";
 import { type SpaceRunState, spaceRunState } from "./lib/pauseSpace";
@@ -42,6 +42,8 @@ type Props = {
     edge: "top" | "bottom",
   ) => void;
   onReorderSpaces: (orderedIds: string[]) => void;
+  /** Beside "New space": the workspace's environment (Windows or WSL). */
+  footer?: ReactNode;
 };
 
 type Edge = "top" | "bottom";
@@ -85,6 +87,7 @@ export function SpaceSwitcher({
   onMoveTabToSpace,
   onReorderTab,
   onReorderSpaces,
+  footer,
 }: Props) {
   const spaces = useSpaces((s) => s.spaces);
   const activeId = useSpaces((s) => s.activeId);
@@ -300,15 +303,16 @@ export function SpaceSwitcher({
             />
           ))}
         </div>
-        <div className="mt-1.5 border-t border-border/60 pt-1.5">
+        <div className="mt-1.5 flex items-center gap-1 border-t border-border/60 pt-1.5">
           <button
             type="button"
             onClick={onNewSpace}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
           >
             <HugeiconsIcon icon={PlusSignIcon} size={15} strokeWidth={1.75} />
             <span className="flex-1">New space</span>
           </button>
+          {footer}
         </div>
       </PopoverContent>
       {overlay &&

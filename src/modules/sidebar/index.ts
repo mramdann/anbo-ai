@@ -1,5 +1,6 @@
 export { SidebarPanel } from "./SidebarPanel";
-export { SidebarRail } from "./SidebarRail";
+export { SidebarFooter } from "./SidebarFooter";
+export { SidebarTabs } from "./SidebarTabs";
 export { isSidebarView, type SidebarViewId } from "./types";
 export {
   SIDEBAR_MAX_WIDTH,

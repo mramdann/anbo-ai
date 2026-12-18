@@ -1,1 +1,2 @@
-export { StatusBar } from "./StatusBar";
+export { AgentUsageMeter } from "./AgentUsageMeter";
+export { WorkspaceEnvSelector } from "./WorkspaceEnvSelector";

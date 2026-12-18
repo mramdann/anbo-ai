@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { segmentsFromCwd } from "./pathUtils";
+import { segmentsBelow, segmentsFromCwd } from "./pathUtils";
 
 function shape(cwd: string, home: string | null) {
   return segmentsFromCwd(cwd, home).map((s) => ({
@@ -64,5 +64,29 @@ describe("segmentsFromCwd", () => {
     expect(shape("/", null)).toEqual([
       { label: "/", fullPath: "/", isHome: false },
     ]);
+  });
+});
+
+describe("segmentsBelow", () => {
+  it("keeps only the folders below the workspace, whatever the case or slashes", () => {
+    const below = segmentsBelow(
+      "D:\\Work\\anbo\\src\\app",
+      "d:/work/anbo/",
+      null,
+    );
+    expect(below?.map((s) => s.label)).toEqual(["src", "app"]);
+    expect(below?.[1]?.fullPath).toBe("D:/Work/anbo/src/app");
+  });
+
+  it("is empty at the workspace itself and null outside it", () => {
+    expect(
+      segmentsBelow("/Users/me/anbo", "/Users/me/anbo", "/Users/me"),
+    ).toEqual([]);
+    expect(
+      segmentsBelow("/Users/me/other", "/Users/me/anbo", "/Users/me"),
+    ).toBeNull();
+    expect(
+      segmentsBelow("/Users/me/anbo-two", "/Users/me/anbo", null),
+    ).toBeNull();
   });
 });

@@ -46,3 +46,20 @@ export function segmentsFromCwd(cwd: string, home: string | null): Segment[] {
   }
   return segments;
 }
+
+/**
+ * The segments of `path` below the workspace folder `root`, which the title
+ * bar names already; null when the path is not inside it. Compared without
+ * case, as Windows names folders.
+ */
+export function segmentsBelow(
+  path: string,
+  root: string,
+  home: string | null,
+): Segment[] | null {
+  const key = (p: string) => normalize(p).replace(/\/+$/, "").toLowerCase();
+  const all = segmentsFromCwd(path, home);
+  const top = key(root);
+  const index = all.findIndex((segment) => key(segment.fullPath) === top);
+  return index < 0 ? null : all.slice(index + 1);
+}

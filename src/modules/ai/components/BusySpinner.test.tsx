@@ -13,10 +13,23 @@ describe("the working agent's spinner", () => {
     const spokes = [...markup.matchAll(/<path[^>]*>/g)].map((hit) => hit[0]);
 
     expect(spokes).toHaveLength(8);
-    const opacities = spokes.map((spoke) => spoke.match(/opacity="([^"]+)"/)?.[1]);
+    const opacities = spokes.map(
+      (spoke) => spoke.match(/opacity="([^"]+)"/)?.[1],
+    );
     expect(new Set(opacities).size).toBe(8);
-    const angles = spokes.map((spoke) => spoke.match(/transform="rotate\((-?\d+) 12 12\)"/)?.[1]);
-    expect(angles).toEqual(["0", "-45", "-90", "-135", "-180", "-225", "-270", "-315"]);
+    const angles = spokes.map(
+      (spoke) => spoke.match(/transform="rotate\((-?\d+) 12 12\)"/)?.[1],
+    );
+    expect(angles).toEqual([
+      "0",
+      "-45",
+      "-90",
+      "-135",
+      "-180",
+      "-225",
+      "-270",
+      "-315",
+    ]);
     expect(markup).toContain('role="status"');
     expect(markup).toContain("anbo-turn");
     expect(markup).toContain("size-3");
@@ -26,7 +39,12 @@ describe("the working agent's spinner", () => {
   // These stand for as long as the agent works: minutes. A smooth rotation
   // there draws the window at the display rate the whole time.
   it("is what the agent's long-standing indicators use, not a rotating icon", () => {
-    const longStanding = ["AiPanel.tsx", "AiChat.tsx", "TodoStrip.tsx", "AgentStatusPill.tsx"];
+    const longStanding = [
+      "AiPanel.tsx",
+      "AiChat.tsx",
+      "TodoStrip.tsx",
+      "AiOpenButton.tsx",
+    ];
     for (const name of longStanding) {
       const source = readFileSync(path.join(here, name), "utf8");
       expect(source, name).toContain("BusySpinner");
