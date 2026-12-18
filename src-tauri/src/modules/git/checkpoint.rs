@@ -343,6 +343,22 @@ fn big_untracked(
     Ok(big)
 }
 
+/// A copy of the user's index with its own modified time: git trusts a
+/// file's times only for entries older than their index file, and reads
+/// the rest again. A copy dated now (Linux's copy) would make git trust an
+/// edit of the same size made within the second of the last index write.
+fn copy_index(real: &Path, copy: &Path) -> Result<()> {
+    std::fs::copy(real, copy).map_err(GitError::Io)?;
+    let modified = std::fs::metadata(real)
+        .and_then(|meta| meta.modified())
+        .map_err(GitError::Io)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(copy)
+        .and_then(|file| file.set_modified(modified))
+        .map_err(GitError::Io)
+}
+
 /// The tree of everything git would track in the checkout now. The user's
 /// index is copied, not used: its file times spare git from reading every
 /// tracked file again, and what it has staged stays as it is.
@@ -359,9 +375,7 @@ fn snapshot(ws: &WorkspaceEnv, top: &ResolvedGitDirectory) -> Result<Snapshot> {
         }
     });
     match real.filter(|path| path.is_file()) {
-        Some(real) => {
-            std::fs::copy(&real, &index.0).map_err(GitError::Io)?;
-        }
+        Some(real) => copy_index(&real, &index.0)?,
         None => {
             if let Some(head) = &head {
                 git(
@@ -1146,6 +1160,26 @@ mod tests {
     }
 
     #[test]
+    fn the_index_copy_keeps_the_index_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("index");
+        std::fs::write(&real, b"DIRC").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(3_600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&real)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let copy = tmp.path().join("copy");
+        copy_index(&real, &copy).unwrap();
+        let kept = std::fs::metadata(&copy).unwrap().modified().unwrap();
+        let gap = kept.duration_since(old).unwrap_or_else(|e| e.duration());
+        assert!(gap < std::time::Duration::from_secs(1), "{gap:?}");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"DIRC");
+    }
+
+    #[test]
     fn name_status_tells_what_goes_back_and_what_goes() {
         let plan = parse_name_status(b"M\0a.txt\0A\0new.txt\0D\0gone.txt\0T\0link\0");
         assert_eq!(plan.absent_now, vec!["gone.txt".to_string()]);
@@ -1200,6 +1234,10 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         git_in(&repo, &["init", "-q", "-b", "main"]);
         git_in(&repo, &["config", "core.autocrlf", "false"]);
+        // Whole seconds only, as git built without nanosecond times (Linux
+        // CI) compares: an edit of the same size within the second of the
+        // last index write must still be seen.
+        git_in(&repo, &["config", "core.checkStat", "minimal"]);
         std::fs::write(repo.join("a.txt"), "one\n").unwrap();
         std::fs::write(repo.join("gone.txt"), "keep me\n").unwrap();
         std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
