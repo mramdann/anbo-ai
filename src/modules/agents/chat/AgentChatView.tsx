@@ -7,8 +7,9 @@ import {
 import { cn } from "@/lib/utils";
 import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
+import { REMOTE_SCREEN_EVENT, remoteForward } from "@/modules/remote/forward";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
-import { readTerminalScreen } from "@/modules/terminal";
+import { readTerminalScreen } from "@/modules/terminal/lib/terminalBridge";
 import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
   ComputerTerminal01Icon,
@@ -433,7 +434,8 @@ function ThreadHeader({
         {name}
       </span>
       <ThreadTitle threadKeyValue={key} autoTitle={info?.title} />
-      <span className="shrink-0 text-chrome text-muted-foreground">
+      {/* On a phone-wide thread the composer names the model. */}
+      <span className="hidden shrink-0 text-chrome text-muted-foreground @[30rem]/thread:inline">
         {displayAgent(agent)}
         {label ? ` · ${label}` : ""}
         {effort ? ` ${effortLabel(effort)}` : ""}
@@ -443,7 +445,7 @@ function ThreadHeader({
       </span>
       {worktree ? (
         <span
-          className="inline-flex max-w-56 shrink-0 items-center gap-1 rounded bg-primary/10 px-1 text-note text-primary"
+          className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded bg-primary/10 px-1 text-note text-primary @[30rem]/thread:max-w-56"
           title={`Own worktree: ${worktree.path}\nBranch ${branch}${worktree.baseBranch ? `, from ${worktree.baseBranch}` : ""}${worktree.base ? ` at ${worktree.base.slice(0, 8)}` : ""}`}
         >
           <HugeiconsIcon icon={GitBranchIcon} size={11} className="shrink-0" />
@@ -489,9 +491,10 @@ function ThreadHeader({
               : "Continued"}
         </span>
       ) : null}
+      <span aria-hidden className="min-w-0 flex-1" />
       {usageText ? (
         <span
-          className="ml-auto hidden min-w-0 cursor-default truncate text-note text-muted-foreground @[34rem]/thread:inline"
+          className="hidden min-w-0 cursor-default truncate text-note text-muted-foreground @[34rem]/thread:inline"
           title={usage ? usageDetail(usage, Date.now()) : undefined}
         >
           {usageText}
@@ -502,10 +505,8 @@ function ThreadHeader({
         onClick={onFind}
         aria-label="Find in this thread"
         title="Find in this thread (Ctrl+F)"
-        className={cn(
-          "grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
-          !usageText && "ml-auto",
-        )}
+        // Narrower than this, Find is in the thread's ⋯ menu.
+        className="hidden size-6 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground @[30rem]/thread:grid"
       >
         <HugeiconsIcon icon={Search01Icon} size={13} />
       </button>
@@ -515,7 +516,7 @@ function ThreadHeader({
         aria-label={view.label}
         title={`${view.label}. Click for: ${TOOL_VIEWS.find((entry) => entry.view === view.next)?.label}`}
         className={cn(
-          "grid size-6 shrink-0 place-items-center rounded-md hover:bg-accent hover:text-foreground",
+          "hidden size-6 shrink-0 place-items-center rounded-md hover:bg-accent hover:text-foreground @[30rem]/thread:grid",
           toolView === "all" ? "text-muted-foreground" : "text-primary",
         )}
       >
@@ -558,11 +559,12 @@ function ThreadHeader({
       <button
         type="button"
         onClick={onShowTerminal}
+        aria-label="Show this agent's terminal"
         title="Show this agent's terminal"
         className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-chrome text-muted-foreground hover:bg-accent hover:text-foreground"
       >
         <HugeiconsIcon icon={ComputerTerminal01Icon} size={13} />
-        Terminal
+        <span className="hidden @[34rem]/thread:inline">Terminal</span>
       </button>
       <ThreadMenuButton target={target} onFind={onFind} />
     </div>
@@ -1215,6 +1217,13 @@ export default function AgentChatView(props: Props) {
     });
 
   const showTerminal = () => {
+    if (remoteForward()) {
+      // The remote page has no terminal: it shows the agent's screen.
+      window.dispatchEvent(
+        new CustomEvent(REMOTE_SCREEN_EVENT, { detail: { leafId } }),
+      );
+      return;
+    }
     showTerminalFor(leafId, true);
     // The answer is typed there, so the terminal takes the keys.
     requestAnimationFrame(() => {
@@ -1594,14 +1603,19 @@ function useStableRun(cwd: string | null, leafId: number) {
   const where = useRef({ cwd, leafId });
   where.current = { cwd, leafId };
   return useMemo(
-    () => (command: string) => {
-      void runInTerminalBeside(
-        command,
-        where.current.cwd,
-        where.current.leafId,
-      );
-      return true;
-    },
+    // A command from the chat runs on this computer only when the user is
+    // at it, never from the remote page (round 180).
+    () =>
+      remoteForward()
+        ? (false as const)
+        : (command: string) => {
+            void runInTerminalBeside(
+              command,
+              where.current.cwd,
+              where.current.leafId,
+            );
+            return true;
+          },
     [],
   );
 }

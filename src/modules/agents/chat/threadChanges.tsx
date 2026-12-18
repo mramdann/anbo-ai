@@ -26,7 +26,7 @@ import {
   turnCheckpoints,
   useCheckpointVersions,
 } from "@/modules/agents/lib/checkpoints";
-import { ptyIdForLeaf } from "@/modules/terminal";
+import { ptyIdForLeaf } from "@/modules/terminal/lib/terminalBridge";
 import type { Turn } from "./chatItems";
 import type { TurnOption } from "./ThreadDiffPanel";
 

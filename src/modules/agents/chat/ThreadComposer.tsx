@@ -1,8 +1,9 @@
 import { cn } from "@/lib/utils";
 import { threadActions } from "@/modules/agents/lib/threadActions";
 import { useThreadTarget } from "@/modules/agents/lib/threadTarget";
+import { remoteForward } from "@/modules/remote/forward";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
-import { readPromptGhost } from "@/modules/terminal";
+import { readPromptGhost } from "@/modules/terminal/lib/terminalBridge";
 import { setThreadDropHandler } from "@/modules/terminal/lib/leafView";
 import {
   ArrowUp02Icon,
@@ -71,6 +72,18 @@ import {
   type ThreadAgent,
 } from "./threadInput";
 import { sideQuestion } from "./sideChat";
+
+/** A browser's file picker: what the remote page attaches with. */
+function pickLocalFiles(): Promise<File[]> {
+  return new Promise((resolve) => {
+    const field = document.createElement("input");
+    field.type = "file";
+    field.multiple = true;
+    field.addEventListener("change", () => resolve([...(field.files ?? [])]));
+    field.addEventListener("cancel", () => resolve([]));
+    field.click();
+  });
+}
 
 /** Anbo's own commands for a side chat, ahead of the CLI's. */
 const SIDE_COMMANDS = [
@@ -709,6 +722,21 @@ export function ThreadComposer({
   };
 
   const browse = async () => {
+    if (remoteForward()) {
+      // The remote page (round 180): the device's own files, sent to Anbo.
+      const files = await pickLocalFiles();
+      if (!files.length) return;
+      try {
+        addAttachments(
+          await Promise.all(
+            files.map((file) => saveAttachment(file, file.name)),
+          ),
+        );
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+      return;
+    }
     const picked = await openDialog({ multiple: true, directory: false }).catch(
       () => null,
     );
@@ -1320,15 +1348,18 @@ export function ThreadComposer({
           >
             <HugeiconsIcon icon={Attachment01Icon} size={15} />
           </button>
-          <button
-            type="button"
-            onClick={() => void pickFolder()}
-            aria-label="Attach a folder"
-            title="Attach a folder"
-            className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <HugeiconsIcon icon={Folder01Icon} size={15} />
-          </button>
+          {/* The remote page has no folders of Anbo's to pick from. */}
+          {!remoteForward() && (
+            <button
+              type="button"
+              onClick={() => void pickFolder()}
+              aria-label="Attach a folder"
+              title="Attach a folder"
+              className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <HugeiconsIcon icon={Folder01Icon} size={15} />
+            </button>
+          )}
           <SnapshotButton
             onFiles={(files) => {
               addAttachments(files);

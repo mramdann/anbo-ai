@@ -1,0 +1,334 @@
+//! Remote access (round 180): Anbo's threads in a browser on the user's
+//! phone or another computer, as T3 Code offers.
+//!
+//! Off until the user turns it on in Settings, and then a small HTTP server
+//! (`server`) serves the remote page and forwards what it asks to Anbo's
+//! main window, which answers with the same state and actions its own
+//! Threads view uses. Nothing listens while it is off. Devices get in with a
+//! one-time code (`devices`); Tailscale Serve (`tailscale`) carries the
+//! tailnet's connections to it without a firewall rule, and with "this
+//! network" on it listens on the LAN as well.
+
+pub mod devices;
+pub mod server;
+pub mod tailscale;
+
+use std::net::{IpAddr, UdpSocket};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
+
+/// A device asked the main window something: `{requestId, clientId,
+/// deviceId, method, params}`, answered through `ui_reply`.
+pub const REQUEST_EVENT: &str = "anbo://remote-request";
+/// The pages connected now changed: `{clients}`.
+pub const CLIENTS_EVENT: &str = "anbo://remote-clients";
+/// Something Settings shows changed (paired, revoked, started, stopped).
+pub const STATUS_EVENT: &str = "anbo://remote-status";
+
+const FILE: &str = "remote.json";
+
+/// The installed Anbo's usual port, then a few more if it is taken. Dev
+/// keeps its own, so the two never take each other's address.
+fn ports() -> Vec<u16> {
+    let base = if cfg!(debug_assertions) { 7355 } else { 7345 };
+    (base..base + 5).collect()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteSettings {
+    pub enabled: bool,
+    /// Listen on this computer's network too, not only for Tailscale.
+    pub lan: bool,
+    pub tailscale: bool,
+}
+
+struct Live {
+    /// The port served on the tailnet, to take away again.
+    served: Option<u16>,
+    error: Option<String>,
+}
+
+static LIVE: LazyLock<Mutex<Live>> = LazyLock::new(|| {
+    Mutex::new(Live {
+        served: None,
+        error: None,
+    })
+});
+/// One change at a time: Settings' toggles must not start two servers.
+static APPLYING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+
+fn live() -> MutexGuard<'static, Live> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn settings_file() -> Option<PathBuf> {
+    crate::modules::app_data::local_data_root()
+        .ok()
+        .map(|root| root.join(FILE))
+}
+
+pub fn load_settings() -> RemoteSettings {
+    settings_file()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(settings: &RemoteSettings) -> Result<(), String> {
+    let path = settings_file().ok_or("no data folder")?;
+    let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    std::fs::write(path, json).map_err(|e| e.to_string())
+}
+
+/// The address this computer uses on its network: where a route out
+/// leaves. Nothing is sent; a UDP socket only picks its route.
+fn lan_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    socket.connect(("192.0.2.1", 9)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteUrl {
+    /// `tailscale`, `lan` or `local`.
+    pub kind: &'static str,
+    pub url: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteStatus {
+    pub settings: RemoteSettings,
+    pub running: bool,
+    pub port: Option<u16>,
+    pub urls: Vec<RemoteUrl>,
+    pub tailscale: tailscale::TailscaleState,
+    pub devices: Vec<devices::DeviceView>,
+    pub clients: Vec<server::ClientView>,
+    pub error: Option<String>,
+}
+
+async fn status() -> RemoteStatus {
+    let settings = load_settings();
+    let port = server::port();
+    let tailscale = tauri::async_runtime::spawn_blocking(move || tailscale::state(port))
+        .await
+        .unwrap_or_default();
+    let mut urls = Vec::new();
+    if let Some(port) = port {
+        // By name only: Tailscale Serve answers for this machine's tailnet
+        // name and sends "404 page not found" for its 100.x address.
+        if settings.tailscale && tailscale.serving {
+            if let Some(name) = &tailscale.dns_name {
+                urls.push(RemoteUrl {
+                    kind: "tailscale",
+                    url: format!("http://{name}:{port}/"),
+                });
+            }
+        }
+        if settings.lan {
+            if let Some(ip) = lan_ip() {
+                urls.push(RemoteUrl {
+                    kind: "lan",
+                    url: format!("http://{ip}:{port}/"),
+                });
+            }
+        }
+        urls.push(RemoteUrl {
+            kind: "local",
+            url: format!("http://127.0.0.1:{port}/"),
+        });
+    }
+    RemoteStatus {
+        running: port.is_some(),
+        port,
+        urls,
+        tailscale,
+        devices: devices::list(),
+        clients: server::clients(),
+        error: live().error.clone(),
+        settings,
+    }
+}
+
+fn announce(app: &AppHandle, reason: &str) {
+    let _ = app.emit(STATUS_EVENT, json!({ "reason": reason }));
+}
+
+/// Takes the tailnet rule away, if Anbo put one there.
+fn unserve() {
+    let served = live().served.take();
+    if let Some(port) = served {
+        if let Err(error) = tailscale::serve_off(port) {
+            log::warn!("[remote] could not stop serving {port} on Tailscale: {error}");
+        }
+    }
+}
+
+/// Starts, changes or stops the server to match `settings`.
+async fn apply(app: &AppHandle, settings: &RemoteSettings) {
+    let _one = APPLYING.lock().await;
+    server::stop_and_wait().await;
+    let _ = tauri::async_runtime::spawn_blocking(unserve).await;
+    live().error = None;
+    if !settings.enabled {
+        announce(app, "stopped");
+        return;
+    }
+    let port = match server::start(app.clone(), settings.lan, &ports()).await {
+        Ok(port) => port,
+        Err(error) => {
+            log::warn!("[remote] {error}");
+            live().error = Some(error);
+            announce(app, "failed");
+            return;
+        }
+    };
+    if settings.tailscale {
+        let served = tauri::async_runtime::spawn_blocking(move || tailscale::serve_on(port))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match served {
+            Ok(()) => live().served = Some(port),
+            Err(error) => {
+                log::warn!("[remote] Tailscale Serve failed: {error}");
+                live().error = Some(format!("Tailscale: {error}"));
+            }
+        }
+    }
+    announce(app, "started");
+}
+
+/// At Anbo's start: remote access comes back if the user left it on.
+pub fn restore(app: &AppHandle) {
+    let settings = load_settings();
+    if !settings.enabled {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { apply(&app, &settings).await });
+}
+
+/// At Anbo's exit: the port closes with the process; the tailnet rule would
+/// stay and answer the phone with an error, so it goes, within a few seconds.
+pub fn on_exit() {
+    server::stop();
+    if live().served.is_none() {
+        return;
+    }
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        unserve();
+        let _ = done_tx.send(());
+    });
+    let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+}
+
+fn settings_window(webview: &tauri::Webview) -> Result<(), String> {
+    match webview.label() {
+        "main" | "settings" => Ok(()),
+        _ => Err("only Anbo's own windows change remote access".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn remote_status(webview: tauri::Webview) -> Result<RemoteStatus, String> {
+    settings_window(&webview)?;
+    Ok(status().await)
+}
+
+#[tauri::command]
+pub async fn remote_configure(
+    webview: tauri::Webview,
+    app: AppHandle,
+    settings: RemoteSettings,
+) -> Result<RemoteStatus, String> {
+    settings_window(&webview)?;
+    save_settings(&settings)?;
+    apply(&app, &settings).await;
+    Ok(status().await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairStart {
+    pub code: String,
+    pub expires_ms: u64,
+    /// The page with the code in its fragment, per address: what the QR
+    /// holds. The fragment never reaches a server or a log.
+    pub links: Vec<RemoteUrl>,
+}
+
+#[tauri::command]
+pub async fn remote_pair_start(
+    webview: tauri::Webview,
+    label: Option<String>,
+) -> Result<PairStart, String> {
+    settings_window(&webview)?;
+    if server::port().is_none() {
+        return Err("Turn remote access on first".into());
+    }
+    let offer = devices::offer(label.as_deref())?;
+    let links = status()
+        .await
+        .urls
+        .into_iter()
+        .map(|url| RemoteUrl {
+            kind: url.kind,
+            url: format!("{}#pair={}", url.url, offer.code),
+        })
+        .collect();
+    Ok(PairStart {
+        code: offer.code,
+        expires_ms: offer.expires_ms,
+        links,
+    })
+}
+
+#[tauri::command]
+pub fn remote_pair_cancel(webview: tauri::Webview, code: String) -> Result<(), String> {
+    settings_window(&webview)?;
+    devices::cancel(&code);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remote_revoke(
+    webview: tauri::Webview,
+    app: AppHandle,
+    device_id: String,
+) -> Result<Vec<devices::DeviceView>, String> {
+    settings_window(&webview)?;
+    devices::revoke(&device_id);
+    server::drop_device(&app, &device_id);
+    announce(&app, "revoked");
+    Ok(devices::list())
+}
+
+/// The main window's message to one connected page, or to all of them
+/// without `client_id`: state, a stream's batch. Returns how many it reached.
+#[tauri::command]
+pub fn remote_push(
+    webview: tauri::Webview,
+    client_id: Option<String>,
+    message: Value,
+) -> Result<usize, String> {
+    if webview.label() != "main" {
+        return Err("only Anbo's main window talks to remote pages".into());
+    }
+    Ok(server::push(client_id.as_deref(), &message))
+}
+
+/// The pages connected now, for the main window's remote host.
+#[tauri::command]
+pub fn remote_clients(webview: tauri::Webview) -> Result<Vec<server::ClientView>, String> {
+    settings_window(&webview)?;
+    Ok(server::clients())
+}

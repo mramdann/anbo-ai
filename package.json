@@ -15,7 +15,7 @@
   "scripts": {
     "dev": "vite",
     "dev:inspect": "INSPECT=true vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && node scripts/build-remote.mjs",
     "smoke:production": "node scripts/production-smoke.mjs",
     "build:app": "pnpm build && pnpm prepare:browser-sidecar",
     "preview": "vite preview",

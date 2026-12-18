@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { openLink } from "@/modules/browser/openLink";
-import { ptyIdForLeaf } from "@/modules/terminal";
+import { ptyIdForLeaf } from "@/modules/terminal/lib/terminalBridge";
 
 /**
  * The servers an agent started (round 177), as T3's servers panel: each port

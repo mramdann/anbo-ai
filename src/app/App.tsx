@@ -142,6 +142,11 @@ import {
   type SearchTarget,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
+import {
+  registerRemoteApp,
+  remoteAppChanged,
+  remoteSpaces,
+} from "@/modules/remote/appHooks";
 import { ScheduleHost } from "@/modules/schedule/ScheduleHost";
 import {
   openScheduledTasks,
@@ -3167,6 +3172,78 @@ export default function App() {
     sendToModels,
     followFreshSession,
   ]);
+  // Remote access (round 180): what a paired device's page reads and starts.
+  // The host that answers it loads only once a device connects or asks.
+  useEffect(() => {
+    registerRemoteApp({
+      spaces: () => remoteSpaces(tabsRef.current, useSpaces.getState().spaces),
+      accountDirs: () =>
+        usePreferencesStore
+          .getState()
+          .customCliAgents.flatMap((agent) =>
+            agent.accountDir ? [agent.accountDir] : [],
+          ),
+      launch: async (spaceId, launch) => {
+        const space = useSpaces
+          .getState()
+          .spaces.find((candidate) => candidate.id === spaceId);
+        if (!space?.root) return false;
+        const preferences = usePreferencesStore.getState();
+        // The command Anbo has for this agent, never one from the page.
+        const request = configuredAgentLaunchRequest(
+          launch.agent,
+          preferences.agentLaunchCommands,
+          preferences.customCliAgents,
+        );
+        if (!request) return false;
+        const launched = await launchAgentGroupAtRef.current(
+          {
+            ...request,
+            instances: launch.instances as typeof request.instances,
+            ...(launch.worktree && { worktree: true }),
+            ...(launch.resumeSessionId && {
+              resumeSessionId: launch.resumeSessionId,
+            }),
+            ...(launch.forkSessionId && {
+              forkSessionId: launch.forkSessionId,
+            }),
+          },
+          {
+            spaceId: space.id,
+            root: space.root,
+            cwd: space.root,
+            workspace: space.env,
+            activate: "if-empty",
+          },
+        );
+        return launched !== null;
+      },
+    });
+    let host: Promise<typeof import("@/modules/remote/host")> | null = null;
+    const load = () => {
+      host ??= import("@/modules/remote/host");
+      return host;
+    };
+    const stops = [
+      listen<import("@/modules/remote/host").RemoteRequest>(
+        "anbo://remote-request",
+        (event) => void load().then((h) => h.handleRequest(event.payload)),
+      ),
+      listen<{ clients: Array<{ clientId: string }> }>(
+        "anbo://remote-clients",
+        (event) => void load().then((h) => h.clientsChanged(event.payload)),
+      ),
+    ];
+    return () => {
+      registerRemoteApp(null);
+      for (const stop of stops) void stop.then((unlisten) => unlisten());
+    };
+  }, []);
+  // A connected page gets the tabs again when they change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tabs is the trigger
+  useEffect(() => {
+    remoteAppChanged();
+  }, [tabs]);
   // Scheduled tasks (round 179): what the scheduler asks of the shell.
   useEffect(() => {
     const leafOf = (leafId: number) => {

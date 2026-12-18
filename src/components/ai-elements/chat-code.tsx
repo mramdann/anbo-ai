@@ -27,9 +27,9 @@ export const ChatStreamingProvider = StreamingCtx.Provider;
  * land in its prompt. Without one, the AI panel types it into the terminal
  * in front.
  */
-const RunCommandCtx = createContext<((command: string) => boolean) | null>(
-  null,
-);
+const RunCommandCtx = createContext<
+  ((command: string) => boolean) | null | false
+>(null);
 export const RunCommandProvider = RunCommandCtx.Provider;
 
 const POSIX_SHELL = new Set([
@@ -188,6 +188,8 @@ const HighlightedPre = memo(function HighlightedPre({
 });
 
 function CommandCard({ code, lang }: { code: string; lang: string }) {
+  // false: no Run here (the remote page, round 180).
+  const runnable = useContext(RunCommandCtx) !== false;
   const isMultiline = code.includes("\n");
   const prompt = shellPrompt(lang);
   return (
@@ -197,7 +199,7 @@ function CommandCard({ code, lang }: { code: string; lang: string }) {
           {normalizeLangLabel(lang)}
         </span>
         <div className="flex items-center gap-1">
-          <RunInTerminalButton command={code} />
+          {runnable && <RunInTerminalButton command={code} />}
           <CopyButton text={code} />
         </div>
       </div>

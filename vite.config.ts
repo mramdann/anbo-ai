@@ -8,6 +8,9 @@ import Inspect from "vite-plugin-inspect";
 import { configDefaults } from "vitest/config";
 
 const host = process.env.TAURI_DEV_HOST;
+// `ANBO_REMOTE_BUILD=1` (scripts/build-remote.mjs): build only the remote
+// page (round 180), into dist/remote, after the app build.
+const REMOTE_BUILD = process.env.ANBO_REMOTE_BUILD === "1";
 
 // The startup screen is plain HTML that renders before any module evaluates,
 // so the version has to be baked in rather than read at runtime. This is the
@@ -80,12 +83,20 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
     target:
       process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome120" : "es2022",
     chunkSizeWarningLimit: 1500,
+    // The page a paired phone or computer opens (round 180) is built on
+    // its own, after the app: in the same build it would share chunks with
+    // the main window, splitting its startup code from 7 files into 15
+    // (+7 KiB gzip). Its icons are the app's, so its build copies none.
+    outDir: REMOTE_BUILD ? "dist/remote" : "dist",
+    copyPublicDir: !REMOTE_BUILD,
     rolldownOptions: {
-      input: {
-        main: path.resolve(import.meta.dirname, "index.html"),
-        settings: path.resolve(import.meta.dirname, "settings.html"),
-        voice: path.resolve(import.meta.dirname, "voice.html"),
-      },
+      input: REMOTE_BUILD
+        ? { remote: path.resolve(import.meta.dirname, "remote.html") }
+        : {
+            main: path.resolve(import.meta.dirname, "index.html"),
+            settings: path.resolve(import.meta.dirname, "settings.html"),
+            voice: path.resolve(import.meta.dirname, "voice.html"),
+          },
       // Oxc drops `debugger` by default. These calls return undefined, so
       // marking them pure lets DCE strip them from production builds.
       treeshake: {

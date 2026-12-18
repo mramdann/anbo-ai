@@ -738,8 +738,9 @@ export function ThreadSidePanel({
         "flex shrink-0 flex-col border-border/50 border-l bg-background @max-[46rem]/thread:absolute @max-[46rem]/thread:inset-y-0 @max-[46rem]/thread:right-0 @max-[46rem]/thread:z-20 @max-[46rem]/thread:shadow-xl",
         wide
           ? "w-[min(52rem,60%)] @max-[46rem]/thread:left-0 @max-[46rem]/thread:w-auto"
-          : // Over a thread narrower than the panel, it fits the thread.
-            "w-[22rem] @max-[46rem]/thread:max-w-full",
+          : // Over a thread narrower than the panel, it fits the thread;
+            // on a phone-wide one it covers it, as T3's does.
+            "w-[22rem] @max-[46rem]/thread:max-w-full @max-[30rem]/thread:left-0 @max-[30rem]/thread:w-auto",
       )}
     >
       {openSubagent ? (

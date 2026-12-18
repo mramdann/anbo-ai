@@ -76,6 +76,7 @@ import {
   setSlotFocused,
   writeSlot,
 } from "./rendererPool";
+import { setTerminalBridge } from "./terminalBridge";
 import { useTerminalFont } from "./useTerminalFont";
 
 type Callbacks = {
@@ -1800,3 +1801,12 @@ if (import.meta.env?.DEV && typeof window !== "undefined") {
   (window as unknown as { __anboTerm?: unknown }).__anboTerm =
     terminalDebugStats;
 }
+
+// The Threads view reaches the sessions through this, so the remote page
+// can put its own in their place (round 180).
+setTerminalBridge({
+  readTerminalScreen,
+  readPromptGhost,
+  writeToSession,
+  ptyIdForLeaf,
+});

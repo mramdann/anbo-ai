@@ -2218,16 +2218,22 @@ pub fn anbo_chat_save_attachment(
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected the file's bytes".into());
     };
-    if bytes.is_empty() || bytes.len() > ATTACHMENT_LIMIT {
-        return Err("the file is empty or larger than 50 MB".into());
-    }
     let name = request
         .headers()
         .get("x-name")
         .and_then(|value| value.to_str().ok())
         .map(percent_decode)
         .unwrap_or_default();
-    let name = safe_file_name(&name);
+    save_attachment(&app, bytes, &name)
+}
+
+/// Saves a message's attachment where the agent can read it: the command's
+/// work, and what a remote device's upload does (round 180).
+pub fn save_attachment(app: &tauri::AppHandle, bytes: &[u8], name: &str) -> Result<String, String> {
+    if bytes.is_empty() || bytes.len() > ATTACHMENT_LIMIT {
+        return Err("the file is empty or larger than 50 MB".into());
+    }
+    let name = safe_file_name(name);
     let folder = app
         .path()
         .app_local_data_dir()

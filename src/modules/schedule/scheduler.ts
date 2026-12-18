@@ -1,6 +1,7 @@
 import { hushAgentToast } from "@/modules/agents/lib/route";
 import { threadActions } from "@/modules/agents/lib/threadActions";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
+import { remoteForward } from "@/modules/remote/forward";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { openScheduledTasks, scheduleActions } from "./scheduleBridge";
@@ -177,6 +178,12 @@ export async function runTask(
   taskId: string,
   how: { missed?: boolean; manual?: boolean } = {},
 ): Promise<void> {
+  // Run now on the remote page: Anbo runs it, as its own Run now does.
+  const remote = remoteForward();
+  if (remote) {
+    await remote("schedule.run", [taskId]);
+    return;
+  }
   const task = tasksStore().tasks.find((candidate) => candidate.id === taskId);
   if (!task) return;
   const at = Date.now();

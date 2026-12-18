@@ -30,7 +30,7 @@ pub mod server;
 pub mod snapshot;
 pub(crate) mod target;
 mod timings;
-mod ui_answer;
+pub(crate) mod ui_answer;
 mod visibility;
 
 use tauri::AppHandle;

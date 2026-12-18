@@ -2,7 +2,8 @@ import {
   readPromptGhost,
   readTerminalScreen,
   writeToSession,
-} from "@/modules/terminal";
+} from "@/modules/terminal/lib/terminalBridge";
+import { remoteForward } from "@/modules/remote/forward";
 
 /**
  * Drives Claude Code's own /rewind as a person would (round 174): opens the
@@ -145,6 +146,8 @@ async function backOut(leafId: number): Promise<void> {
 
 /** Empties Claude's input, a line at a time for a message of many lines. */
 export async function clearClaudeInput(leafId: number): Promise<boolean> {
+  const remote = remoteForward();
+  if (remote) return (await remote("thread.clearInput", [leafId])) === true;
   for (let round = 0; round < 40; round += 1) {
     const text = inputText(screenLines(leafId));
     if (text === null) return false;
@@ -168,6 +171,14 @@ export async function rewindClaude(
   message: string,
   { skip = 0, keepInput = false }: { skip?: number; keepInput?: boolean } = {},
 ): Promise<RewindResult> {
+  const remote = remoteForward();
+  if (remote) {
+    return (await remote("thread.rewind", [
+      leafId,
+      message,
+      { skip, keepInput },
+    ])) as RewindResult;
+  }
   if (!inputIsEmpty(leafId)) return "busy";
   if (!writeToSession(leafId, "/rewind", "user")) return "failed";
   await delay(450);

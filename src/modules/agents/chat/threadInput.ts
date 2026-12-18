@@ -1,5 +1,9 @@
-import { readTerminalScreen, writeToSession } from "@/modules/terminal";
+import {
+  readTerminalScreen,
+  writeToSession,
+} from "@/modules/terminal/lib/terminalBridge";
 import { requestTerminalAutomation } from "@/modules/terminal/lib/terminalAutomationBridge";
+import { remoteForward } from "@/modules/remote/forward";
 import { invoke } from "@tauri-apps/api/core";
 import {
   type ClaudeMode,
@@ -108,6 +112,11 @@ export async function sendThreadMessage(
   message: string,
   { steer = false }: { steer?: boolean } = {},
 ): Promise<void> {
+  const remote = remoteForward();
+  if (remote) {
+    await remote("thread.send", [spaceId, leafId, message, { steer }]);
+    return;
+  }
   if (!steer && !message.includes("\n")) {
     const response = await requestTerminalAutomation("agent_send", {
       workspace: spaceId,
@@ -130,12 +139,26 @@ export async function sendThreadMessage(
 
 /** Stops the agent's current turn: Esc, as in its terminal. */
 export function interruptAgent(leafId: number): boolean {
+  const remote = remoteForward();
+  if (remote) return fire(remote, "thread.interrupt", [leafId]);
   return writeToSession(leafId, "\x1b", "user");
 }
 
 /** Ctrl+C, for an agent that goes on after Esc. */
 export function forceStopAgent(leafId: number): boolean {
+  const remote = remoteForward();
+  if (remote) return fire(remote, "thread.forceStop", [leafId]);
   return writeToSession(leafId, "\x03", "user");
+}
+
+/** A key sent from the remote page: Anbo presses it; the page goes on. */
+function fire(
+  remote: NonNullable<ReturnType<typeof remoteForward>>,
+  method: string,
+  args: unknown[],
+): boolean {
+  void remote(method, args).catch(() => {});
+  return true;
 }
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -151,6 +174,17 @@ export async function answerQuestion(
   options: string[],
   index: number,
 ): Promise<boolean> {
+  const remote = remoteForward();
+  if (remote) {
+    return (
+      (await remote("thread.answerQuestion", [
+        leafId,
+        question,
+        options,
+        index,
+      ])) === true
+    );
+  }
   const screen = squash(readTerminalScreen(leafId, 64) ?? "");
   const asked = squash(question).slice(0, 48);
   const option = squash(options[index] ?? "");
@@ -180,6 +214,12 @@ export async function answerTerminalPrompt(
   prompt: TerminalPrompt,
   index: number,
 ): Promise<boolean> {
+  const remote = remoteForward();
+  if (remote) {
+    return (
+      (await remote("thread.answerPrompt", [leafId, prompt, index])) === true
+    );
+  }
   const now = terminalPromptOf(leafId);
   if (!now || !samePrompt(now, prompt) || !now.options[index]) return false;
   const steps = index - now.selected;
@@ -207,6 +247,10 @@ export async function cancelTerminalPrompt(
   leafId: number,
   prompt: TerminalPrompt,
 ): Promise<boolean> {
+  const remote = remoteForward();
+  if (remote) {
+    return (await remote("thread.cancelPrompt", [leafId, prompt])) === true;
+  }
   const now = terminalPromptOf(leafId);
   if (!now || !samePrompt(now, prompt) || !now.escape) return false;
   if (!writeToSession(leafId, "\x1b", "user")) return false;
@@ -234,6 +278,9 @@ export async function setClaudeMode(
   leafId: number,
   target: ClaudeMode,
 ): Promise<boolean> {
+  const remote = remoteForward();
+  if (remote)
+    return (await remote("thread.setMode", [leafId, target])) === true;
   const start = claudeModeOf(leafId);
   if (!start) return false;
   if (start === target) return true;

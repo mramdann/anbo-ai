@@ -538,6 +538,8 @@ pub fn run() {
             // Settings and the AnboVoice orb open in this browser process, which
             // keeps the runtime it started with when WebView2 updates itself.
             window_open::remember_main_environment(_app.handle());
+            // Remote access comes back only if the user left it on.
+            modules::remote::restore(_app.handle());
             Ok(())
         })
         .manage(pty::PtyState::default())
@@ -708,6 +710,13 @@ pub fn run() {
             anbo::chat::anbo_unwatch_agent_chat,
             anbo::chat::anbo_watch_agent_subchat,
             anbo::chat::anbo_chat_save_attachment,
+            modules::remote::remote_status,
+            modules::remote::remote_configure,
+            modules::remote::remote_pair_start,
+            modules::remote::remote_pair_cancel,
+            modules::remote::remote_revoke,
+            modules::remote::remote_push,
+            modules::remote::remote_clients,
             anbo::chat::anbo_export_agent_thread,
             anbo::pull_requests::anbo_list_pull_requests,
             anbo::chat::anbo_chat_file,
@@ -764,6 +773,7 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     modules::browser_external::dock::shutdown();
                     browser_automation::on_exit();
+                    modules::remote::on_exit();
                     browser::embed::clear_lifecycle_state();
                     net::cancel_all_streams();
                     proc::kill_all();

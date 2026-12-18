@@ -29,6 +29,16 @@ export const STARTUP_BUDGETS = [
     // 306.6 KiB. Each move keeps the tripwire about 3.5 KiB above the window.
     gzipLimitBytes: 315 * KIB,
   },
+  {
+    name: "remote page",
+    // Built on its own into dist/remote, where its "/assets/…" files are.
+    root: "remote",
+    html: "remote.html",
+    // Round 180: what a phone loads before it shows the pairing screen:
+    // the theme, the page's own code and the app's whole stylesheet (32
+    // KiB). Its threads load once paired. It landed at 140.2 KiB.
+    gzipLimitBytes: 145 * KIB,
+  },
 ];
 
 const LAZY_AI_CHUNK_PREFIXES = [
@@ -226,7 +236,7 @@ export function runStartupBudgetCheck(
 ) {
   const results = budgets.map((budget) =>
     evaluateStartupBudget(
-      measureStartupClosure(distDir, budget.html),
+      measureStartupClosure(resolve(distDir, budget.root ?? "."), budget.html),
       budget,
     ),
   );

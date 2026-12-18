@@ -5,6 +5,7 @@ import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   AiScanIcon,
+  ComputerPhoneSyncIcon,
   InformationCircleIcon,
   KeyboardIcon,
   PaintBoardIcon,
@@ -20,6 +21,7 @@ import { AgentsSection } from "./sections/AgentsSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { ModelsSection } from "./sections/ModelsSection";
+import { RemoteSection } from "./sections/RemoteSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { ThemesSection } from "./sections/ThemesSection";
 
@@ -61,6 +63,12 @@ const TABS: {
     component: AgentsSection,
   },
   {
+    id: "remote",
+    label: "Remote",
+    icon: ComputerPhoneSyncIcon,
+    component: RemoteSection,
+  },
+  {
     id: "about",
     label: "About",
     icon: InformationCircleIcon,
@@ -75,6 +83,7 @@ const VALID_TABS: SettingsTab[] = [
   "shortcuts",
   "models",
   "agents",
+  "remote",
   "about",
 ];
 

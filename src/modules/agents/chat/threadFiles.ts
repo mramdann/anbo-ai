@@ -1,3 +1,4 @@
+import { remoteForward } from "@/modules/remote/forward";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 
@@ -160,6 +161,18 @@ export async function openFileRef(ref: FileRef): Promise<void> {
     path = await readyFile(ref.path);
   } catch (error) {
     toast.error(String(error));
+    return;
+  }
+  if (remoteForward()) {
+    // The remote page (round 180): media and PDFs open in a tab of its
+    // browser; other files open in Anbo on the computer.
+    if (mediaKindOf(path) || /\.pdf$/i.test(path)) {
+      window.open(convertFileSrc(path), "_blank", "noopener");
+    } else {
+      toast.info("Open this file in Anbo on the computer.", {
+        description: fileName(path),
+      });
+    }
     return;
   }
   const [{ emitTo }, { getCurrentWebviewWindow }] = await Promise.all([

@@ -22,6 +22,7 @@ pub mod path_env;
 pub mod proc;
 pub mod project_memory;
 pub mod pty;
+pub mod remote;
 pub mod resource_guard;
 pub mod secrets;
 pub mod shell;
