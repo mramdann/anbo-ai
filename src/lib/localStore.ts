@@ -6,6 +6,13 @@ import { LazyStore, type StoreOptions } from "@tauri-apps/plugin-store";
 // settings/store). Announce a write with a Tauri event of its own instead.
 export class LocalLazyStore {
   private storePromise: Promise<LazyStore> | null = null;
+  /**
+   * The calls on this file run one at a time, in the order they were made.
+   * Tauri runs plugin-store's commands at the same time, so two quick writes
+   * of one key could land in either order and leave the older value (round
+   * 179: seven deletes in a row kept the list after the first).
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly filename: string,
@@ -19,23 +26,29 @@ export class LocalLazyStore {
     return this.storePromise;
   }
 
-  async set(key: string, value: unknown): Promise<void> {
-    return (await this.store()).set(key, value);
+  private inOrder<T>(call: (store: LazyStore) => Promise<T>): Promise<T> {
+    const result = this.queue.then(() => this.store()).then(call);
+    this.queue = result.catch(() => {});
+    return result;
   }
 
-  async get<T>(key: string): Promise<T | undefined> {
-    return (await this.store()).get<T>(key);
+  set(key: string, value: unknown): Promise<void> {
+    return this.inOrder((store) => store.set(key, value));
   }
 
-  async delete(key: string): Promise<boolean> {
-    return (await this.store()).delete(key);
+  get<T>(key: string): Promise<T | undefined> {
+    return this.inOrder((store) => store.get<T>(key));
   }
 
-  async entries<T = unknown>(): Promise<Array<[string, T]>> {
-    return (await this.store()).entries<T>();
+  delete(key: string): Promise<boolean> {
+    return this.inOrder((store) => store.delete(key));
   }
 
-  async save(): Promise<void> {
-    return (await this.store()).save();
+  entries<T = unknown>(): Promise<Array<[string, T]>> {
+    return this.inOrder((store) => store.entries<T>());
+  }
+
+  save(): Promise<void> {
+    return this.inOrder((store) => store.save());
   }
 }
