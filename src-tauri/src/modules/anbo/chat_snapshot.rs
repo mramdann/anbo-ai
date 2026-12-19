@@ -895,11 +895,7 @@ mod tests {
         let snapshot = opencode_snapshot(&export);
         assert_eq!(snapshot.info.title.as_deref(), Some("Greeting"));
         assert_eq!(snapshot.model.as_deref(), Some("deepseek-v4.1-flash-free"));
-        let kinds: Vec<_> = snapshot
-            .items
-            .iter()
-            .map(|item| item.kind.clone())
-            .collect();
+        let kinds: Vec<_> = snapshot.items.iter().map(|item| item.kind).collect();
         assert_eq!(
             kinds,
             vec![
