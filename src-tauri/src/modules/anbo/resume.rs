@@ -568,7 +568,7 @@ fn pick_opencode_listed_session(
             session.created >= since_ts
                 && is_valid_opencode_session_id(&session.id)
                 && !claimed.contains(&session.id)
-                && normalize_cwd_text(&session.directory) == expected
+                && normalized_cwd(&session.directory) == expected
         })
         .max_by_key(|session| session.created)
         .map(|session| session.id)
