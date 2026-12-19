@@ -27,6 +27,10 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// Antigravity looks again this often while a step still runs, in case a
 /// write's event was missed.
 const RUNNING_POLL: Duration = Duration::from_secs(4);
+/// How often OpenCode's database files are looked at. Its background service
+/// keeps the database open, and Windows reports no change to a file held
+/// open, so the watcher alone never wakes for a new message.
+const OPENCODE_POLL: Duration = Duration::from_millis(1_500);
 /// At most this much of an export is read.
 const EXPORT_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -96,6 +100,25 @@ impl Source {
                 cascade.clone(),
             ),
         })
+    }
+
+    /// The size and change time of the files `watched` names, for a source
+    /// whose files change without a watcher event (OpenCode).
+    fn stamp(&self) -> Option<Vec<(u64, Option<std::time::SystemTime>)>> {
+        if !matches!(self, Source::OpenCode { .. }) {
+            return None;
+        }
+        let (dir, prefix) = self.watched()?;
+        Some(
+            ["", "-wal"]
+                .iter()
+                .map(|tail| {
+                    std::fs::metadata(dir.join(format!("{prefix}{tail}")))
+                        .map(|meta| (meta.len(), meta.modified().ok()))
+                        .unwrap_or((0, None))
+                })
+                .collect(),
+        )
     }
 
     /// The least time between two reads: an export starts a whole program.
@@ -294,6 +317,7 @@ fn follow(
     let (wake, signal) = &**shared;
     let mut last_read = Instant::now();
     let mut failed = false;
+    let mut stamp = source.stamp();
     loop {
         {
             let mut state = wake.lock().unwrap();
@@ -310,6 +334,8 @@ fn follow(
                     Some(source.gap().max(Duration::from_secs(3)))
                 } else if running && matches!(source, Source::Antigravity { .. }) {
                     Some(RUNNING_POLL)
+                } else if stamp.is_some() {
+                    Some(OPENCODE_POLL)
                 } else {
                     None
                 };
@@ -318,7 +344,16 @@ fn follow(
                         let (next, timeout) = signal.wait_timeout(state, wait).unwrap();
                         if timeout.timed_out() {
                             let mut next = next;
-                            next.dirty = true;
+                            // OpenCode: read again only when its files moved.
+                            if failed || stamp.is_none() {
+                                next.dirty = true;
+                            } else {
+                                let now = source.stamp();
+                                if now != stamp {
+                                    stamp = now;
+                                    next.dirty = true;
+                                }
+                            }
                             next
                         } else {
                             next
@@ -397,11 +432,17 @@ pub(crate) fn opencode_program() -> Option<PathBuf> {
     None
 }
 
+/// OpenCode 2.x exports with `session export`; older ones with `export`.
 fn export_opencode(program: &Path, cwd: &Path, session: &str) -> Result<Value, String> {
+    export_opencode_with(program, cwd, &["session", "export", session]).or_else(|first| {
+        export_opencode_with(program, cwd, &["export", session]).map_err(|_| first)
+    })
+}
+
+fn export_opencode_with(program: &Path, cwd: &Path, args: &[&str]) -> Result<Value, String> {
     let mut command = Command::new(program);
     command
-        .arg("export")
-        .arg(session)
+        .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -462,6 +503,12 @@ fn opencode_snapshot(value: &Value) -> Snapshot {
         .into_iter()
         .flatten()
     {
+        // OpenCode 2.x: {type, text} for the user, {type, model, content}
+        // for the assistant, with no "info".
+        if message.get("info").is_none() && message.get("type").is_some() {
+            opencode_2_message(message, &mut snapshot);
+            continue;
+        }
         let info = &message["info"];
         let user = info["role"].as_str() == Some("user");
         let at = info.pointer("/time/created").and_then(Value::as_u64);
@@ -519,6 +566,109 @@ fn opencode_snapshot(value: &Value) -> Snapshot {
         }
     }
     snapshot
+}
+
+/// One message of an OpenCode 2.x export.
+fn opencode_2_message(message: &Value, snapshot: &mut Snapshot) {
+    let Some(id) = message["id"].as_str().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let at = message.pointer("/time/created").and_then(Value::as_u64);
+    match message["type"].as_str() {
+        Some("user") => {
+            let text = message["text"].as_str().unwrap_or("").trim();
+            if !text.is_empty() {
+                snapshot.items.push(ChatItem::new(
+                    id.into(),
+                    ChatKind::User,
+                    clip(text, TEXT_LIMIT),
+                    at,
+                ));
+            }
+        }
+        Some("assistant") => {
+            if let Some(model) = message
+                .pointer("/model/id")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty())
+            {
+                snapshot.model = Some(model.to_string());
+            }
+            for (index, part) in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let part_id = format!("{id}:{index}");
+                match part["type"].as_str() {
+                    Some("text") => {
+                        let text = part["text"].as_str().unwrap_or("").trim();
+                        if text.is_empty() {
+                            continue;
+                        }
+                        snapshot.items.push(ChatItem::new(
+                            part_id,
+                            ChatKind::Assistant,
+                            clip(text, TEXT_LIMIT),
+                            at,
+                        ));
+                    }
+                    Some("tool") => {
+                        let state = &part["state"];
+                        let mut summary = tool_summary(&state["input"]);
+                        if summary.is_empty() {
+                            summary = one_line(state["title"].as_str().unwrap_or(""));
+                        }
+                        let started = part.pointer("/time/created").and_then(Value::as_u64);
+                        let tool_id = part["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or(part_id);
+                        let mut item =
+                            ChatItem::new(tool_id, ChatKind::Tool, summary, started.or(at));
+                        item.tool = Some(part["name"].as_str().unwrap_or("tool").to_string());
+                        let status = state["status"].as_str();
+                        item.status = Some(tool_status(
+                            status == Some("completed"),
+                            status == Some("error"),
+                        ));
+                        let from_content: String = state["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|c| c["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let output = state
+                            .pointer("/metadata/output")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .filter(|text| !text.trim().is_empty())
+                            .unwrap_or(from_content);
+                        let output = if output.trim().is_empty() {
+                            state
+                                .pointer("/error/message")
+                                .and_then(Value::as_str)
+                                .or_else(|| state["error"].as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        } else {
+                            output
+                        };
+                        let output = output.trim();
+                        if !output.is_empty() {
+                            item.detail = Some(clip(output, OUTPUT_LIMIT));
+                        }
+                        snapshot.items.push(item);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 struct AgyServer {
@@ -718,6 +868,53 @@ fn antigravity_snapshot(value: &Value) -> Snapshot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_opencode_2_export_reads_as_messages_and_tool_rows() {
+        let export = serde_json::json!({
+            "info": {"id": "ses_x", "title": "Greeting"},
+            "messages": [
+                {"id": "msg_u", "type": "user", "text": "yo", "files": [], "time": {"created": 10}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 11},
+                 "model": {"id": "deepseek-v4.1-flash-free", "providerID": "opencode"},
+                 "content": [
+                    {"type": "reasoning", "text": "thinking"},
+                    {"type": "tool", "id": "call_1", "name": "bash",
+                     "state": {"status": "completed", "input": {"command": "ls"},
+                               "content": [{"type": "text", "text": "a.txt"}],
+                               "metadata": {"output": "a.txt\r\n", "exit": 0}},
+                     "time": {"created": 12, "completed": 13}},
+                    {"type": "tool", "id": "call_2", "name": "question",
+                     "state": {"status": "error", "input": {},
+                               "error": {"type": "tool.input-json", "message": "bad json"}}},
+                    {"type": "text", "text": "Hey! What are you working on?"}
+                 ]},
+                {"id": "msg_i", "type": "idle", "outcome": "succeeded"}
+            ]
+        });
+        let snapshot = opencode_snapshot(&export);
+        assert_eq!(snapshot.info.title.as_deref(), Some("Greeting"));
+        assert_eq!(snapshot.model.as_deref(), Some("deepseek-v4.1-flash-free"));
+        let kinds: Vec<_> = snapshot
+            .items
+            .iter()
+            .map(|item| item.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ChatKind::User,
+                ChatKind::Tool,
+                ChatKind::Tool,
+                ChatKind::Assistant
+            ]
+        );
+        assert_eq!(snapshot.items[0].text, "yo");
+        assert_eq!(snapshot.items[1].tool.as_deref(), Some("bash"));
+        assert_eq!(snapshot.items[1].detail.as_deref(), Some("a.txt"));
+        assert_eq!(snapshot.items[2].detail.as_deref(), Some("bad json"));
+        assert_eq!(snapshot.items[3].text, "Hey! What are you working on?");
+    }
 
     #[test]
     fn an_opencode_export_reads_as_messages_and_tool_rows() {

@@ -461,7 +461,124 @@ fn opencode_log_timestamp_ms(line: &str) -> Option<u64> {
     rfc3339_utc_ms(plain_log_field(line, "timestamp=")?)
 }
 
+/// The OpenCode session a tab started in `cwd`. OpenCode before 2.x logged
+/// each session with its folder; 2.x runs a background service and logs no
+/// session ids, so when the log names none, OpenCode's own
+/// `session list --format json` is asked, only once its database has changed
+/// since the tab started.
 fn find_opencode_session(cwd: &str, since_ts: u64, claimed: &HashSet<String>) -> Option<String> {
+    find_opencode_session_in_log(cwd, since_ts, claimed).or_else(|| {
+        if opencode_db_activity_ms()? < since_ts {
+            return None;
+        }
+        let listing = opencode_session_listing(cwd)?;
+        let found = pick_opencode_listed_session(&listing, cwd, since_ts, claimed);
+        if let Some(id) = &found {
+            log::info!("[anbo] discover opencode → sesi {id} (session list, cwd={cwd})");
+        }
+        found
+    })
+}
+
+fn opencode_data_dir() -> Option<PathBuf> {
+    std::env::var_os("ANBO_OPENCODE_DATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_DATA_HOME").map(|dir| PathBuf::from(dir).join("opencode"))
+        })
+        .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("share").join("opencode")))
+}
+
+/// When OpenCode's database last changed: a new session or message writes it.
+fn opencode_db_activity_ms() -> Option<u64> {
+    let dir = opencode_data_dir()?;
+    ["opencode.db", "opencode.db-wal"]
+        .iter()
+        .filter_map(|name| session_activity_ms(&dir.join(name)))
+        .max()
+}
+
+const OPENCODE_SESSION_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn opencode_session_listing(cwd: &str) -> Option<String> {
+    use shared_child::SharedChild;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::sync::Arc;
+
+    let program = std::env::var_os("ANBO_OPENCODE_BIN")
+        .map(PathBuf::from)
+        .or_else(super::chat::snapshot::opencode_program)?;
+    let mut command = Command::new(program);
+    command
+        .args(["session", "list", "--format", "json", "-n", "20"])
+        .current_dir(strip_verbatim_prefix(cwd))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::modules::proc::hide_console(&mut command);
+
+    let child = Arc::new(SharedChild::spawn(&mut command).ok()?);
+    let mut stdout = child.take_stdout()?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("anbo-opencode-session-list".into())
+        .spawn(move || {
+            let mut buffer = String::new();
+            let _ = stdout.read_to_string(&mut buffer);
+            let _ = sender.send(buffer);
+        })
+        .ok()?;
+    match receiver.recv_timeout(OPENCODE_SESSION_LIST_TIMEOUT) {
+        Ok(listing) => {
+            let status = child.wait().ok()?;
+            status.success().then_some(listing)
+        }
+        Err(_) => {
+            log::warn!("resume: opencode session list timed out");
+            let _ = child.kill();
+            None
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct OpencodeListedSession {
+    id: String,
+    #[serde(default)]
+    created: u64,
+    #[serde(default)]
+    directory: String,
+}
+
+/// The newest session of `opencode session list` in `cwd`, created since the
+/// tab started and not held by another tab.
+fn pick_opencode_listed_session(
+    listing: &str,
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+) -> Option<String> {
+    let start = listing.find('[')?;
+    let sessions: Vec<OpencodeListedSession> = serde_json::from_str(&listing[start..]).ok()?;
+    let expected = normalized_cwd(cwd);
+    sessions
+        .into_iter()
+        .filter(|session| {
+            session.created >= since_ts
+                && is_valid_opencode_session_id(&session.id)
+                && !claimed.contains(&session.id)
+                && normalize_cwd_text(&session.directory) == expected
+        })
+        .max_by_key(|session| session.created)
+        .map(|session| session.id)
+}
+
+fn find_opencode_session_in_log(
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+) -> Option<String> {
     let expected = normalized_cwd(cwd);
     let path = opencode_log_path();
     if session_activity_ms(&path)? < since_ts {
@@ -988,6 +1105,40 @@ mod tests {
 
         std::env::remove_var("ANBO_CODEX_SESSIONS");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn opencode_2_session_list_picks_the_newest_new_session_in_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let other = tempfile::tempdir().unwrap();
+        let json = |path: &str| serde_json::to_string(path).unwrap();
+        let listing = format!(
+            "[{{\"id\":\"ses_newA\",\"created\":2000,\"directory\":{a}}},\
+             {{\"id\":\"ses_newB\",\"created\":3000,\"directory\":{a}}},\
+             {{\"id\":\"ses_old\",\"created\":500,\"directory\":{a}}},\
+             {{\"id\":\"ses_elsewhere\",\"created\":4000,\"directory\":{b}}}]",
+            a = json(&cwd),
+            b = json(&other.path().to_string_lossy()),
+        );
+        let none = HashSet::new();
+        assert_eq!(
+            pick_opencode_listed_session(&listing, &cwd, 1000, &none).as_deref(),
+            Some("ses_newB")
+        );
+        let claimed: HashSet<String> = ["ses_newB".to_string()].into();
+        assert_eq!(
+            pick_opencode_listed_session(&listing, &cwd, 1000, &claimed).as_deref(),
+            Some("ses_newA")
+        );
+        assert_eq!(
+            pick_opencode_listed_session(&listing, &cwd, 3500, &none),
+            None
+        );
+        assert_eq!(
+            pick_opencode_listed_session("not json", &cwd, 0, &none),
+            None
+        );
     }
 
     #[test]
