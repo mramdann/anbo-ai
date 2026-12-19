@@ -730,6 +730,7 @@ pub fn run() {
             anbo::side_chat::anbo_subagent_overview,
             anbo::chat::anbo_chat_image,
             anbo::claude_models::anbo_claude_models,
+            anbo::cli_models::anbo_cli_models,
             anbo::keep_awake::anbo_keep_awake,
             anbo::transcript::anbo_claude_statusline,
             anbo::usage_history::anbo_agent_usage_history,

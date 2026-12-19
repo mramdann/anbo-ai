@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { dayLabel, workSummary, type ChatItem } from "./chatItems";
 import {
+  agyModelId,
   currentChoice,
   FALLBACK_MODELS,
   filterChoices,
@@ -109,5 +110,41 @@ describe("buildTurns with a plan", () => {
     const plans = turn.work.filter((entry) => entry.kind === "plan");
     expect(plans).toHaveLength(1);
     expect(plans[0].kind === "plan" && plans[0].item.id).toBe("x1");
+  });
+});
+
+describe("OpenCode and Antigravity choices", () => {
+  const pickle: ModelChoice = {
+    value: "opencode/big-pickle",
+    model: "big-pickle",
+    label: "Big Pickle",
+    description: "OpenCode Zen",
+    more: false,
+    efforts: [],
+  };
+  const big: ModelChoice = { ...pickle, value: "x/big", label: "Big" };
+  const neon: ModelChoice = {
+    value: "gemini-4-neon-low",
+    model: "gemini-4-neon-low",
+    label: "Gemini Neon",
+    description: "",
+    more: false,
+    efforts: ["low", "medium", "high"],
+    ids: ["gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high"],
+  };
+
+  it("matches OpenCode's footer by the longest label it starts with", () => {
+    expect(currentChoice([big, pickle], "Big Pickle OpenCode")).toBe(pickle);
+  });
+
+  it("matches Antigravity's footer by its label", () => {
+    expect(currentChoice([neon], "Gemini Neon")).toBe(neon);
+  });
+
+  it("keeps the effort when Antigravity switches model", () => {
+    expect(agyModelId(neon, "medium")).toBe("gemini-4-neon-medium");
+    expect(agyModelId(neon, "xhigh")).toBe("gemini-4-neon-high");
+    expect(agyModelId(neon)).toBe("gemini-4-neon-high");
+    expect(agyModelId(pickle)).toBe("opencode/big-pickle");
   });
 });

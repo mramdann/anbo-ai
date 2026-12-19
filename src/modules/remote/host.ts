@@ -26,6 +26,7 @@ import {
   cancelTerminalPrompt,
   forceStopAgent,
   interruptAgent,
+  pickOpencodeModel,
   sendThreadMessage,
   setClaudeMode,
 } from "@/modules/agents/chat/threadInput";
@@ -796,6 +797,8 @@ async function thread(name: string, args: unknown[]): Promise<unknown> {
       );
     case "clearInput":
       return clearClaudeInput(leafArg(args[0], leaves));
+    case "pickModel":
+      return pickOpencodeModel(leafArg(args[0], leaves), plainText(args[1]));
     case "rewind":
       return rewindClaude(
         leafArg(args[0], leaves),

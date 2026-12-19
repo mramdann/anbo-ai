@@ -274,3 +274,34 @@ export function claudeScreenMode(screen: string): ClaudeMode | null {
   if (/\? for shortcuts/i.test(footer)) return "default";
   return null;
 }
+
+const AGY_FOOTER =
+  /\s{2,}([A-Za-z][^·]*?)\s·\s(none|low|medium|high|xhigh|max)\s*$/;
+// "Build · ...", or "Build auto · ..." in auto mode.
+const OPENCODE_FOOTER = /^[\s┃│]*[A-Z][\w-]*(?: [a-z][\w-]*)?\s·\s(\S.*?)\s*$/;
+
+/**
+ * The model (and effort) the CLI's own footer shows: Antigravity's
+ * "Gemini Neon · high" at the right of its last row, OpenCode's
+ * "Build · Big Pickle OpenCode" under its input (agent, model, provider).
+ */
+export function cliFooterModel(
+  screen: string,
+  agent: "opencode" | "antigravity",
+): { model: string; effort?: string } | null {
+  // From the bottom up: OpenCode draws its input high on a tall or freshly
+  // resized screen, with blank rows under it, and older messages above.
+  const rows = screen.split("\n");
+  for (let at = rows.length - 1; at >= 0; at -= 1) {
+    const row = rows[at].trimEnd();
+    if (!row) continue;
+    if (agent === "antigravity") {
+      const found = AGY_FOOTER.exec(row);
+      if (found) return { model: found[1].trim(), effort: found[2] };
+    } else {
+      const found = OPENCODE_FOOTER.exec(row);
+      if (found) return { model: found[1] };
+    }
+  }
+  return null;
+}

@@ -20,7 +20,7 @@ use tauri::{ipc::Channel, Manager};
 use super::transcript::{transcript_path, Follower, LineSink};
 
 #[path = "chat_snapshot.rs"]
-mod snapshot;
+pub(crate) mod snapshot;
 use crate::modules::{
     pty::PtyState,
     workspace::{authorize_existing_path, WorkspaceEnv, WorkspaceRegistry},

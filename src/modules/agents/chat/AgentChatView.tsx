@@ -88,6 +88,7 @@ import {
 } from "./ThreadTimeline";
 import {
   type ClaudeMode,
+  cliFooterModel,
   declineOption,
   isModelPrompt,
   isPermissionPrompt,
@@ -139,11 +140,20 @@ function useTerminalScreen(
   prompt: TerminalPrompt | null;
   mode: ClaudeMode | null;
   problem: CliProblem | null;
+  footer: { model: string; effort?: string } | null;
 } {
   const claude = agent === "claude";
+  const footerOf =
+    agent === "opencode" || agent === "antigravity" ? agent : null;
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
   const [mode, setMode] = useState<ClaudeMode | null>(null);
   const [problem, setProblem] = useState<CliProblem | null>(null);
+  // OpenCode's and Antigravity's footers name the model they run now; their
+  // transcripts do not (Antigravity's) or only from the next message.
+  const [footer, setFooter] = useState<{
+    model: string;
+    effort?: string;
+  } | null>(null);
   useEffect(() => {
     if (!active) {
       setPrompt(null);
@@ -151,7 +161,21 @@ function useTerminalScreen(
       return;
     }
     const read = () => {
-      setProblem(cliProblemOf(readTerminalScreen(leafId, 30), agent));
+      const tail = readTerminalScreen(leafId, 30);
+      setProblem(cliProblemOf(tail, agent));
+      if (footerOf) {
+        const shown = cliFooterModel(
+          readTerminalScreen(leafId, 64) ?? "",
+          footerOf,
+        );
+        if (shown) {
+          setFooter((previous) =>
+            previous?.model === shown.model && previous?.effort === shown.effort
+              ? previous
+              : shown,
+          );
+        }
+      }
       const next = terminalPromptOf(leafId);
       setPrompt((previous) =>
         previous &&
@@ -169,8 +193,8 @@ function useTerminalScreen(
     read();
     const timer = setInterval(read, PROMPT_POLL_MS);
     return () => clearInterval(timer);
-  }, [leafId, active, claude, agent]);
-  return { prompt, mode, problem };
+  }, [leafId, active, claude, agent, footerOf]);
+  return { prompt, mode, problem, footer };
 }
 
 /** How often the terminal is read for the work in progress. */
@@ -718,8 +742,6 @@ export default function AgentChatView(props: Props) {
   const tapped = useAgentUsageStore((s) =>
     agent === "claude" ? s.byLeaf[leafId] : undefined,
   );
-  const model = tapped?.liveModel || list.model;
-  const effort = tapped?.effort || list.effort || undefined;
   const [sentAt, setSentAt] = useState<number | null>(null);
   const [quiet, setQuiet] = useState(false);
   const empty = list.items.length === 0;
@@ -991,6 +1013,10 @@ export default function AgentChatView(props: Props) {
   // The footer is fresher than the transcript, which notes a mode change only
   // with the next message.
   const mode = screen.mode ?? list.mode;
+  // OpenCode's and Antigravity's footers name the model they run now.
+  const model = tapped?.liveModel || screen.footer?.model || list.model;
+  const effort =
+    tapped?.effort || screen.footer?.effort || list.effort || undefined;
   const pending = useMemo(() => {
     for (let at = list.items.length - 1; at >= 0; at -= 1) {
       const item = list.items[at];

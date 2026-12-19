@@ -66,6 +66,7 @@ import {
   forceStopAgent,
   interruptAgent,
   LONG_PASTE,
+  pickOpencodeModel,
   SLASH_COMMANDS,
   saveAttachment,
   sendThreadMessage,
@@ -586,6 +587,19 @@ export function ThreadComposer({
       clearDraft(true);
       return true;
     }
+    // OpenCode's /models and Antigravity's bare /model and /effort open a
+    // dialog in the terminal, out of sight here: the thread's picker opens
+    // instead.
+    if (
+      !attachments.length &&
+      ((agent === "opencode" && /^\/models?\s*$/.test(text.trim())) ||
+        (agent === "antigravity" &&
+          /^\/(?:model|effort)\s*$/.test(text.trim())))
+    ) {
+      clearDraft(true);
+      setModelSignal({ kind: "open", at: Date.now() });
+      return true;
+    }
     const message = compose();
     if (!message || sending) return false;
     if (offline) {
@@ -658,6 +672,23 @@ export function ThreadComposer({
     setError(null);
     void sendThreadMessage(spaceId, leafId, command).catch((caught) =>
       setError(caught instanceof Error ? caught.message : String(caught)),
+    );
+  };
+
+  /** OpenCode's model, picked in its own /models dialog. */
+  const pickModel = (label: string) => {
+    if (waiting || working) return;
+    setError(null);
+    void pickOpencodeModel(leafId, label).then(
+      (done) => {
+        if (!done) {
+          setError(
+            `OpenCode did not switch to ${label}. Its /models dialog may still be open in the terminal.`,
+          );
+        }
+      },
+      (caught) =>
+        setError(caught instanceof Error ? caught.message : String(caught)),
     );
   };
 
@@ -1438,23 +1469,24 @@ export function ThreadComposer({
             />
           ) : null}
           <div className="ml-auto min-w-0">
-            {agent === "claude" || agent === "codex" ? (
-              <ModelPicker
-                agent={agent}
-                model={model}
-                effort={effort}
-                menu={modelMenu ?? null}
-                disabled={waiting && !modelMenu}
-                onCommand={runCommand}
-                signal={modelSignal}
-                alsoTo={agent === "claude" ? alsoTo : undefined}
-                onAlsoTo={agent === "claude" ? setAlsoTo : undefined}
-              />
-            ) : model ? (
-              <span className="block truncate px-1 text-chrome text-muted-foreground">
-                {model}
-              </span>
-            ) : null}
+            <ModelPicker
+              agent={agent}
+              model={model}
+              effort={effort}
+              menu={modelMenu ?? null}
+              // OpenCode and Antigravity are switched by keys in their
+              // terminal: only while they wait at their input.
+              disabled={
+                (waiting && !modelMenu) ||
+                ((agent === "opencode" || agent === "antigravity") &&
+                  (working || offline))
+              }
+              onCommand={runCommand}
+              onOpencodeModel={pickModel}
+              signal={modelSignal}
+              alsoTo={agent === "claude" ? alsoTo : undefined}
+              onAlsoTo={agent === "claude" ? setAlsoTo : undefined}
+            />
           </div>
           {stopInPlace ? (
             forceStop ? (

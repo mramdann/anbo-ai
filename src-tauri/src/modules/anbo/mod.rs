@@ -12,6 +12,7 @@ pub mod agent_sessions;
 mod antigravity_session;
 pub mod chat;
 pub mod claude_models;
+pub mod cli_models;
 pub mod codex_turn;
 pub mod keep_awake;
 pub mod pull_requests;

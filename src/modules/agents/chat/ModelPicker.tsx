@@ -12,12 +12,14 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { modelLabel } from "./chatItems";
 import {
+  agyModelId,
   currentChoice,
   EFFORT_LABELS,
   effortLabel,
   filterChoices,
   type ModelChoice,
   useClaudeCatalog,
+  useCliCatalog,
 } from "./modelChoices";
 import type { ThreadAgent } from "./threadInput";
 
@@ -88,6 +90,7 @@ export function ModelPicker({
   signal,
   alsoTo = [],
   onAlsoTo,
+  onOpencodeModel,
 }: {
   agent: ThreadAgent;
   model?: string;
@@ -103,6 +106,8 @@ export function ModelPicker({
    *  (Shift+click a model, as in T3). */
   alsoTo?: string[];
   onAlsoTo?: (models: string[]) => void;
+  /** OpenCode takes a model only through its own dialog: picks it there. */
+  onOpencodeModel?: (label: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   // Codex's model list is its own terminal menu: a second press closes it.
@@ -113,8 +118,15 @@ export function ModelPicker({
   const box = useRef<HTMLDivElement>(null);
   const chip = useRef<HTMLButtonElement>(null);
   const claude = agent === "claude";
-  const { models, loading } = useClaudeCatalog(claude && open);
-  const current = claude ? currentChoice(models, model) : null;
+  // OpenCode and Antigravity list their models from the CLI; the list is
+  // asked at once, so the chip can name the model the footer shows.
+  const listed = agent === "opencode" || agent === "antigravity" ? agent : null;
+  // Codex alone keeps its own terminal menu.
+  const picker = claude || !!listed;
+  const claudeCatalog = useClaudeCatalog(claude && open);
+  const cliCatalog = useCliCatalog(listed);
+  const { models, loading } = listed ? cliCatalog : claudeCatalog;
+  const current = picker ? currentChoice(models, model) : null;
   const label = current?.label ?? modelLabel(model) ?? "Model";
 
   const close = (refocus: boolean) => {
@@ -126,11 +138,11 @@ export function ModelPicker({
   useEffect(() => {
     if (!signal) return;
     if (signal.kind === "open") {
-      if (claude) setOpen(true);
+      if (picker) setOpen(true);
       else toggleMenu();
       return;
     }
-    if (!claude || disabled || !current?.efforts.length) return;
+    if (!picker || disabled || !current?.efforts.length) return;
     const at = effort ? current.efforts.indexOf(effort) : -1;
     const next =
       current.efforts[
@@ -161,13 +173,13 @@ export function ModelPicker({
         ref={chip}
         type="button"
         onClick={() => {
-          if (claude) setOpen((value) => !value);
+          if (picker) setOpen((value) => !value);
           else toggleMenu();
         }}
-        aria-expanded={claude ? open : !!menu}
-        aria-haspopup={claude ? "dialog" : "menu"}
+        aria-expanded={picker ? open : !!menu}
+        aria-haspopup={picker ? "dialog" : "menu"}
         title={
-          claude
+          picker
             ? "Model and reasoning (Ctrl+Shift+M; effort Ctrl+Shift+, and .)"
             : menu
               ? "Close the model menu (Esc)"
@@ -184,7 +196,7 @@ export function ModelPicker({
         ) : null}
         <HugeiconsIcon icon={ArrowDown01Icon} size={11} />
       </button>
-      {open && claude ? (
+      {open && picker ? (
         <ClaudePicker
           models={models}
           loading={loading}
@@ -195,6 +207,21 @@ export function ModelPicker({
             close(true);
             onCommand(command);
           }}
+          onModel={(choice) => {
+            close(true);
+            if (agent === "opencode") onOpencodeModel?.(choice.label);
+            else if (agent === "antigravity")
+              onCommand(`/model ${agyModelId(choice, effort)}`);
+            else onCommand(`/model ${choice.value}`);
+          }}
+          note={
+            agent === "opencode"
+              ? "OpenCode keeps what you pick for its next sessions too. Its own /models dialog opens for a moment."
+              : agent === "antigravity"
+                ? "Antigravity keeps what you pick as its default model."
+                : undefined
+          }
+          fast={claude}
           onClose={() => close(true)}
           alsoTo={alsoTo}
           onAlsoTo={onAlsoTo}
@@ -211,7 +238,10 @@ function ClaudePicker({
   effort,
   disabled,
   onPick,
+  onModel,
   onClose,
+  note,
+  fast,
   alsoTo = [],
   onAlsoTo,
 }: {
@@ -221,7 +251,12 @@ function ClaudePicker({
   effort?: string;
   disabled: boolean;
   onPick: (command: string) => void;
+  onModel: (choice: ModelChoice) => void;
   onClose: () => void;
+  /** The line under the lists; Claude's when left out. */
+  note?: string;
+  /** Claude's Fast mode button. */
+  fast: boolean;
   alsoTo?: string[];
   onAlsoTo?: (models: string[]) => void;
 }) {
@@ -271,7 +306,7 @@ function ClaudePicker({
 
   const pickModel = (choice: ModelChoice) => {
     if (disabled || choice === current) return onClose();
-    onPick(`/model ${choice.value}`);
+    onModel(choice);
   };
 
   const efforts = current?.efforts ?? [];
@@ -437,7 +472,11 @@ function ClaudePicker({
             })}
             {!shown.length ? (
               <p className="px-2 py-3 text-chrome text-muted-foreground">
-                No model matches "{query}".
+                {query.trim()
+                  ? `No model matches "${query}".`
+                  : loading
+                    ? "Asking the agent for its models..."
+                    : "The agent listed no models."}
               </p>
             ) : null}
             {hidden ? (
@@ -505,18 +544,21 @@ function ClaudePicker({
         <span className="min-w-0 flex-1">
           {disabled
             ? "The agent waits for an answer first."
-            : "Claude Code keeps what you pick as its default for new sessions (Max: this session only)."}
+            : (note ??
+              "Claude Code keeps what you pick as its default for new sessions (Max: this session only).")}
         </span>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onPick("/fast")}
-          title="Fast mode: faster answers from the same model, billed as usage credits where your plan has them. /fast turns it on or off."
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 px-1.5 py-0.5 text-foreground hover:bg-accent disabled:opacity-40"
-        >
-          <HugeiconsIcon icon={FlashIcon} size={11} />
-          Fast mode
-        </button>
+        {fast ? (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onPick("/fast")}
+            title="Fast mode: faster answers from the same model, billed as usage credits where your plan has them. /fast turns it on or off."
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 px-1.5 py-0.5 text-foreground hover:bg-accent disabled:opacity-40"
+          >
+            <HugeiconsIcon icon={FlashIcon} size={11} />
+            Fast mode
+          </button>
+        ) : null}
       </div>
     </div>
   );

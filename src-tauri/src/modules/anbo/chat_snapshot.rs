@@ -370,7 +370,7 @@ fn is_uuid(value: &str) -> bool {
 
 /// The OpenCode program: on Windows the native one beside npm's `.cmd` shim
 /// when there is one, so an export does not start a shell first.
-fn opencode_program() -> Option<PathBuf> {
+pub(crate) fn opencode_program() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         if cfg!(windows) {

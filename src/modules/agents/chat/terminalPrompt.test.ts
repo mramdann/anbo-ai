@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cancelKey,
   claudeScreenMode,
+  cliFooterModel,
   declineOption,
   isModelPrompt,
   parseTerminalPrompt,
@@ -200,5 +201,76 @@ describe("declineOption", () => {
     expect(prompt && declineOption(prompt)?.label).toBe(
       "Tell Claude what to change",
     );
+  });
+});
+
+describe("cliFooterModel", () => {
+  it("reads Antigravity's model and effort, also under a menu", () => {
+    const idle = [
+      "> /effort",
+      "  ⎿  Effort set to low",
+      "─".repeat(40),
+      ">",
+      "─".repeat(40),
+      `? for shortcuts${" ".repeat(70)}Gemini Carbon · medium`,
+    ].join("\n");
+    expect(cliFooterModel(idle, "antigravity")).toEqual({
+      model: "Gemini Carbon",
+      effort: "medium",
+    });
+    const menu = [
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      `esc to cancel${" ".repeat(70)}Gemini Neon · high`,
+    ].join("\n");
+    expect(cliFooterModel(menu, "antigravity")).toEqual({
+      model: "Gemini Neon",
+      effort: "high",
+    });
+  });
+
+  it("reads OpenCode's model under its input, idle and working", () => {
+    const idle = [
+      '                       ┃  Ask anything… "Fix broken tests"',
+      "                       ┃",
+      "                       ┃  Build · Big Pickle OpenCode",
+      "                       ╹▀▀▀▀▀▀▀▀▀▀",
+      "                       D:\\work     shift+tab agents  ctrl+p commands",
+      "",
+      "  ⊙ 1 MCP /mcps                                       2.6.4",
+    ].join("\n");
+    expect(cliFooterModel(idle, "opencode")).toEqual({
+      model: "Big Pickle OpenCode",
+    });
+    const working = [
+      "  ┃  Build · Flint 1.1 Free OpenCode",
+      "  ╹▀▀▀▀▀▀▀▀",
+      "   ■■■■⬝⬝⬝⬝ esc interrupt      9.6K (4%) · 19% cache  ctrl+p commands",
+    ].join("\n");
+    expect(cliFooterModel(working, "opencode")).toEqual({
+      model: "Flint 1.1 Free OpenCode",
+    });
+    const auto = "   ┃  Build auto · Flint 1.1 Free OpenCode\n   ╹▀▀▀▀";
+    expect(cliFooterModel(auto, "opencode")).toEqual({
+      model: "Flint 1.1 Free OpenCode",
+    });
+  });
+
+  it("finds OpenCode's footer high on a resized screen", () => {
+    const tall = [
+      "  ┃  Ask anything…",
+      "  ┃  Build auto · Flint 1.1 Free OpenCode",
+      "  ╹▀▀▀▀",
+      ...Array(20).fill(""),
+      "  ⊙ 1 MCP /mcps          2.6.4",
+      "",
+    ].join("\n");
+    expect(cliFooterModel(tall, "opencode")?.model).toBe(
+      "Flint 1.1 Free OpenCode",
+    );
+  });
+
+  it("finds nothing on a plain shell", () => {
+    expect(cliFooterModel("PS D:\\work> ", "opencode")).toBeNull();
+    expect(cliFooterModel("PS D:\\work> ", "antigravity")).toBeNull();
   });
 });

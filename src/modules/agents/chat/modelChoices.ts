@@ -14,6 +14,8 @@ export type ModelChoice = {
   more: boolean;
   /** Effort levels this model takes, in order. */
   efforts: string[];
+  /** Antigravity: the id `/model` takes for each effort, in the same order. */
+  ids?: string[];
 };
 
 /** A slash command or skill Claude Code lists. */
@@ -131,6 +133,11 @@ export function currentChoice(
       (choice) => choice.label === model || (!!label && choice.label === label),
     ) ??
     real.find((choice) => !!choice.model && bare.startsWith(choice.model)) ??
+    // OpenCode's footer names the model, then its provider: the longest
+    // label it starts with.
+    real
+      .filter((choice) => model.startsWith(`${choice.label} `))
+      .sort((a, b) => b.label.length - a.label.length)[0] ??
     null
   );
 }
@@ -147,4 +154,66 @@ export function filterChoices(
       `${choice.label} ${choice.value} ${choice.model} ${choice.description}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
+}
+
+/** Agents whose models Anbo lists by asking the CLI (`<cli> models`). */
+export type CliCatalogAgent = "opencode" | "antigravity";
+
+const cliKnown = new Map<CliCatalogAgent, ModelChoice[]>();
+const cliPending = new Map<CliCatalogAgent, Promise<ModelChoice[]>>();
+
+/** OpenCode's or Antigravity's models, asked once per app run. */
+export function loadCliCatalog(agent: CliCatalogAgent): Promise<ModelChoice[]> {
+  const known = cliKnown.get(agent);
+  if (known) return Promise.resolve(known);
+  let pending = cliPending.get(agent);
+  if (!pending) {
+    pending = invoke<ModelChoice[]>("anbo_cli_models", { agent })
+      .then((models) => {
+        cliKnown.set(agent, models);
+        return models;
+      })
+      .catch(() => {
+        cliPending.delete(agent);
+        return [] as ModelChoice[];
+      });
+    cliPending.set(agent, pending);
+  }
+  return pending;
+}
+
+/** The CLI's models, empty while they load or when it cannot list them. */
+export function useCliCatalog(agent: CliCatalogAgent | null): {
+  models: ModelChoice[];
+  loading: boolean;
+} {
+  const [models, setModels] = useState<ModelChoice[] | null>(
+    agent ? (cliKnown.get(agent) ?? null) : null,
+  );
+  useEffect(() => {
+    if (!agent) return;
+    const known = cliKnown.get(agent);
+    if (known) {
+      setModels(known);
+      return;
+    }
+    let live = true;
+    void loadCliCatalog(agent).then((next) => {
+      if (live) setModels(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [agent]);
+  return { models: models ?? [], loading: !!agent && !models };
+}
+
+/** The id `/model` takes in Antigravity for `choice` at `effort`. */
+export function agyModelId(choice: ModelChoice, effort?: string): string {
+  const ids = choice.ids ?? [];
+  if (!ids.length) return choice.value;
+  const at = effort ? choice.efforts.indexOf(effort) : -1;
+  if (at >= 0 && ids[at]) return ids[at];
+  const high = choice.efforts.indexOf("high");
+  return ids[Math.max(high, 0)] ?? choice.value;
 }

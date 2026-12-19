@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   type ClaudeMode,
   claudeScreenMode,
+  cliFooterModel,
   parseTerminalPrompt,
   samePrompt,
   type TerminalPrompt,
@@ -262,6 +263,105 @@ export async function cancelTerminalPrompt(
   return false;
 }
 
+/** Waits until `ok` holds for the terminal's screen, up to `ms`. */
+async function screenUntil(
+  leafId: number,
+  ok: (screen: string) => boolean,
+  ms: number,
+): Promise<boolean> {
+  for (let waited = 0; waited <= ms; waited += 60) {
+    if (ok(readTerminalScreen(leafId, 64) ?? "")) return true;
+    await delay(60);
+  }
+  return false;
+}
+
+/** OpenCode's model dialog: its search row under the title. */
+const OPENCODE_MODELS = /^\s*(?:Search|Select model)\b/m;
+/** The variant list OpenCode opens after a model that has variants. */
+const OPENCODE_VARIANT = /^\s*Select variant\b/m;
+
+/**
+ * Switches OpenCode's model as a person would: `/models`, the model's name in
+ * the dialog's search, Enter. OpenCode takes no model name after `/models`
+ * (it would go to the model as a message), so each key waits until the
+ * screen shows what it expects, and nothing is pressed unless OpenCode's
+ * footer shows it idle at its input.
+ */
+export async function pickOpencodeModel(
+  leafId: number,
+  label: string,
+): Promise<boolean> {
+  const remote = remoteForward();
+  if (remote) {
+    return (await remote("thread.pickModel", [leafId, label])) === true;
+  }
+  const name = label.trim();
+  if (!name || /[\x00-\x1f]/.test(name)) return false;
+  const footer = () =>
+    cliFooterModel(readTerminalScreen(leafId, 64) ?? "", "opencode");
+  if (!footer()) return false;
+  // A dialog left open (a model list, a variant list) takes keys first.
+  const screen = readTerminalScreen(leafId, 64) ?? "";
+  if (OPENCODE_MODELS.test(screen) || OPENCODE_VARIANT.test(screen))
+    return false;
+  if (footer()?.model.startsWith(`${name} `)) return true;
+  if (!writeToSession(leafId, "/models", "user")) return false;
+  // The command list shows /models first once it is typed.
+  if (
+    !(await screenUntil(
+      leafId,
+      (s) => /\/models\s+Switch model/.test(s),
+      1_500,
+    ))
+  ) {
+    // Take the typed command back out of OpenCode's input (Ctrl+U).
+    writeToSession(leafId, "\x15", "user");
+    return false;
+  }
+  if (!writeToSession(leafId, "\r", "user")) return false;
+  if (!(await screenUntil(leafId, (s) => OPENCODE_MODELS.test(s), 3_000)))
+    return false;
+  if (!writeToSession(leafId, name, "user")) return false;
+  const lower = name.toLowerCase();
+  // The highlighted result: "┃ ▪ Big Pickle" (the search row holds the
+  // typed name too, without the bar).
+  const listed = await screenUntil(
+    leafId,
+    (s) =>
+      s.split("\n").some((row) => {
+        const bar = /┃\s*(?:▪\s*)?(.+)$/.exec(row);
+        return !!bar && bar[1].trimEnd().toLowerCase().startsWith(lower);
+      }),
+    2_000,
+  );
+  if (!listed) {
+    // Not in OpenCode's list: close the dialog, change nothing.
+    writeToSession(leafId, "\x1b", "user");
+    return false;
+  }
+  await delay(150);
+  if (!writeToSession(leafId, "\r", "user")) return false;
+  // A model with variants opens "Select variant" next: Enter keeps the one
+  // OpenCode marks (its default).
+  let variant = false;
+  return screenUntil(
+    leafId,
+    (s) => {
+      if (!variant && OPENCODE_VARIANT.test(s)) {
+        variant = true;
+        writeToSession(leafId, "\r", "user");
+        return false;
+      }
+      return (
+        !OPENCODE_VARIANT.test(s) &&
+        !!cliFooterModel(s, "opencode")?.model.startsWith(`${name} `)
+      );
+    },
+    4_000,
+  );
+}
+
 /** The permission mode Claude's footer shows now, if it is on screen. */
 export function claudeModeOf(leafId: number): ClaudeMode | null {
   return claudeScreenMode(readTerminalScreen(leafId, 64) ?? "");
@@ -335,11 +435,48 @@ export const SLASH_COMMANDS: Record<ThreadAgent, SlashCommand[]> = {
     { name: "/mcp", hint: "List MCP tools" },
     { name: "/mention", hint: "Mention a file" },
   ],
+  // OpenCode 2.6's own list. Dialogs (/agents, /sessions, /themes) open in
+  // its terminal; /models opens the thread's model picker.
   opencode: [
-    { name: "/new", hint: "Start a new session" },
-    { name: "/compact", hint: "Summarize the session to free context" },
-    { name: "/undo", hint: "Undo the last message and its changes" },
     { name: "/models", hint: "Choose the model" },
+    { name: "/new", hint: "Start a new session" },
+    {
+      name: "/variants",
+      hint: "Choose the model variant (opens in the terminal)",
+    },
+    { name: "/review", hint: "Review changes [commit|branch|pr]" },
+    { name: "/goal", hint: "Keep working until an objective is met" },
+    { name: "/btw", hint: "One-shot answer from the session's context" },
+    { name: "/init", hint: "Guided AGENTS.md setup" },
+    { name: "/diff", hint: "Open the diff viewer (in the terminal)" },
+    { name: "/agents", hint: "Switch agent (opens in the terminal)" },
+    { name: "/sessions", hint: "Switch session (opens in the terminal)" },
+    { name: "/mcps", hint: "MCP servers (opens in the terminal)" },
+    { name: "/status", hint: "View status" },
+    { name: "/usage", hint: "View usage" },
+    { name: "/help", hint: "Help" },
   ],
-  antigravity: [{ name: "/clear", hint: "Start a new conversation" }],
+  // Antigravity CLI 1.6's own list, the commands that make sense from here.
+  antigravity: [
+    { name: "/model", hint: "Choose the model and effort" },
+    {
+      name: "/effort",
+      hint: "Set the reasoning effort: /effort low|medium|high|xhigh",
+    },
+    { name: "/clear", hint: "Start a new conversation" },
+    { name: "/compact", hint: "Summarize the conversation to free context" },
+    { name: "/plan", hint: "Plan carefully before executing a task" },
+    { name: "/goal", hint: "Run until the goal is completely finished" },
+    { name: "/btw", hint: "Ask a side question without interrupting" },
+    { name: "/rewind", hint: "Rewind to a previous message (in the terminal)" },
+    { name: "/fork", hint: "Branch the conversation at this point" },
+    { name: "/rename", hint: "Rename the conversation" },
+    { name: "/diff", hint: "View uncommitted changes (in the terminal)" },
+    { name: "/context", hint: "Show what fills the context" },
+    { name: "/usage", hint: "View model quota usage" },
+    { name: "/skills", hint: "List available skills" },
+    { name: "/mcp", hint: "Manage MCP servers (in the terminal)" },
+    { name: "/permissions", hint: "Manage tool permissions (in the terminal)" },
+    { name: "/help", hint: "Show commands and keybindings" },
+  ],
 };
