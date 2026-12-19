@@ -13,7 +13,7 @@ import {
   type TerminalPrompt,
 } from "./terminalPrompt";
 
-export type ThreadAgent = "claude" | "codex";
+export type ThreadAgent = "claude" | "codex" | "opencode" | "antigravity";
 
 /** A file going with the next message: the agent reads it by its path. */
 export type Attachment = { path: string; name: string; image: boolean };
@@ -335,4 +335,11 @@ export const SLASH_COMMANDS: Record<ThreadAgent, SlashCommand[]> = {
     { name: "/mcp", hint: "List MCP tools" },
     { name: "/mention", hint: "Mention a file" },
   ],
+  opencode: [
+    { name: "/new", hint: "Start a new session" },
+    { name: "/compact", hint: "Summarize the session to free context" },
+    { name: "/undo", hint: "Undo the last message and its changes" },
+    { name: "/models", hint: "Choose the model" },
+  ],
+  antigravity: [{ name: "/clear", hint: "Start a new conversation" }],
 };

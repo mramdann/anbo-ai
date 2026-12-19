@@ -48,13 +48,13 @@ export const useFreshSessions = create<{
 
 /** The command each CLI starts a fresh session with. */
 export function clearCommand(agent: string): string {
-  return agent === "codex" ? "/new" : "/clear";
+  return agent === "codex" || agent === "opencode" ? "/new" : "/clear";
 }
 
 /** Whether the message is that command, alone. */
 export function isClearCommand(agent: string, message: string): boolean {
   const text = message.trim();
-  return agent === "codex"
+  return agent === "codex" || agent === "opencode"
     ? text === "/new"
     : /^\/(clear|reset|new)$/.test(text);
 }

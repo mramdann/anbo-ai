@@ -614,7 +614,7 @@ fn is_valid_kimi_session_id(value: &str) -> bool {
     })
 }
 
-fn is_valid_opencode_session_id(value: &str) -> bool {
+pub(super) fn is_valid_opencode_session_id(value: &str) -> bool {
     value
         .strip_prefix("ses_")
         .is_some_and(|tail| !tail.is_empty() && tail.chars().all(|c| c.is_ascii_alphanumeric()))

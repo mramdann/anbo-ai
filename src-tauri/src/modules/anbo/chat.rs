@@ -18,6 +18,9 @@ use serde_json::Value;
 use tauri::{ipc::Channel, Manager};
 
 use super::transcript::{transcript_path, Follower, LineSink};
+
+#[path = "chat_snapshot.rs"]
+mod snapshot;
 use crate::modules::{
     pty::PtyState,
     workspace::{authorize_existing_path, WorkspaceEnv, WorkspaceRegistry},
@@ -2092,6 +2095,8 @@ struct ChatWatch {
 struct Subscription {
     pty_id: u32,
     _watcher: RecommendedWatcher,
+    /// Ends a database-kept thread's worker with the subscription.
+    _stop: Option<snapshot::Stop>,
 }
 
 static WATCHES: LazyLock<Mutex<HashMap<String, Subscription>>> =
@@ -2125,6 +2130,27 @@ pub async fn anbo_watch_agent_chat(
 ) -> Result<(), String> {
     if key.is_empty() || key.len() > 128 {
         return Err("invalid subscription key".into());
+    }
+    // OpenCode and Antigravity keep the conversation in a database.
+    if matches!(agent.as_str(), "opencode" | "antigravity") {
+        let cwd = authorize_existing_path(
+            &app.state::<WorkspaceRegistry>(),
+            &cwd,
+            &WorkspaceEnv::Local,
+        )?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            if !app.state::<PtyState>().is_live(pty_id) {
+                return Err("PTY is closed".into());
+            }
+            if WATCHES.lock().unwrap().len() >= MAX_WATCHES {
+                return Err("subscription unavailable".into());
+            }
+            let source = snapshot::Source::of(&agent, pty_id, &cwd, &session_id)
+                .ok_or("no chat reader for this agent")??;
+            snapshot::watch(&app, key, pty_id, source, on_batch)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
     let reader = ChatReader::for_agent(&agent).ok_or("no chat reader for this agent")?;
     let account = super::resume::resolve_account_dir(account_dir.as_deref())?;
@@ -2665,6 +2691,7 @@ fn watch_transcript(
             Subscription {
                 pty_id,
                 _watcher: watcher,
+                _stop: None,
             },
         );
         Ok(())

@@ -107,6 +107,7 @@ import {
   claudeModeOf,
   sendThreadMessage,
   setClaudeMode,
+  type ThreadAgent,
   terminalPromptOf,
 } from "./threadInput";
 import {
@@ -133,7 +134,7 @@ const PROMPT_POLL_MS = 600;
 function useTerminalScreen(
   leafId: number,
   active: boolean,
-  agent: "claude" | "codex",
+  agent: ThreadAgent,
 ): {
   prompt: TerminalPrompt | null;
   mode: ClaudeMode | null;

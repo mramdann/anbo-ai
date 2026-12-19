@@ -35,8 +35,10 @@ export const useLeafView = create<State>((set) => ({
  */
 export function threadAgent(
   resume: AgentResumeState | undefined,
-): resume is AgentResumeState & { agent: "claude" | "codex" } {
-  return resume?.agent === "claude" || resume?.agent === "codex";
+): resume is AgentResumeState & {
+  agent: "claude" | "codex" | "opencode" | "antigravity";
+} {
+  return /^(claude|codex|opencode|antigravity)$/.test(resume?.agent ?? "");
 }
 
 /**

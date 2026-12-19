@@ -1427,26 +1427,34 @@ export function ThreadComposer({
               ) : null}
             </div>
           ) : null}
-          <PermissionPicker
-            agent={agent}
-            mode={mode}
-            disabled={working || waiting}
-            onClaudeMode={onClaudeMode}
-            onCommand={runCommand}
-            signal={accessSignal}
-          />
-          <div className="ml-auto">
-            <ModelPicker
+          {agent === "claude" || agent === "codex" ? (
+            <PermissionPicker
               agent={agent}
-              model={model}
-              effort={effort}
-              menu={modelMenu ?? null}
-              disabled={waiting && !modelMenu}
+              mode={mode}
+              disabled={working || waiting}
+              onClaudeMode={onClaudeMode}
               onCommand={runCommand}
-              signal={modelSignal}
-              alsoTo={agent === "claude" ? alsoTo : undefined}
-              onAlsoTo={agent === "claude" ? setAlsoTo : undefined}
+              signal={accessSignal}
             />
+          ) : null}
+          <div className="ml-auto min-w-0">
+            {agent === "claude" || agent === "codex" ? (
+              <ModelPicker
+                agent={agent}
+                model={model}
+                effort={effort}
+                menu={modelMenu ?? null}
+                disabled={waiting && !modelMenu}
+                onCommand={runCommand}
+                signal={modelSignal}
+                alsoTo={agent === "claude" ? alsoTo : undefined}
+                onAlsoTo={agent === "claude" ? setAlsoTo : undefined}
+              />
+            ) : model ? (
+              <span className="block truncate px-1 text-chrome text-muted-foreground">
+                {model}
+              </span>
+            ) : null}
           </div>
           {stopInPlace ? (
             forceStop ? (

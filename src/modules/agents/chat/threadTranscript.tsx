@@ -4,12 +4,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { applyBatch, type ChatBatch, type ChatList } from "./chatItems";
+import type { ThreadAgent } from "./threadInput";
 
 /** What a thread view gets from its pane. */
 export type ThreadProps = {
   leafId: number;
   spaceId: string;
-  agent: "claude" | "codex";
+  agent: ThreadAgent;
   /** Unknown until the agent's first answer writes its transcript. */
   sessionId: string | null;
   /** A fork with no session of its own yet reads the one it came from. */

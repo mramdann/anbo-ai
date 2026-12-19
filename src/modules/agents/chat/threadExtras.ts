@@ -222,7 +222,12 @@ export function cliProblemOf(
 ): CliProblem | null {
   if (!screen) return null;
   const tail = screen.split("\n").slice(-24).join("\n");
-  const name = agent === "codex" ? "codex" : "claude";
+  const name =
+    agent === "antigravity"
+      ? "agy"
+      : agent === "codex" || agent === "opencode"
+        ? agent
+        : "claude";
   if (
     new RegExp(
       `(${name}\\S*)['"]? is not recognized as (the name of )?a cmdlet|${name}: (command )?not found|CommandNotFoundException.*${name}`,

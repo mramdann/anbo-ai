@@ -11,7 +11,9 @@ describe("showsThread", () => {
   });
 
   it("keeps other agents, private tabs and Code mode in the terminal", () => {
-    expect(threadAgent({ agent: "opencode", command: "opencode" })).toBe(false);
+    expect(threadAgent({ agent: "opencode", command: "opencode" })).toBe(true);
+    expect(threadAgent({ agent: "antigravity", command: "agy" })).toBe(true);
+    expect(threadAgent({ agent: "kimi", command: "kimi" })).toBe(false);
     expect(threadAgent(undefined)).toBe(false);
     expect(showsThread("code", claude, false, false)).toBe(false);
     expect(showsThread("threads", claude, true, false)).toBe(false);
