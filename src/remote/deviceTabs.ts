@@ -29,8 +29,17 @@ let local: readonly Tab[] = [];
 let hooks: Hooks | null = null;
 let sending = 0;
 let sendTimer: ReturnType<typeof setTimeout> | undefined;
-/** What this page set last: its echo is no change of the user's. */
-let echo: readonly Tab[] | null = null;
+/**
+ * The tabs take() handed the page, until the page shows them. A tabs change
+ * before then comes from a render older than Anbo's tabs (the page's own
+ * start, an effect of an earlier render), never from the user, and Anbo's
+ * tabs are put back over it. Round 187: a reloaded page reported its empty
+ * start after Anbo's tabs had landed, and closed every tab on the computer.
+ */
+let settling: readonly Tab[] | null = null;
+/** Times in a row Anbo's tabs were put back over such a render. */
+let retakes = 0;
+const MAX_RETAKES = 5;
 const SEND_WAIT_MS = 30;
 
 function take(host: Tab[]): void {
@@ -43,7 +52,7 @@ function take(host: Tab[]): void {
   const next = mirrorHostTabs(host, local, activeId);
   const gone = goneLeaves(local, next);
   base = host;
-  echo = next;
+  settling = next;
   local = next;
   hooks.setTabs(next);
   for (const leafId of gone) disposeSession(leafId);
@@ -57,18 +66,32 @@ function take(host: Tab[]): void {
 /** Anbo's tabs, with its state. */
 export function hostTabsArrived(host: unknown): void {
   if (!Array.isArray(host)) return;
-  if (sending > 0) {
+  // A change of the user's on its way goes first, measured against the
+  // tabs it was made on.
+  if (sending > 0 || sendTimer !== undefined) {
     waiting = host as Tab[];
     return;
   }
   take(host as Tab[]);
 }
 
+/** Anbo's tabs that came meanwhile, once nothing of this page's is on its way. */
+function takeWaiting(): boolean {
+  if (sending > 0) return false;
+  const next = waiting;
+  waiting = null;
+  if (next) take(next);
+  return next !== null;
+}
+
 function send(): void {
   sendTimer = undefined;
   if (!base) return;
   const ops: TabOp[] = diffTabs(local, base);
-  if (ops.length === 0) return;
+  if (ops.length === 0) {
+    takeWaiting();
+    return;
+  }
   // What is sent counts as Anbo's until Anbo answers with its own.
   base = [...local];
   sending++;
@@ -83,10 +106,7 @@ function send(): void {
     .finally(() => {
       sending--;
       if (sending > 0) return;
-      const next = waiting;
-      waiting = null;
-      if (next) take(next);
-      else {
+      if (!takeWaiting()) {
         void call<{ tabs?: Tab[] }>("state.get")
           .then((state) => {
             if (state.tabs && sending === 0) take(state.tabs);
@@ -99,8 +119,24 @@ function send(): void {
 /** The page's tabs changed: a change of the user's goes to Anbo. */
 export function tabsChanged(tabs: readonly Tab[]): void {
   local = tabs;
-  if (tabs === echo) return;
-  echo = null;
+  if (settling) {
+    if (tabs === settling) {
+      settling = null;
+      retakes = 0;
+      return;
+    }
+    if (base && hooks && retakes < MAX_RETAKES) {
+      retakes++;
+      take(base);
+      return;
+    }
+    // The page keeps rendering tabs of its own: send none of it; Anbo's
+    // next tabs set the page right.
+    settling = null;
+    retakes = 0;
+    base = [...tabs];
+    return;
+  }
   if (!base || !hooks) return;
   if (sendTimer === undefined) sendTimer = setTimeout(send, SEND_WAIT_MS);
 }
