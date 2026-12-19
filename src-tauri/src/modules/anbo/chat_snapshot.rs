@@ -522,6 +522,7 @@ fn opencode_snapshot(value: &Value) -> Snapshot {
 }
 
 struct AgyServer {
+    #[cfg_attr(not(windows), allow(dead_code))]
     pid: u32,
     port: u16,
     token: String,
@@ -539,7 +540,7 @@ fn agy_servers(app: &tauri::AppHandle, pty_id: u32) -> Vec<AgyServer> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut servers: Vec<AgyServer> = entries
+    let servers: Vec<AgyServer> = entries
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter(|entry| entry.metadata().is_ok_and(|meta| meta.len() <= 64 * 1024))
@@ -554,8 +555,17 @@ fn agy_servers(app: &tauri::AppHandle, pty_id: u32) -> Vec<AgyServer> {
             })
         })
         .collect();
-    let state = app.state::<PtyState>();
-    servers.sort_by_key(|server| state.owner_of_process(server.pid) != Some(pty_id));
+    // Which process owns a tab is known on Windows only; elsewhere the
+    // servers are tried in the folder's order.
+    #[cfg(windows)]
+    let servers = {
+        let mut servers = servers;
+        let state = app.state::<PtyState>();
+        servers.sort_by_key(|server| state.owner_of_process(server.pid) != Some(pty_id));
+        servers
+    };
+    #[cfg(not(windows))]
+    let _ = (app, pty_id);
     servers
 }
 
