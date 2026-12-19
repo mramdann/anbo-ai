@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.46.0](https://github.com/mramdann/anbo-ai/compare/v0.45.0...v0.46.0) (2026-12-19)
+
+
+### Features
+
+* **threads:** OpenCode and Antigravity switch models from the thread ([9497660](https://github.com/mramdann/anbo-ai/commit/9497660db34d9b3e9bc293864df1234f0cc7cb96))
+
+
+### Bug Fixes
+
+* **agents:** agent names are five letters at most ([a25380e](https://github.com/mramdann/anbo-ai/commit/a25380ebcbafac7f770c7c4f2d3f83ed5f6fb6fc))
+* **threads:** compare an OpenCode session's folder in its resolved form ([59ab2d1](https://github.com/mramdann/anbo-ai/commit/59ab2d10eabf30341f0ca79b7e756dcd7bbf08ee))
+* **threads:** OpenCode 2.x threads show their messages ([f86cacc](https://github.com/mramdann/anbo-ai/commit/f86cacc949ca57d952a3d483084a0a1a2809ddb5))
+
 ## [0.45.0](https://github.com/mramdann/anbo-ai/compare/v0.44.3...v0.45.0) (2026-12-19)
 
 
