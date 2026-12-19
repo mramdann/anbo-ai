@@ -39,7 +39,7 @@ describe("agent tab names", () => {
         [],
         () => 0,
       ),
-    ).toEqual(["Claude", "Atlas", "Aurelia", "Caspian"]);
+    ).toEqual(["Claude", "Atlas", "Elio", "Felix"]);
   });
 
   it("randomizes aliases after keeping the canonical name first", () => {
@@ -50,7 +50,7 @@ describe("agent tab names", () => {
         [],
         (upperBound) => upperBound - 1,
       ),
-    ).toEqual(["Claude", "Soren", "Marlowe", "Leander"]);
+    ).toEqual(["Claude", "Arlo", "Ezra", "Cyrus"]);
   });
 
   it("skips names already occupied by any tab in the workspace", () => {
@@ -61,7 +61,7 @@ describe("agent tab names", () => {
         ["OpenCode", "Aspen", "Cedar"],
         () => 0,
       ),
-    ).toEqual(["Rowan", "Willow", "Maple"]);
+    ).toEqual(["Rowan", "Maple", "Alder"]);
   });
 
   it("treats collisions as case insensitive", () => {
@@ -72,7 +72,7 @@ describe("agent tab names", () => {
         ["CODEX", "orion"],
         () => 0,
       ),
-    ).toEqual(["Sirius", "Altair"]);
+    ).toEqual(["Rigel", "Deneb"]);
   });
 
   it("keeps canonical CLI names exclusive to their owner", () => {
@@ -86,12 +86,12 @@ describe("agent tab names", () => {
     ).toEqual(["Atlas"]);
   });
 
-  it("keeps every curated alias unique and no longer than seven characters", () => {
+  it("keeps every curated alias unique and no longer than five characters", () => {
     const aliases = Object.values(BUILT_IN_AGENT_ALIASES).flat();
     expect(new Set(aliases.map((name) => name.toLocaleLowerCase())).size).toBe(
       aliases.length,
     );
-    expect(aliases.every((name) => name.length <= 7)).toBe(true);
+    expect(aliases.every((name) => name.length <= 5)).toBe(true);
     // Twenty per built-in launcher, so a bench of four tabs never runs out of
     // names before the fallback generator is needed.
     expect(aliases).toHaveLength(
@@ -159,5 +159,17 @@ describe("agent tab names", () => {
       label: "Antigravity",
       name: "Antigravity",
     });
+  });
+
+  it("keeps fallback callsigns at five characters past the curated names", () => {
+    const names = allocateAgentTabNames(
+      canonicalAgentTabIdentity("claude"),
+      700,
+      [],
+      () => 0,
+    );
+    expect(names).toHaveLength(700);
+    expect(new Set(names.map((name) => name.toLowerCase())).size).toBe(700);
+    expect(names.slice(1).every((name) => name.length <= 5)).toBe(true);
   });
 });
