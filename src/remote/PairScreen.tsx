@@ -47,6 +47,18 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
     if (codeFromLink()) void submit(codeFromLink());
   }, []);
 
+  // A new link opened in this same tab only changes the address.
+  useEffect(() => {
+    const again = () => {
+      const next = codeFromLink();
+      if (!next) return;
+      setCode(next);
+      void submit(next);
+    };
+    window.addEventListener("hashchange", again);
+    return () => window.removeEventListener("hashchange", again);
+  });
+
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background p-6 text-foreground">
       <form

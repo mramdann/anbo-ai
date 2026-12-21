@@ -139,7 +139,7 @@ export const TerminalPane = memo(
     return (
       <div
         ref={containerRef}
-        className="zoom-exempt h-full w-full"
+        className="zoom-exempt h-full w-full overflow-clip"
         style={hideStyle}
       />
     );

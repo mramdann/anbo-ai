@@ -549,7 +549,7 @@ export function createExternalBrowserSync(
       throw new Error(
         approved.length
           ? `No browser profile named "${profile}" is approved here. Approved here: ${listProfiles(approved)}, and "built-in" is Anbo's own browser.`
-          : `No Chrome/Edge profile is approved for this workspace, so "${profile}" cannot be used. Connect it from the browser menu, or leave profile out to open the page in Anbo's browser.`,
+          : `No Chrome/Edge profile is approved for this workspace, so "${profile}" cannot be used. Ask the user to connect it from the browser menu, or leave profile out to open the page in Anbo's browser. Do not start Chrome or Edge yourself.`,
       );
     if (!profiles.length) {
       const space = host
