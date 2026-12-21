@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.47.0](https://github.com/mramdann/anbo-ai/compare/v0.46.0...v0.47.0) (2026-12-21)
+
+
+### Features
+
+* **agents:** answer every question that blocks an agent from its thread ([f27a1d7](https://github.com/mramdann/anbo-ai/commit/f27a1d7b8ebfc916cfae5938f8cd0dc97b7f77ea))
+
+
+### Bug Fixes
+
+* **agents:** a question at the top of a tall terminal is read ([ed70b84](https://github.com/mramdann/anbo-ai/commit/ed70b8486f939d59eaab713058d2331a54ccfa4c))
+* **remote:** a newly paired page starts with the computer's settings ([824b002](https://github.com/mramdann/anbo-ai/commit/824b002e8d2ea5079cb8421bf4a19faddb3f4c2d))
+
 ## [0.46.0](https://github.com/mramdann/anbo-ai/compare/v0.45.0...v0.46.0) (2026-12-21)
 
 
