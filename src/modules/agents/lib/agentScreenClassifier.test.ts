@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentScreens as screens } from "./agentScreen.fixtures";
 import {
   classifyAgentScreen,
+  codexTakesDigits,
   isAgentScreenReady,
   readAgentScreen,
 } from "./agentScreenClassifier";
@@ -250,6 +251,64 @@ describe("the transcript is output, not controls", () => {
   });
 });
 
+describe("a message that starts with a number", () => {
+  // Round 190 (R190-39): "❯ 1. fix the header" read as a dialog's option, so
+  // Anbo typed the message and then refused to press Enter on it.
+  const typed = (name: Screen, prompt: RegExp, rows: string[]) => {
+    const source = [...screens[name]];
+    let at = -1;
+    source.forEach((row, index) => {
+      if (prompt.test(row)) at = index;
+    });
+    source.splice(at, 1, ...rows);
+    return source.join("\n");
+  };
+  const drafts = [
+    ["1. perbaiki header"],
+    ["1. perbaiki header", "  2. rapikan footer", "  3. jalankan tes"],
+    ["2. ya", ...Array.from({ length: 9 }, (_, n) => `  baris ${n}`)],
+  ];
+
+  it.each([
+    "claudeIdleAuto",
+    "claudeIdleBypass",
+    "claudeFinishedShort",
+  ] as const)("is a draft in Claude's composer: %s", (name) => {
+    for (const [first, ...rest] of drafts) {
+      const screen = typed(name, /^❯/, [`❯ ${first}`, ...rest]);
+      expect(classifyAgentScreen("claude", screen)).toBe("ready");
+    }
+  });
+
+  it.each([
+    "codexIdle",
+    "codexFreshNotice",
+    "codexFinishedShort",
+    "codexRecapOffer",
+    "codexLimitOffer",
+  ] as const)("is a draft in Codex's composer: %s", (name) => {
+    for (const [first, ...rest] of drafts) {
+      const screen = typed(name, /^› Ask Codex/, [`›  ${first}`, ...rest]);
+      expect(classifyAgentScreen("codex", screen)).toBe("ready");
+    }
+  });
+
+  it("leaves a dialog's options what they are", () => {
+    // The last option of Claude's question stands right under a rule.
+    const last = text("claudeQuestion")
+      .replace("❯ 2. Biru", "  2. Biru")
+      .replace("  4. Chat about this", "❯ 4. Chat about this");
+    expect(classifyAgentScreen("claude", last)).toBe("attention");
+    expect(classifyAgentScreen("claude", text("claudePlanApproval"))).toBe(
+      "attention",
+    );
+    expect(classifyAgentScreen("codex", text("codexApproval"))).toBe(
+      "attention",
+    );
+    expect(classifyAgentScreen("codex", text("codexTrust"))).toBe("attention");
+  });
+});
+
 describe("codex", () => {
   it("marks commentary with no turn-end row as unfinished, never as work", () => {
     expect(readAgentScreen("codex", text("codexCommentary"))).toMatchObject({
@@ -320,6 +379,64 @@ describe("codex", () => {
     expect(
       classifyAgentScreen("codex", text("codexFreshNotice"), "running"),
     ).toBe("working");
+  });
+
+  it("reads a finished turn whose row stands above its answer", () => {
+    // Round 190 (R190-42): after /model no turn was on record, and the answer
+    // under "▸ Worked for 33s" read as one still running: 54 s, then refused.
+    const folded = text("codexFoldedTurn");
+    const done = { state: "ready", settling: false };
+    expect(readAgentScreen("codex", folded)).toMatchObject(done);
+    for (const label of [
+      "▾ Worked for 1h 2m 3s • Dec 20 at 14:01",
+      "▸ Worked for <1s • 2:01 PM",
+      "▸ 14:01",
+      "▸ Dec 20, 2025 at 14:01",
+      "▸ 1 previous message",
+      "▸ 12 previous messages",
+    ]) {
+      const screen = folded.replace("▸ Worked for 33s • 17:59", label);
+      expect(readAgentScreen("codex", screen), label).toMatchObject(done);
+    }
+    // A group of tool calls closes nothing, nor does an earlier turn's row.
+    const running = folded.replace(
+      "▸ Worked for 33s • 17:59",
+      "▸ 6 tool calls",
+    );
+    expect(readAgentScreen("codex", running).settling).toBe(true);
+    const next = folded.replace("  Tab sudah ditutup.", "› Lanjut");
+    expect(readAgentScreen("codex", next).settling).toBe(true);
+    expect(readAgentScreen("codex", next, "running").state).toBe("working");
+  });
+
+  it("leaves an offer above the composer out of the conversation", () => {
+    // Round 190 (R190-38): "› Watch now" read as a message nobody answered,
+    // and a message to a fresh Codex was refused after its whole timeout.
+    for (const offer of ["codexRecapOffer", "codexLimitOffer"] as const) {
+      expect(readAgentScreen("codex", text(offer))).toMatchObject({
+        state: "ready",
+        settling: false,
+      });
+    }
+    const other = text("codexRecapOffer")
+      .replace("› Watch now", "  Watch now")
+      .replace("  Don’t ask", "› Don’t ask");
+    expect(readAgentScreen("codex", other).settling).toBe(false);
+    // The conversation above it still counts.
+    const unanswered = withTranscript("codexRecapOffer", /Your 2026/, [
+      "› Baca app.js",
+      "",
+      "• Saya akan membaca app.js.",
+      "",
+    ]);
+    expect(readAgentScreen("codex", unanswered).settling).toBe(true);
+  });
+
+  it("knows an offer that a digit would answer", () => {
+    expect(codexTakesDigits(text("codexLimitOffer"))).toBe(true);
+    expect(codexTakesDigits(text("codexRecapOffer"))).toBe(false);
+    expect(codexTakesDigits(text("codexIdle"))).toBe(false);
+    expect(codexTakesDigits(null)).toBe(false);
   });
 
   it("still reads the first turn under the banner", () => {

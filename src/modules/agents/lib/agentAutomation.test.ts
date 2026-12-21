@@ -14,6 +14,7 @@ import {
   resolveAgentWorkspace,
   sanitizeAgentMessage,
   submitAgentMessage,
+  waitForAgentTuiReady,
 } from "./agentAutomation";
 
 type TestDependencies = Omit<Parameters<typeof createService>[0], "prepare"> & {
@@ -272,6 +273,33 @@ describe("agent messages", () => {
     expect(
       isAgentTuiReady("codex", screen.replace(/^\s*Worked for .*$/m, "")),
     ).toBe(false);
+  });
+
+  it("takes a Codex whose idle screen stands still under a long answer", async () => {
+    // 0.179 keeps the row that closes a turn above the answer, so a long one
+    // pushes it off the screen.
+    vi.useFakeTimers();
+    const long = agentScreens.codexFoldedTurn
+      .slice(agentScreens.codexFoldedTurn.indexOf("• Kode: TUJNAL-2XEDOC"))
+      .join("\n");
+    expect(isAgentTuiReady("codex", long)).toBe(false);
+    const wait = async (read: () => string, ms: number) => {
+      let answer: boolean | null = null;
+      void waitForAgentTuiReady(read, "codex", 20_000).then((ready) => {
+        answer = ready;
+      });
+      await vi.advanceTimersByTimeAsync(ms);
+      return answer;
+    };
+    expect(await wait(() => long, 3_500)).toBeNull();
+    expect(await wait(() => long, 5_000)).toBe(true);
+    // A turn still writing its answer changes the screen.
+    let written = 0;
+    const writing = () => `• Baris ${Math.floor(written++ / 10)}\n${long}`;
+    expect(await wait(writing, 19_000)).toBeNull();
+    // Neither does a question that stands still count.
+    const asking = agentScreens.codexApproval.join("\n");
+    expect(await wait(() => asking, 19_000)).toBeNull();
   });
 
   it("takes a fresh Codex whose screen starts with a notice", () => {
@@ -666,6 +694,61 @@ describe("agent messages", () => {
       [101, "\r"],
     ]);
     service.dispose();
+  });
+
+  it("keeps a digit at the start of a message out of a Codex offer", async () => {
+    // Its offers take 1 to 9 while the composer is empty: "› 1. Open usage
+    // settings" would open instead of the message being typed.
+    vi.useFakeTimers();
+    const send = async (screen: string, message: string) => {
+      let buffer = screen;
+      const written: string[] = [];
+      const service = createAgentAutomationService({
+        getTabs: () => [terminalTab()] as Tab[],
+        getSpaces: () => [space()],
+        getSessions: () => ({
+          101: session({ agent: "codex", name: "Spica" }),
+        }),
+        getActiveTabId: () => null,
+        getBuffer: () => buffer,
+        write: (_leafId, data) => {
+          written.push(data);
+          buffer = buffer.replace("Ask Codex to do anything", data);
+          return true;
+        },
+        spawn: () => null,
+        subscribeSessions: () => () => {},
+      });
+      const pending = service.handle({
+        requestId: "request-codex",
+        method: "agent_send",
+        params: {
+          workspace: "space-a",
+          agentId: "spica-codex:10",
+          message,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(pending).resolves.toMatchObject({
+        result: { ok: true, sent: message },
+      });
+      service.dispose();
+      return written;
+    };
+    const limit = agentScreens.codexLimitOffer.join("\n");
+    const recap = agentScreens.codexRecapOffer.join("\n");
+    expect(await send(limit, "1. cek berkas ini")).toEqual([
+      " 1. cek berkas ini",
+      "\r",
+    ]);
+    expect(await send(limit, "cek berkas ini")).toEqual([
+      "cek berkas ini",
+      "\r",
+    ]);
+    expect(await send(recap, "1. cek berkas ini")).toEqual([
+      "1. cek berkas ini",
+      "\r",
+    ]);
   });
 
   it("waits for Kimi to echo a short message before pressing Enter", async () => {

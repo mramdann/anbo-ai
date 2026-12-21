@@ -116,7 +116,11 @@ function claudeComposer(rows: Rows): number {
       RULE.test(rows[index - 1] ?? "") || RULE.test(rows[index + 1] ?? "");
     if (ruled || footed || banner) return index;
   }
-  return -1;
+  // "❯ 1. fix the header" is a message being typed, not an option: only the
+  // composer starts right under a rule, but for a dialog that names its keys,
+  // which is read first.
+  const draft = lastIndex(rows, CLAUDE_OPTION_CURSOR, rows.length - 14);
+  return draft > 0 && RULE.test(rows[draft - 1]) ? draft : -1;
 }
 
 function readClaude(rows: Rows): AgentScreenReading {
@@ -186,7 +190,60 @@ const CODEX_BANNER = /^[\s│]*>_ OpenAI Codex\b/;
 // 0.156 separates the time with "·", 0.159 with "•".
 const CODEX_TURN_END =
   /^\s{0,2}(?:[─━-]+\s*)?Worked for (?:\d{1,4}h )?(?:\d{1,4}m )?\d{1,4}(?:\.\d{1,3})?s(?:\s*[·•]\s*(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})? at )?\d{1,2}:\d{2}(?:\s*[AP]M)?)?\s*[─━-]*\s*$|^\s{0,2}(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})? at )?\d{1,2}:\d{2}(?:\s*[AP]M)?\s*$|^\s{0,2}■\s+\S/i;
+// 0.179 folds a finished turn's steps into that row and moves it up, under the
+// user's message: "▸ Worked for 33s • 17:59", "▸ 3 previous messages". The
+// answer below it is the last of that turn.
+const CODEX_TURN_FOLD =
+  /^\s{0,2}[▸▾] (?:Worked for \S|\d+ previous messages?\s*$|(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})? at )?\d{1,2}:\d{2}(?:\s*[AP]M)?\s*$)/;
 const CODEX_TERMINALS = /(\d+) background terminals? running/;
+// An offer above an idle composer ("Your 2026 Codex Recap", a usage limit):
+// "› Watch now" options over a legend. Its keys work only while the composer
+// is empty; "› 1. View usage" ones take a digit, the others arrows and Enter.
+const CODEX_OFFER_KEYS = /type to continue|Press a number to choose/;
+const CODEX_OFFER_DIGITS = /Press a number to choose/;
+const CODEX_STATUS =
+  /^\s{2}\S+(?: \S+)? · (?:[A-Za-z]:\\|[~/])|Context \d+% |\d+% context left/;
+
+/** The composer's row, or -1. A message that starts with a number, "› 1. fix
+ *  the header", looks like an option: the rule above it (0.17x) or the status
+ *  line under it tells them apart. */
+function codexComposer(rows: Rows, menu: boolean): number {
+  const at = lastIndex(rows, CODEX_PROMPT, rows.length - 8);
+  if (at >= 0 || menu) return at;
+  const draft = lastIndex(rows, CODEX_OPTION_CURSOR, rows.length - 16);
+  return draft >= 0 &&
+    (RULE.test(rows[draft - 1] ?? "") ||
+      any(rows.slice(draft + 1), CODEX_STATUS))
+    ? draft
+    : -1;
+}
+
+/** The row of the offer's legend, or -1. */
+function codexOffer(rows: Rows, composer: number, keys: RegExp): number {
+  if (composer < 0) return -1;
+  return lastIndex(rows.slice(0, composer), keys, composer - 5);
+}
+
+/** The rows above the composer that are the conversation. */
+function codexTranscript(rows: Rows, composer: number): Rows {
+  if (composer < 0) return rows;
+  const legend = codexOffer(rows, composer, CODEX_OFFER_KEYS);
+  if (legend < 0) return rows.slice(0, composer);
+  const option = lastIndex(
+    rows.slice(0, legend),
+    CODEX_USER_MESSAGE,
+    legend - 10,
+  );
+  return rows.slice(0, option < 0 ? legend : option);
+}
+
+/** Whether a digit typed first would pick one of an offer's options. */
+export function codexTakesDigits(screen: string | null): boolean {
+  const rows = bottomRows(screen);
+  if (!rows) return false;
+  const composer = codexComposer(rows, false);
+  return codexOffer(rows, composer, CODEX_OFFER_DIGITS) >= 0;
+}
 
 function readCodex(rows: Rows, evidence: TurnEvidence): AgentScreenReading {
   const terminals = CODEX_TERMINALS.exec(last(rows, 12).join("\n"));
@@ -194,8 +251,11 @@ function readCodex(rows: Rows, evidence: TurnEvidence): AgentScreenReading {
     ? plural(terminals[1], "background terminal")
     : null;
   const tail = last(rows, 16);
-  const menu = any(tail, CODEX_MENU);
-  const composer = lastIndex(rows, CODEX_PROMPT, rows.length - 8);
+  // An offer's legend says "enter select" too, over a composer that works.
+  const menu = tail.some(
+    (row) => CODEX_MENU.test(row) && !CODEX_OFFER_KEYS.test(row),
+  );
+  const composer = codexComposer(rows, menu);
   // A prompt hides the composer; a legend above a live composer is the
   // agent's own answer quoting one.
   const legendAt = lastIndex(rows, CODEX_DIALOG_KEYS, rows.length - 10);
@@ -216,7 +276,7 @@ function readCodex(rows: Rows, evidence: TurnEvidence): AgentScreenReading {
   }
   // The composer row itself looks like a user message, so activity is read
   // from the transcript above it; a turn-end row counts wherever it is.
-  const transcript = composer < 0 ? rows : rows.slice(0, composer);
+  const transcript = codexTranscript(rows, composer);
   // Before its first message a session's "• " cells are notices, such as
   // 0.164's "• You have 1 usage limit reset available." above its banner: no
   // rollout turn yet, the banner on screen and no message under it.
@@ -225,8 +285,12 @@ function readCodex(rows: Rows, evidence: TurnEvidence): AgentScreenReading {
     evidence === null &&
     banner >= 0 &&
     !any(transcript.slice(banner), CODEX_USER_MESSAGE);
+  const foldAt = lastIndex(transcript, CODEX_TURN_FOLD);
+  const folded = foldAt > lastIndex(transcript, CODEX_USER_MESSAGE);
   const unfinished =
-    !beforeFirstTurn && lastIndex(transcript, CODEX_ACTIVITY) > endAt;
+    !beforeFirstTurn &&
+    !folded &&
+    lastIndex(transcript, CODEX_ACTIVITY) > endAt;
   // An open rollout turn is work, unless the screen already closed it: an
   // interrupted turn may never be recorded as finished.
   if (evidence === "running" && unfinished) {

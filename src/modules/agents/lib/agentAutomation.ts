@@ -16,7 +16,7 @@ import {
   pastDeadline,
 } from "./agentAutomationProtocol";
 import { agentIdFor } from "./agentIdentity";
-import { readAgentScreen } from "./agentScreenClassifier";
+import { codexTakesDigits, readAgentScreen } from "./agentScreenClassifier";
 import { codexTurnEvidence } from "./codexTurnEvidence";
 import { displayAgentInstance } from "./format";
 import { OutputTracker } from "./outputTracker";
@@ -46,6 +46,10 @@ const INPUT_TYPING_LIMIT_MS = 600_000;
 const INPUT_QUIET_LIMIT_MS = 5_000;
 const TUI_READY_POLL_MS = 100;
 const TUI_READY_STABLE_POLLS = 3;
+// A Codex at work counts its seconds on screen. One that shows its composer
+// and has not changed for this long is idle, whatever its transcript ends on:
+// 0.179 scrolls the row that closes a turn away above a long answer.
+const CODEX_STILL_MS = 4_000;
 const SUBMIT_SETTLE_POLLS = 2;
 
 export type AgentDescriptor = {
@@ -373,9 +377,23 @@ export async function waitForAgentTuiReady(
   leafId?: number,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
+  const codex = cli.replace(/^custom:/, "").toLowerCase() === "codex";
   let stablePolls = 0;
+  let seen: string | null = null;
+  let seenAt = Date.now();
   while (Date.now() < deadline) {
-    if (isAgentTuiReady(cli, getBuffer(), leafId)) {
+    const screen = getBuffer();
+    if (screen !== seen) {
+      seen = screen;
+      seenAt = Date.now();
+    }
+    if (
+      isAgentTuiReady(cli, screen, leafId) ||
+      (codex &&
+        Date.now() - seenAt >= CODEX_STILL_MS &&
+        readAgentScreen("codex", screen, codexTurnEvidence.state(leafId))
+          .state === "ready")
+    ) {
       stablePolls += 1;
       if (stablePolls >= TUI_READY_STABLE_POLLS) return true;
     } else {
@@ -1208,6 +1226,13 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
         messageIds.delete(oldest);
       }
     }
+    // A space first keeps the digit in the message; Codex trims it.
+    const typed =
+      normalizedCli === "codex" &&
+      /^[1-9]/.test(message.message) &&
+      codexTakesDigits(readPreparedScreen(current.leafId))
+        ? ` ${message.message}`
+        : message.message;
     const delivery = await deliverAgentMessage(
       {
         write: deps.write,
@@ -1220,7 +1245,7 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
             .state !== "attention",
       },
       current.leafId,
-      message.message,
+      typed,
       {
         verifyInput:
           !isAntigravity &&

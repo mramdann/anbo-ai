@@ -743,6 +743,79 @@ const codexFreshNotice: readonly string[] = [
   "  ? for shortcuts                                      ⚠ 1 warning · f2 to view",
 ];
 
+/** 0.179.0, a fresh session in December 2026 */
+const codexRecapOffer: readonly string[] = [
+  "  >_ OpenAI Codex (v0.179.0)",
+  "     D:\\work\\demo",
+  "  permissions: YOLO mode",
+  "",
+  "",
+  "  Local  ctrl+x b cycle",
+  "",
+  "  Your 2026 Codex Recap",
+  "",
+  "› Watch now",
+  "  Don’t ask again for 2026",
+  "",
+  "  ↑↓ choose · enter select · esc dismiss · type to continue",
+  "",
+  "────────────────────────────────────────────────────────────────────────────────",
+  "› Ask Codex to do anything",
+  "────────────────────────────────────────────────────────────────────────────────",
+  "  GPT-5.6-Luna medium · D:\\work\\demo · Context 0% used",
+  "  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view",
+];
+
+/** 0.179's own snapshot of a numbered offer, under a finished turn */
+const codexLimitOffer: readonly string[] = [
+  "• mangga",
+  "",
+  "  Worked for 4s • 17:50",
+  "",
+  "  Usage limit reached",
+  "  Your included usage is depleted.",
+  "  Choose an action to continue.",
+  "",
+  "› 1. Open usage settings",
+  "  2. View usage",
+  "  3. Extra action",
+  "",
+  "  Press a number to choose · esc to dismiss",
+  "  · type to continue",
+  "",
+  "› Ask Codex to do anything",
+  "",
+  "  ? for shortcuts        100% context left",
+];
+
+/** 0.179.0: a finished turn, its steps folded into the row above the answer */
+const codexFoldedTurn: readonly string[] = [
+  "  permissions: YOLO mode",
+  "",
+  "› 1. Buka halaman uji di Chrome. 2. Klik link Lanjut. 3. Tulis kodenya.",
+  "",
+  "• Chrome belum terhubung ke kontrol browser.",
+  "",
+  "    ▸ 5 tool calls · Called Memeriksa Chrome yang dibuka (environment local)",
+  "",
+  "■ Conversation interrupted - use /feedback if something went wrong",
+  "",
+  "› 1. Pakai tool browser Anbo, buka halaman uji 2. Klik link Lanjut. 3. Tulis",
+  "     kodenya, terus tutup tabnya.",
+  "",
+  "▸ Worked for 33s • 17:59",
+  "",
+  "• Kode: TUJNAL-2XEDOC",
+  "",
+  "  Tab sudah ditutup.",
+  "",
+  "────────────────────────────────────────────────────────────────────────────────",
+  "› Ask Codex to do anything",
+  "────────────────────────────────────────────────────────────────────────────────",
+  "  GPT-5.6-Luna medium · D:\\work\\demo · Context 8% used",
+  "  ← for agents · ? for shortcuts                     ⚠ 1 warning · f2 to view",
+];
+
 /** interrupted, background terminal left running */
 const codexInterrupted: readonly string[] = [
   "• Ran Set-Content -LiteralPath 'catatan.txt' -Value 'halo' -NoNewline",
@@ -1422,7 +1495,10 @@ export const agentScreens = {
   codexApproval,
   codexPermissionsMenu,
   codexResumedDated,
+  codexFoldedTurn,
   codexFreshNotice,
+  codexLimitOffer,
+  codexRecapOffer,
   codexInterrupted,
   kimiTrust,
   kimiTrustProjectMcp,
