@@ -17,6 +17,7 @@ import { type FontWeight, Terminal } from "@xterm/xterm";
 import { shouldCursorBlink } from "./cursorBlink";
 import { shownTerminalMayTakeFocus } from "./focusGuard";
 import { terminalReadlineSequence } from "./keymap";
+import { heldScale } from "./ptySize";
 import { shouldRepairWebglFrame } from "./rendererRepairPolicy";
 import { shouldShowTerminalScrollbar } from "./scrollbarVisibility";
 import {
@@ -496,22 +497,56 @@ function createSlot(): Slot {
       : (adapter?.resolveLeaf(slot.currentLeafId)?.heldSize() ?? null);
   const fitPane = fitAddon.fit.bind(fitAddon);
   const propose = fitAddon.proposeDimensions.bind(fitAddon);
+  const screen = host.querySelector<HTMLElement>(".xterm-screen");
+  let scale = 1;
+  const drawAt = (next: number) => {
+    if (next === scale) return;
+    scale = next;
+    host.style.width = host.style.height = `${100 / next}%`;
+    host.style.transform = next === 1 ? "" : `scale(${next})`;
+    host.style.transformOrigin = "0 0";
+  };
   fitAddon.proposeDimensions = () => heldSize() ?? propose();
   fitAddon.fit = () => {
     const size = heldSize();
-    if (!size) fitPane();
-    else if (term.cols !== size.cols || term.rows !== size.rows) {
+    if (!size) {
+      drawAt(1);
+      fitPane();
+      return;
+    }
+    if (term.cols !== size.cols || term.rows !== size.rows) {
       term.resize(size.cols, size.rows);
     }
+    const pane = host.parentElement;
+    if (pane && screen) drawAt(heldScale(pane, screen));
   };
+  // xterm gives its screen the new size a moment after a resize.
+  if (screen) {
+    new ResizeObserver(() => {
+      if (heldSize()) fitAddon.fit();
+    }).observe(screen);
+  }
   // Pressed or focused is used. In the capture phase, so before xterm reports
   // the focus: only the screen in use may (ptySize.ts).
   const used = () => {
-    if (slot.currentLeafId !== null) {
+    if (!ownFocus && slot.currentLeafId !== null) {
       adapter?.resolveLeaf(slot.currentLeafId)?.used();
     }
   };
-  host.addEventListener("pointerdown", used, true);
+  host.addEventListener(
+    "pointerdown",
+    (event) => {
+      const smaller = scale !== 1;
+      used();
+      // What was pressed is elsewhere at this screen's size: the first press
+      // only brings the terminal here, and the program hears none of it.
+      if (smaller && scale === 1) {
+        event.preventDefault();
+        term.focus();
+      }
+    },
+    true,
+  );
   host.addEventListener("focus", used, true);
 
   const slot: Slot = {
@@ -1422,6 +1457,16 @@ export function applyTheme(): void {
   for (const slot of slots) {
     slot.term.options.theme = theme;
   }
+}
+
+let ownFocus = false;
+
+/** The focus Anbo moves by itself, on every screen that shows the terminal, is
+ *  no use of it here (round 191: a command took the size back and forth). */
+export function focusUnasked(slot: Slot): void {
+  ownFocus = true;
+  slot.term.focus();
+  ownFocus = false;
 }
 
 export function focusSlot(leafId: number): void {

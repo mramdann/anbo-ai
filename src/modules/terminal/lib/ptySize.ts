@@ -43,6 +43,20 @@ export function focusReportHeldBack(ptyId: number, data: string): boolean {
   return held.has(ptyId) && isFocusReport(data);
 }
 
+/** How much smaller a terminal of another screen's size is drawn, so that all
+ *  of it shows in this pane (round 191: a page showed its top left only). */
+export function heldScale(
+  pane: { clientWidth: number; clientHeight: number },
+  drawn: { offsetWidth: number; offsetHeight: number },
+): number {
+  if (!pane.clientWidth || !pane.clientHeight) return 1;
+  const by = Math.min(
+    pane.clientWidth / drawn.offsetWidth,
+    pane.clientHeight / drawn.offsetHeight,
+  );
+  return by > 0 && by < 1 ? by : 1;
+}
+
 /** The terminals redraw at a held size (useTerminalSession). */
 export function onPtySizeHeld(listener: (ptyId: number) => void): void {
   heldListener = listener;

@@ -101,7 +101,7 @@ export const TerminalPane = memo(
             {/* biome-ignore lint/a11y/noStaticElementInteractions: terminal surface; pointer selects command blocks */}
             <div
               ref={containerRef}
-              className="absolute inset-0 z-0"
+              className="absolute inset-0 z-0 overflow-clip"
               onMouseDown={(e) => {
                 downYRef.current = e.clientY;
               }}

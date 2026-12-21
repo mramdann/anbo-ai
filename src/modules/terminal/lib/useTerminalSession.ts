@@ -76,6 +76,7 @@ import {
   discardRetainedSlot,
   disposeLeafSlot,
   focusSlot,
+  focusUnasked,
   getLiveSlotForLeaf,
   getSlotForLeaf,
   isLeafAltScreen,
@@ -1297,7 +1298,7 @@ function applyBlockMode(leafId: number, mode: BlockMode): void {
     // xterm (no flashing cursor) and can't steal focus from the shell input.
     if (slot.term.textarea) slot.term.textarea.disabled = prompt;
     if (!prompt) {
-      if (terminalMayTakeFocus()) slot.term.focus();
+      if (terminalMayTakeFocus()) focusUnasked(slot);
     } else if (s.visibleNow && s.focusedNow && terminalMayTakeFocus()) {
       const inputFocus = s.inputFocus;
       if (inputFocus) setTimeout(inputFocus, 0);
