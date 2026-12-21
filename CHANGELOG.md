@@ -5,22 +5,21 @@
 
 ### Features
 
-* **remote:** browse the computer's folders on a paired page ([47af45a](https://github.com/mramdann/anbo-ai/commit/47af45afcc7fd31c460d2d99ed7a48538f9d7d16))
-* **threads:** OpenCode and Antigravity switch models from the thread ([9497660](https://github.com/mramdann/anbo-ai/commit/9497660db34d9b3e9bc293864df1234f0cc7cb96))
+* **threads:** a thread of OpenCode or Antigravity changes the model, and Antigravity its effort, from the box you type in ([9497660](https://github.com/mramdann/anbo-ai/commit/9497660db34d9b3e9bc293864df1234f0cc7cb96))
+* **remote:** on a paired phone or computer you browse the computer's drives and folders to choose one, for a workspace or for a thread. Before, its full path had to be typed ([47af45a](https://github.com/mramdann/anbo-ai/commit/47af45afcc7fd31c460d2d99ed7a48538f9d7d16))
 
 
 ### Bug Fixes
 
-* **agents:** a resume starts again a terminal the memory guard refused ([bd36f14](https://github.com/mramdann/anbo-ai/commit/bd36f14b28dc5143e7457a3e3fab28beec7f9f4c))
-* **agents:** agent names are five letters at most ([a25380e](https://github.com/mramdann/anbo-ai/commit/a25380ebcbafac7f770c7c4f2d3f83ed5f6fb6fc))
-* **agents:** messages reach Codex 0.179, and one may begin with a number ([df80305](https://github.com/mramdann/anbo-ai/commit/df80305aa54e6a3413dd882145fd9566df878c95))
-* **agents:** OpenCode 2 agents reach Anbo's tools and each tab keeps its own session ([5a4fe9e](https://github.com/mramdann/anbo-ai/commit/5a4fe9eeeae0cb75c1f28c21a6750719a0e9671c))
-* **remote:** a paired page shows what runs on the computer, and never wakes it by itself ([cafeb01](https://github.com/mramdann/anbo-ai/commit/cafeb01040b0fd0c18effae6f915e76e9676c24a))
-* **remote:** a pairing link works in a tab already open, and terminals stay in their pane ([72a9742](https://github.com/mramdann/anbo-ai/commit/72a974228459a214d6c1e758b8c98665b62c45be))
-* **remote:** a terminal of a bigger screen shows whole, and keeps its size ([46df820](https://github.com/mramdann/anbo-ai/commit/46df8200ad723d81ee2a31497e3dffb7b0dc2614))
-* **threads:** a Codex thread follows its new session and names its model at once ([cd7da06](https://github.com/mramdann/anbo-ai/commit/cd7da0612bc0e69c0c297d5b9cca944460897125))
-* **threads:** compare an OpenCode session's folder in its resolved form ([59ab2d1](https://github.com/mramdann/anbo-ai/commit/59ab2d10eabf30341f0ca79b7e756dcd7bbf08ee))
-* **threads:** OpenCode 2.x threads show their messages ([f86cacc](https://github.com/mramdann/anbo-ai/commit/f86cacc949ca57d952a3d483084a0a1a2809ddb5))
+* **remote:** a paired page shows what runs on the computer: agents no longer read Not running while they work, messages sent from the page reach them, and opening or reloading the page starts no sleeping agent by itself. A page that lost its connection says so and comes back at once ([cafeb01](https://github.com/mramdann/anbo-ai/commit/cafeb01040b0fd0c18effae6f915e76e9676c24a))
+* **remote:** a terminal the computer's larger screen sizes shows whole on a paired page, drawn smaller until you press it. Before, its right and bottom were cut off. A command run on the computer no longer changes the terminal's size to the page's ([46df820](https://github.com/mramdann/anbo-ai/commit/46df8200ad723d81ee2a31497e3dffb7b0dc2614))
+* **remote:** a new pairing link works in a tab where Anbo's page is already open, and a terminal no longer draws over the pane beside it ([72a9742](https://github.com/mramdann/anbo-ai/commit/72a974228459a214d6c1e758b8c98665b62c45be))
+* **agents:** messages reach Codex 0.179 again. Before, a message to a fresh Codex, or the one after a change of model, could wait 54 seconds and then be refused. A message that begins with a number ("1. ...") is sent in Codex and Claude too ([df80305](https://github.com/mramdann/anbo-ai/commit/df80305aa54e6a3413dd882145fd9566df878c95))
+* **threads:** a Codex thread follows its new session after /new or /clear, and shows the model you picked at once ([cd7da06](https://github.com/mramdann/anbo-ai/commit/cd7da0612bc0e69c0c297d5b9cca944460897125))
+* **agents:** agents in OpenCode 2 can use Anbo's browser and agent tools, and two OpenCode tabs in one folder no longer mix up their sessions. An agent that quit keeps its conversation and a Resume button ([5a4fe9e](https://github.com/mramdann/anbo-ai/commit/5a4fe9eeeae0cb75c1f28c21a6750719a0e9671c))
+* **threads:** threads of OpenCode 2 show your messages and its answers. Before, they stayed empty ([f86cacc](https://github.com/mramdann/anbo-ai/commit/f86cacc949ca57d952a3d483084a0a1a2809ddb5), [59ab2d1](https://github.com/mramdann/anbo-ai/commit/59ab2d10eabf30341f0ca79b7e756dcd7bbf08ee))
+* **agents:** an agent whose start was held back because memory was short starts again by itself once there is room, and its thread says why when it cannot ([bd36f14](https://github.com/mramdann/anbo-ai/commit/bd36f14b28dc5143e7457a3e3fab28beec7f9f4c))
+* **agents:** the names agents get are five letters at most, so they fit a tab ([a25380e](https://github.com/mramdann/anbo-ai/commit/a25380ebcbafac7f770c7c4f2d3f83ed5f6fb6fc))
 
 ## [0.45.0](https://github.com/mramdann/anbo-ai/compare/v0.44.3...v0.45.0) (2026-12-19)
 
