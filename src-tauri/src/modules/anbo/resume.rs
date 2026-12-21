@@ -9,7 +9,7 @@
 //! Spike ini mengandung discoverer claude (lengkap & teruji). opencode (log parse)
 //! + integrasi ke pty/session.rs spawn menyusul.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use tauri::Manager;
@@ -223,7 +223,7 @@ fn system_time_ms(value: std::time::SystemTime) -> Option<u64> {
         .map(|duration| duration.as_millis() as u64)
 }
 
-fn metadata_activity_ms(metadata: &std::fs::Metadata) -> Option<u64> {
+pub(super) fn metadata_activity_ms(metadata: &std::fs::Metadata) -> Option<u64> {
     [metadata.created().ok(), metadata.modified().ok()]
         .into_iter()
         .flatten()
@@ -231,7 +231,7 @@ fn metadata_activity_ms(metadata: &std::fs::Metadata) -> Option<u64> {
         .max()
 }
 
-fn session_activity_ms(path: &Path) -> Option<u64> {
+pub(super) fn session_activity_ms(path: &Path) -> Option<u64> {
     let metadata = path.metadata().ok()?;
     metadata_activity_ms(&metadata)
 }
@@ -465,14 +465,28 @@ fn opencode_log_timestamp_ms(line: &str) -> Option<u64> {
 /// each session with its folder; 2.x runs a background service and logs no
 /// session ids, so when the log names none, OpenCode's own
 /// `session list --format json` is asked, only once its database has changed
-/// since the tab started.
-fn find_opencode_session(cwd: &str, since_ts: u64, claimed: &HashSet<String>) -> Option<String> {
+/// since the tab started. `title` is the tab's terminal title: OpenCode shows
+/// the session in view there, which tells two tabs of one folder apart.
+fn find_opencode_session(
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+    title: Option<&str>,
+) -> Option<String> {
     find_opencode_session_in_log(cwd, since_ts, claimed).or_else(|| {
-        if opencode_db_activity_ms()? < since_ts {
+        let changed = opencode_db_activity_ms()?;
+        if changed < since_ts {
             return None;
         }
-        let listing = opencode_session_listing(cwd)?;
-        let found = pick_opencode_listed_session(&listing, cwd, since_ts, claimed);
+        let listing = opencode_sessions(cwd, changed)?;
+        let found = pick_opencode_listed_session(
+            &listing,
+            cwd,
+            since_ts,
+            claimed,
+            &OpencodeView::of(title, now_ms().saturating_sub(since_ts)),
+            now_ms(),
+        );
         if let Some(id) = &found {
             log::info!("[anbo] discover opencode → sesi {id} (session list, cwd={cwd})");
         }
@@ -496,6 +510,102 @@ fn opencode_db_activity_ms() -> Option<u64> {
         .iter()
         .filter_map(|name| session_activity_ms(&dir.join(name)))
         .max()
+}
+
+/// What a tab's OpenCode shows, by its terminal title.
+#[derive(Debug, PartialEq, Eq)]
+enum OpencodeView {
+    /// "OC | <title>": that session, its title cut short with "..." when long.
+    Session(String),
+    /// "OpenCode": its home screen, or a session that has no title yet.
+    Untitled,
+    /// No title of OpenCode's in a tab that only just started: it is on its
+    /// way, and until then any new session may be another tab's.
+    Starting,
+    /// No title of OpenCode's: an older version, or its titles are off.
+    Unknown,
+}
+
+/// How long a tab's OpenCode may take to set its title. A tab that was still
+/// loading took the session a tab beside it had just begun (round 190).
+const OPENCODE_TITLE_WITHIN_MS: u64 = 20_000;
+
+impl OpencodeView {
+    /// `age` is how long ago the tab began to look for its session, in ms.
+    fn of(title: Option<&str>, age: u64) -> Self {
+        let title = title.unwrap_or_default().trim();
+        match title.strip_prefix("OC | ") {
+            Some(session) => Self::Session(session.trim().to_string()),
+            None if title == "OpenCode" => Self::Untitled,
+            None if age < OPENCODE_TITLE_WITHIN_MS => Self::Starting,
+            None => Self::Unknown,
+        }
+    }
+
+    fn shows(&self, session: &OpencodeListedSession, now: u64) -> bool {
+        match self {
+            Self::Session(shown) => {
+                let title = session.title.trim();
+                title == shown
+                    || shown
+                        .strip_suffix("...")
+                        .or_else(|| shown.strip_suffix('…'))
+                        .is_some_and(|start| !start.is_empty() && title.starts_with(start))
+            }
+            // A tab on its home screen must not take the session another tab
+            // has just begun: only one OpenCode never named counts.
+            Self::Untitled => {
+                session.title.starts_with("New session - ")
+                    && now.saturating_sub(session.created) >= OPENCODE_UNNAMED_AFTER_MS
+            }
+            Self::Starting => false,
+            Self::Unknown => true,
+        }
+    }
+}
+
+/// How old a session still called "New session - <time>" is before its name
+/// is not on its way any more. Longer than a tab that just started looks for
+/// its session (30 s).
+const OPENCODE_UNNAMED_AFTER_MS: u64 = 45_000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// One folder's `session list`, and OpenCode's last change when it was asked.
+struct OpencodeListing {
+    changed: u64,
+    asked: std::time::Instant,
+    text: String,
+}
+
+/// The least time between two `session list` runs for one folder: each starts
+/// a process, and a tab looks twice a second.
+const OPENCODE_LIST_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `session list` for a folder, asked again only when OpenCode's database has
+/// changed since, and not more often than every two seconds.
+fn opencode_sessions(cwd: &str, changed: u64) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    static LISTINGS: OnceLock<Mutex<HashMap<String, OpencodeListing>>> = OnceLock::new();
+    let listings = LISTINGS.get_or_init(Default::default);
+    if let Some(listing) = listings.lock().unwrap().get(cwd) {
+        if listing.changed >= changed || listing.asked.elapsed() < OPENCODE_LIST_EVERY {
+            return Some(listing.text.clone());
+        }
+    }
+    let asked = std::time::Instant::now();
+    let text = opencode_session_listing(cwd)?;
+    let listing = OpencodeListing {
+        changed,
+        asked,
+        text: text.clone(),
+    };
+    listings.lock().unwrap().insert(cwd.to_string(), listing);
+    Some(text)
 }
 
 const OPENCODE_SESSION_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -546,18 +656,73 @@ fn opencode_session_listing(cwd: &str) -> Option<String> {
 struct OpencodeListedSession {
     id: String,
     #[serde(default)]
+    title: String,
+    #[serde(default)]
     created: u64,
+    #[serde(default)]
+    updated: u64,
     #[serde(default)]
     directory: String,
 }
 
-/// The newest session of `opencode session list` in `cwd`, created since the
-/// tab started and not held by another tab.
+/// The session a tab's OpenCode is in, when its title no longer names
+/// `current`: `/new`, or another session picked in its own list, in the turn
+/// that began at `since_ts`.
+pub(super) fn moved_opencode_session(
+    cwd: &str,
+    current: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+    title: &str,
+) -> Option<String> {
+    let view = OpencodeView::of(Some(title), u64::MAX);
+    if !matches!(view, OpencodeView::Session(_)) {
+        return None;
+    }
+    let listing = opencode_sessions(cwd, opencode_db_activity_ms()?)?;
+    pick_moved_opencode_session(&listing, cwd, current, since_ts, claimed, &view)
+}
+
+fn pick_moved_opencode_session(
+    listing: &str,
+    cwd: &str,
+    current: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+    view: &OpencodeView,
+) -> Option<String> {
+    let start = listing.find('[')?;
+    let sessions: Vec<OpencodeListedSession> = serde_json::from_str(&listing[start..]).ok()?;
+    let shown = |session: &OpencodeListedSession| view.shows(session, 0);
+    // A name just given to the session, which the list does not have yet,
+    // looks like another one: it takes one that has the name shown.
+    if sessions.iter().any(|one| one.id == current && shown(one)) {
+        return None;
+    }
+    let expected = normalized_cwd(cwd);
+    sessions
+        .into_iter()
+        .filter(|session| {
+            session.id != current
+                && session.updated >= since_ts
+                && is_valid_opencode_session_id(&session.id)
+                && !claimed.contains(&session.id)
+                && normalized_cwd(&session.directory) == expected
+                && shown(session)
+        })
+        .max_by_key(|session| session.updated)
+        .map(|session| session.id)
+}
+
+/// The newest session of `opencode session list` in `cwd` that the tab shows,
+/// created since the tab started and not held by another tab.
 fn pick_opencode_listed_session(
     listing: &str,
     cwd: &str,
     since_ts: u64,
     claimed: &HashSet<String>,
+    view: &OpencodeView,
+    now: u64,
 ) -> Option<String> {
     let start = listing.find('[')?;
     let sessions: Vec<OpencodeListedSession> = serde_json::from_str(&listing[start..]).ok()?;
@@ -569,6 +734,7 @@ fn pick_opencode_listed_session(
                 && is_valid_opencode_session_id(&session.id)
                 && !claimed.contains(&session.id)
                 && normalized_cwd(&session.directory) == expected
+                && view.shows(session, now)
         })
         .max_by_key(|session| session.created)
         .map(|session| session.id)
@@ -820,7 +986,11 @@ pub async fn anbo_find_agent_session(
             )
         }),
         "pi" => find_pi_session(&cwd, since_ts, &claimed),
-        "opencode" => find_opencode_session(&cwd, since_ts, &claimed),
+        "opencode" => {
+            let title =
+                pty_id.and_then(|id| app.state::<crate::modules::pty::PtyState>().title_of(id));
+            find_opencode_session(&cwd, since_ts, &claimed, title.as_deref())
+        }
         "kimi" => find_kimi_session(&cwd, since_ts, &claimed),
         _ => None,
     })
@@ -884,14 +1054,7 @@ mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::thread;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    fn now_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    }
+    use std::time::Duration;
 
     #[test]
     fn uuid_validation() {
@@ -1122,22 +1285,81 @@ mod tests {
             b = json(&other.path().to_string_lossy()),
         );
         let none = HashSet::new();
-        assert_eq!(
-            pick_opencode_listed_session(&listing, &cwd, 1000, &none).as_deref(),
-            Some("ses_newB")
-        );
+        let pick = |listing: &str, since: u64, claimed: &HashSet<String>| {
+            pick_opencode_listed_session(
+                listing,
+                &cwd,
+                since,
+                claimed,
+                &OpencodeView::Unknown,
+                9000,
+            )
+        };
+        assert_eq!(pick(&listing, 1000, &none).as_deref(), Some("ses_newB"));
         let claimed: HashSet<String> = ["ses_newB".to_string()].into();
+        assert_eq!(pick(&listing, 1000, &claimed).as_deref(), Some("ses_newA"));
+        assert_eq!(pick(&listing, 3500, &none), None);
+        assert_eq!(pick("not json", 0, &none), None);
+    }
+
+    #[test]
+    fn an_opencode_tab_takes_the_session_its_title_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let folder = serde_json::to_string(&cwd).unwrap();
+        let long = "Explain how the terminal picks its colours";
+        let listing = format!(
+            "[{{\"id\":\"ses_first\",\"title\":\"Fix the parser\",\"created\":2000,\"directory\":{folder}}},\
+             {{\"id\":\"ses_second\",\"title\":\"{long}\",\"created\":3000,\"directory\":{folder}}},\
+             {{\"id\":\"ses_unnamed\",\"title\":\"New session - 2026-12-21T06:00:00.000Z\",\"created\":4000,\"directory\":{folder}}}]",
+        );
+        let none = HashSet::new();
+        let pick = |title: Option<&str>, now: u64| {
+            let view = OpencodeView::of(title, OPENCODE_TITLE_WITHIN_MS);
+            pick_opencode_listed_session(&listing, &cwd, 1000, &none, &view, now)
+        };
         assert_eq!(
-            pick_opencode_listed_session(&listing, &cwd, 1000, &claimed).as_deref(),
-            Some("ses_newA")
+            pick(Some("OC | Fix the parser"), 5000).as_deref(),
+            Some("ses_first"),
+            "not the newest session, which another tab runs"
         );
         assert_eq!(
-            pick_opencode_listed_session(&listing, &cwd, 3500, &none),
-            None
+            pick(Some("OC | Explain how the terminal picks its..."), 5000).as_deref(),
+            Some("ses_second"),
+            "a long title is cut short in the terminal's"
+        );
+        assert_eq!(pick(Some("OC | Something else"), 5000), None);
+        assert_eq!(
+            pick(Some("OpenCode"), 5000),
+            None,
+            "the home screen shows no session, whatever another tab began"
         );
         assert_eq!(
-            pick_opencode_listed_session("not json", &cwd, 0, &none),
-            None
+            pick(Some("OpenCode"), 4000 + OPENCODE_UNNAMED_AFTER_MS).as_deref(),
+            Some("ses_unnamed"),
+            "a session OpenCode never named"
+        );
+        assert_eq!(
+            pick(Some("Windows PowerShell"), 5000).as_deref(),
+            Some("ses_unnamed"),
+            "no title of OpenCode's: the newest, as before"
+        );
+        assert_eq!(pick(None, 5000).as_deref(), Some("ses_unnamed"));
+
+        // Its OpenCode still loads: the shell's title, or none, says nothing.
+        for title in [None, Some("Windows PowerShell")] {
+            let view = OpencodeView::of(title, OPENCODE_TITLE_WITHIN_MS - 1);
+            assert_eq!(view, OpencodeView::Starting);
+            assert_eq!(
+                pick_opencode_listed_session(&listing, &cwd, 1000, &none, &view, 5000),
+                None,
+                "a session another tab began while this one was loading"
+            );
+        }
+        assert_eq!(
+            OpencodeView::of(Some("OC | Fix the parser"), 0),
+            OpencodeView::Session("Fix the parser".into()),
+            "a title of OpenCode's counts at once"
         );
     }
 
@@ -1161,7 +1383,7 @@ mod tests {
         .unwrap();
         std::env::set_var("ANBO_OPENCODE_LOG", &opencode_log);
         assert_eq!(
-            find_opencode_session(&cwd_text, 0, &HashSet::new()).as_deref(),
+            find_opencode_session(&cwd_text, 0, &HashSet::new(), None).as_deref(),
             Some(opencode_id)
         );
 
@@ -1180,7 +1402,8 @@ mod tests {
         .unwrap();
         drop(opencode);
         assert_eq!(
-            find_opencode_session(&cwd_text, opencode_resumed_since, &HashSet::new()).as_deref(),
+            find_opencode_session(&cwd_text, opencode_resumed_since, &HashSet::new(), None)
+                .as_deref(),
             Some(opencode_id),
             "a resumed OpenCode run must expose its existing session id"
         );
@@ -1238,5 +1461,42 @@ mod tests {
         });
         let mut file = std::fs::File::create(path).unwrap();
         writeln!(file, "{}", serde_json::to_string(&value).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_tab_goes_with_its_opencode_to_the_session_its_title_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_string_lossy().into_owned();
+        let one = |id: &str, title: &str, updated: u64| serde_json::json!({"id": id, "title": title, "created": 1, "updated": updated, "directory": cwd});
+        let listing = serde_json::json!([
+            one("ses_old1", "Halaman uji", 2000),
+            one("ses_new1", "Warna langit", 5000),
+            one("ses_new2", "Warna langit", 4000),
+            one("ses_other", "Lain", 5000),
+        ])
+        .to_string();
+        let pick = |title: &str, since: u64, claimed: &[&str]| {
+            pick_moved_opencode_session(
+                &listing,
+                &cwd,
+                "ses_old1",
+                since,
+                &claimed.iter().map(|id| id.to_string()).collect(),
+                &OpencodeView::of(Some(title), u64::MAX),
+            )
+        };
+        assert_eq!(
+            pick("OC | Warna langit", 3000, &[]).as_deref(),
+            Some("ses_new1")
+        );
+        assert_eq!(
+            pick("OC | Warna lan...", 3000, &["ses_new1"]).as_deref(),
+            Some("ses_new2")
+        );
+        // Still in its own, in one whose name the list does not have yet, or
+        // in one no turn was in since.
+        assert_eq!(pick("OC | Halaman uji", 3000, &[]), None);
+        assert_eq!(pick("OC | Nama baru", 3000, &[]), None);
+        assert_eq!(pick("OC | Warna langit", 6000, &[]), None);
     }
 }

@@ -53,6 +53,8 @@ pub struct Session {
     // that died before it was registered.
     pub(super) exited: Arc<AtomicBool>,
     pub(super) output: Arc<Output>,
+    /// The title the running program last gave its terminal.
+    pub(super) title: Arc<Mutex<Option<String>>>,
 }
 
 #[cfg(windows)]
@@ -376,6 +378,7 @@ pub fn spawn(
 
     let exited = Arc::new(AtomicBool::new(false));
     let output = Arc::new(Output::new(on_data));
+    let title = Arc::new(Mutex::new(None));
 
     let session = Arc::new(Session {
         #[cfg(windows)]
@@ -386,6 +389,7 @@ pub fn spawn(
         master: Mutex::new(pair.master),
         exited: exited.clone(),
         output: output.clone(),
+        title: title.clone(),
     });
 
     let spawn_at = Instant::now();
@@ -423,6 +427,9 @@ pub fn spawn(
                             }
                             let _ = app_reader.emit(AGENT_EVENT, t.into_signal(id));
                         });
+                        if let Some(next) = agent_detect.take_title() {
+                            *title.lock().unwrap() = Some(next);
+                        }
                         filtered.clear();
                         da_filter.process(&buf[..n], &mut filtered, |reply| {
                             if let Ok(mut w) = writer_for_da.lock() {

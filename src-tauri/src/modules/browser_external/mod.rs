@@ -761,6 +761,47 @@ pub(crate) fn approved_for(workspace: &str) -> bool {
     })
 }
 
+/// The Chrome and Edge profiles approved for a workspace root, as
+/// `browser_open` takes them. A name two of them share comes with its id.
+pub(crate) fn approved_profiles(workspace: &std::path::Path) -> Vec<Value> {
+    let Ok(root) = std::fs::canonicalize(workspace) else {
+        return Vec::new();
+    };
+    let root = crate::modules::fs::to_canon(&root);
+    REGISTRY.lock().map_or_else(
+        |_| Vec::new(),
+        |registry| {
+            choices(
+                registry
+                    .connections
+                    .values()
+                    .filter(|connection| connection.workspaces.contains(&root))
+                    .map(|connection| &connection.profile),
+            )
+        },
+    )
+}
+
+fn choices<'a>(profiles: impl Iterator<Item = &'a Profile>) -> Vec<Value> {
+    let mut profiles: Vec<&Profile> = profiles.collect();
+    profiles.sort_by(|a, b| (&a.name, &a.profile_id).cmp(&(&b.name, &b.profile_id)));
+    let named = |name: &str| name.trim().to_lowercase();
+    profiles
+        .iter()
+        .map(|profile| {
+            let mut choice = json!({ "profile": profile.name, "browser": profile.browser });
+            let sharing = profiles
+                .iter()
+                .filter(|other| named(&other.name) == named(&profile.name))
+                .count();
+            if sharing > 1 {
+                choice["id"] = json!(profile.profile_id);
+            }
+            choice
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn browser_external_approve(
     app: AppHandle,
@@ -1074,6 +1115,33 @@ mod tests {
             },
             receiver,
         )
+    }
+
+    #[test]
+    fn a_workspaces_browsers_are_named_as_an_open_takes_them() {
+        let profile = |id: &str, browser, name: &str| Profile {
+            version: protocol::VERSION,
+            profile_id: id.into(),
+            browser,
+            name: name.into(),
+        };
+        let work = profile("aa", protocol::Browser::Chrome, "Work");
+        let home = profile("bb", protocol::Browser::Edge, "Home");
+        assert_eq!(
+            choices([&work, &home].into_iter()),
+            [
+                json!({ "profile": "Home", "browser": "edge" }),
+                json!({ "profile": "Work", "browser": "chrome" }),
+            ]
+        );
+        let other = profile("cc", protocol::Browser::Edge, " work ");
+        assert!(
+            choices([&work, &other].into_iter())
+                .iter()
+                .all(|choice| choice["id"].is_string()),
+            "a shared name needs the id"
+        );
+        assert!(choices(std::iter::empty()).is_empty());
     }
 
     fn share(registry: &mut Registry, id: &str) {

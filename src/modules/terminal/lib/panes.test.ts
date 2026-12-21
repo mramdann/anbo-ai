@@ -1,3 +1,4 @@
+import { buildAgentResumeCommand } from "@/modules/agents/lib/resume";
 import {
   adoptLeafAgentResume,
   armLeafAgentResume,
@@ -162,22 +163,66 @@ describe("pinLeafAgentResumeSession", () => {
     });
   });
 
+  it.each([
+    ["opencode", "ses_abc"],
+    ["antigravity", "11111111-1111-4111-8111-111111111111"],
+  ] as const)(
+    "remembers the past session of %s, whose thread can be read",
+    (agent, sessionId) => {
+      const tree: PaneNode = {
+        kind: "leaf",
+        id: 1,
+        agentResume: { agent, armed: true, command: agent, sessionId },
+      };
+      expect(deactivateLeafAgentResume(tree, 1)).toEqual({
+        kind: "leaf",
+        id: 1,
+        agentResume: {
+          agent,
+          command: agent,
+          armed: false,
+          pastSessionId: sessionId,
+        },
+      });
+    },
+  );
+
   it("remembers no past session for an agent without a thread", () => {
     const tree: PaneNode = {
       kind: "leaf",
       id: 1,
       agentResume: {
-        agent: "opencode",
+        agent: "kimi",
         armed: true,
-        command: "opencode",
-        sessionId: "ses_abc",
+        command: "kimi",
+        sessionId: "session_1",
       },
     };
     expect(deactivateLeafAgentResume(tree, 1)).toEqual({
       kind: "leaf",
       id: 1,
-      agentResume: { agent: "opencode", command: "opencode", armed: false },
+      agentResume: { agent: "kimi", command: "kimi", armed: false },
     });
+  });
+
+  it("arms Antigravity on a session the user chose", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const tree: PaneNode = {
+      kind: "leaf",
+      id: 1,
+      agentResume: {
+        agent: "antigravity",
+        command: "agy",
+        armed: false,
+        pastSessionId: id,
+      },
+    };
+    const armed = armLeafAgentResume(tree, 1, id);
+    if (armed.kind !== "leaf" || !armed.agentResume) throw new Error("no leaf");
+    expect(armed.agentResume.sessionBinding).toBe("explicit");
+    expect(buildAgentResumeCommand(armed.agentResume)).toBe(
+      `agy --conversation ${id}`,
+    );
   });
 
   it("arms a pane to resume a session now", () => {

@@ -1306,7 +1306,8 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
             worktree: params.worktree === true,
           });
         } catch (cause) {
-          const message = String(cause);
+          const message =
+            cause instanceof Error ? cause.message : String(cause);
           return automationError(
             message.includes("resource_exhausted:")
               ? "resource_exhausted"

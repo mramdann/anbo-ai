@@ -58,6 +58,93 @@ pub fn agent_cli_status(commands: Vec<String>) -> HashMap<String, bool> {
     status
 }
 
+/// Whether `command` starts an OpenCode whose sessions all run in one server in
+/// the background, as 2.x does. That server reads the configuration of its own
+/// start, so the MCP file a tab names never reaches it: its agent had none of
+/// Anbo's tools, and calls of every tab came from one process (round 190,
+/// R190-26). `--standalone` gives a tab a server of its own; 1.x has no such
+/// flag and needs none.
+#[tauri::command]
+pub async fn opencode_shares_a_server(command: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        opencode_major(&command).is_some_and(|major| major >= 2)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// The major version of the OpenCode a command starts. Asked of the program
+/// once for as long as its file stays the same.
+fn opencode_major(command: &str) -> Option<u32> {
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+    type Known = HashMap<(PathBuf, Option<SystemTime>), Option<u32>>;
+    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
+
+    let program = resolve_binary(&launch_program(command)?)?;
+    // Only a program that calls itself OpenCode is run to be asked.
+    if !program
+        .file_stem()?
+        .to_str()?
+        .to_ascii_lowercase()
+        .starts_with("opencode")
+    {
+        return None;
+    }
+    let changed = std::fs::metadata(&program)
+        .and_then(|file| file.modified())
+        .ok();
+    let key = (program, changed);
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(major) = known.lock().unwrap().get(&key) {
+        return *major;
+    }
+    let major = major_version(&printed_version(&key.0)?);
+    known.lock().unwrap().insert(key, major);
+    major
+}
+
+/// What `<program> --version` prints, or nothing after ten seconds.
+fn printed_version(program: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(program);
+    command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::modules::proc::hide_console(&mut command);
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        let _ = sender.send(text);
+    });
+    let text = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .ok();
+    if text.is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    text
+}
+
+/// The major of the first version in the text: "opencode v2.6.6", "1.4.0".
+fn major_version(text: &str) -> Option<u32> {
+    text.split_whitespace()
+        .map(|word| word.trim_start_matches('v'))
+        .find_map(|word| {
+            let (major, rest) = word.split_once('.')?;
+            rest.starts_with(|c: char| c.is_ascii_digit())
+                .then(|| major.parse().ok())?
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +189,23 @@ mod tests {
         // An unterminated quote is a command the user is still typing.
         assert_eq!(launch_program("\"claude"), None);
         assert_eq!(launch_program("\"\" --flag"), None);
+    }
+
+    #[test]
+    fn reads_the_major_version_a_cli_prints() {
+        assert_eq!(major_version("\nopencode v2.6.6\n"), Some(2));
+        assert_eq!(major_version("1.4.12"), Some(1));
+        assert_eq!(major_version("OpenCode 10.0.0-beta.1 (build 7)"), Some(10));
+        assert_eq!(major_version("not a version."), None);
+        assert_eq!(major_version(""), None);
+    }
+
+    #[test]
+    fn only_an_opencode_is_asked_for_its_version() {
+        // A wrapper may do anything with a flag it does not know.
+        assert_eq!(opencode_major("git --no-pager log"), None);
+        assert_eq!(opencode_major("anbo-no-such-agent-cli --go"), None);
+        assert_eq!(opencode_major("prepare; opencode"), None);
     }
 
     #[test]

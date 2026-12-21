@@ -752,7 +752,7 @@ describe("external browser workspace synchronization", () => {
       await expect(
         state.service.open("https://example.org", "D:/work"),
       ).rejects.toThrow(
-        'Several browser profiles are approved here: "Work" (Chrome), "Personal" (Edge). Pass one as profile,',
+        'Several browser profiles are approved here: "Work" (Chrome), "Personal" (Edge). Pass one as profile ("built-in" for Anbo\'s own browser),',
       );
       expect(state.calls).not.toHaveBeenCalledWith(
         "browser_external_open_tab",
@@ -779,7 +779,7 @@ describe("external browser workspace synchronization", () => {
       await expect(
         state.service.open("https://example.org", "D:/work", false, "Home"),
       ).rejects.toThrow(
-        'No browser profile named "Home" is approved here. Approved here: "Work" (Chrome), "Personal" (Edge).',
+        'No browser profile named "Home" is approved here. Approved here: "Work" (Chrome), "Personal" (Edge), and "built-in" is Anbo\'s own browser.',
       );
     });
 

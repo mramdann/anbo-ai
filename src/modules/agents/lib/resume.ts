@@ -1,3 +1,4 @@
+import { threadAgent } from "@/modules/terminal/lib/leafView";
 import type { PaneNode } from "@/modules/terminal/lib/panes";
 import {
   AGENT_LAUNCHERS,
@@ -247,16 +248,20 @@ export function normalizePersistedAgentResume(
   }
   const command = candidate.command.trim();
   if (!canAttachSession(candidate.agent, command)) return undefined;
+  const idPattern =
+    candidate.agent === "opencode"
+      ? OPENCODE_SESSION_ID
+      : candidate.agent === "kimi"
+        ? KIMI_SESSION_ID
+        : UUID;
   let sessionId: string | undefined;
   if (candidate.sessionId !== undefined) {
-    if (typeof candidate.sessionId !== "string") return undefined;
-    const validSessionId =
-      candidate.agent === "opencode"
-        ? OPENCODE_SESSION_ID.test(candidate.sessionId)
-        : candidate.agent === "kimi"
-          ? KIMI_SESSION_ID.test(candidate.sessionId)
-          : UUID.test(candidate.sessionId);
-    if (!validSessionId) return undefined;
+    if (
+      typeof candidate.sessionId !== "string" ||
+      !idPattern.test(candidate.sessionId)
+    ) {
+      return undefined;
+    }
     sessionId = candidate.sessionId;
   }
   const relaunchOnRestore = candidate.relaunchOnRestore === true;
@@ -272,9 +277,9 @@ export function normalizePersistedAgentResume(
     account.ok && accountDirVariable(candidate.agent) ? account.dir : undefined;
   const pastSessionId =
     !sessionId &&
-    (candidate.agent === "claude" || candidate.agent === "codex") &&
+    threadAgent({ agent: candidate.agent, command }) &&
     typeof candidate.pastSessionId === "string" &&
-    UUID.test(candidate.pastSessionId)
+    idPattern.test(candidate.pastSessionId)
       ? candidate.pastSessionId
       : undefined;
   const forkedFrom =
@@ -365,6 +370,14 @@ export function buildAgentRestoreCommand(
       : null) ??
     (resume.relaunchOnRestore ? resume.command : null)
   );
+}
+
+/** How sure Anbo is that a session it found is the pane's: Antigravity's is
+ *  read from the pane's own process. */
+export function sessionBindingOf(
+  agent: ResumableAgentId,
+): PersistedAgentResume["sessionBinding"] {
+  return agent === "antigravity" ? "process-v1" : undefined;
 }
 
 export function isUnverifiedAgentResume(resume: PersistedAgentResume): boolean {

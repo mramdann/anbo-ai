@@ -52,11 +52,10 @@ import {
   type ChatItem,
   type ChatList,
   latestTodos,
-  modelLabel,
   pendingQuestion,
 } from "./chatItems";
 import { useFreshSessions } from "./freshSession";
-import { effortLabel } from "./modelChoices";
+import { effortLabel, useModelName } from "./modelChoices";
 import { startSideChat } from "./sideChat";
 import {
   AttentionBanner,
@@ -341,7 +340,7 @@ function ThreadTitle({
           ? `${title}. Double-click to rename (F2)`
           : "Double-click to name this thread (F2)"
       }
-      className="min-w-0 cursor-text truncate rounded px-1 text-left text-chrome text-foreground/70 hover:bg-accent/60"
+      className="min-w-12 cursor-text truncate rounded px-1 text-left text-chrome text-foreground/70 hover:bg-accent/60"
     >
       {title ?? <span className="text-muted-foreground/60">Untitled</span>}
     </button>
@@ -435,7 +434,13 @@ function ThreadHeader({
     TOOL_VIEWS.find((entry) => entry.view === toolView) ?? TOOL_VIEWS[0];
   const usage = useAgentUsageStore((s) => s.byLeaf[leafId]);
   const usageText = usage ? usageSummary(usage).join(" · ") : null;
-  const label = modelLabel(model);
+  const modelName = useModelName(agent, model);
+  const cliAndModel = [
+    displayAgent(agent),
+    [modelName, effort && effortLabel(effort)].filter(Boolean).join(" "),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   // An agent in its own worktree shows its branch at any width (r176).
   const worktree = useLeafWorktree(leafId);
   const branch = info?.branch ?? worktree?.branch ?? null;
@@ -455,15 +460,17 @@ function ThreadHeader({
   return (
     <div className="flex h-9 shrink-0 items-center gap-2 border-border/50 border-b px-3">
       <AgentIcon agent={agent} size={14} />
-      <span className="shrink-0 truncate text-body text-foreground">
+      <span className="max-w-40 shrink-0 truncate text-body text-foreground">
         {name}
       </span>
       <ThreadTitle threadKeyValue={key} autoTitle={info?.title} />
-      {/* On a phone-wide thread the composer names the model. */}
-      <span className="hidden shrink-0 text-chrome text-muted-foreground @[30rem]/thread:inline">
-        {displayAgent(agent)}
-        {label ? ` · ${label}` : ""}
-        {effort ? ` ${effortLabel(effort)}` : ""}
+      {/* The composer names the model in a thread on a phone or beside another
+          pane, and the title keeps the room. */}
+      <span
+        className="hidden min-w-0 shrink-[4] truncate text-chrome text-muted-foreground @[42rem]/thread:inline"
+        title={cliAndModel}
+      >
+        {cliAndModel}
       </span>
       <span className="shrink-0 text-chrome text-muted-foreground">
         · {status}
@@ -519,7 +526,7 @@ function ThreadHeader({
       <span aria-hidden className="min-w-0 flex-1" />
       {usageText ? (
         <span
-          className="hidden min-w-0 cursor-default truncate text-note text-muted-foreground @[34rem]/thread:inline"
+          className="hidden min-w-0 cursor-default truncate text-note text-muted-foreground @[42rem]/thread:inline"
           title={usage ? usageDetail(usage, Date.now()) : undefined}
         >
           {usageText}
@@ -600,13 +607,17 @@ function ThreadHeader({
 const START_GRACE_MS = 12_000;
 
 function NotRunning({
+/** The same for one that ran here a moment ago: it quit. */
+const QUIT_GRACE_MS = 1_500;
   name,
   onShowTerminal,
   onResume,
+  leafId,
 }: {
   name: string;
   onShowTerminal: () => void;
   /** Present when the session is known: its CLI's own resume. */
+  leafId: number;
   onResume?: () => void;
 }) {
   return (
@@ -704,7 +715,7 @@ export default function AgentChatView(props: Props) {
     if (previous && props.sessionId && previous !== props.sessionId)
       useFreshSessions.getState().moved(leafId, previous);
   }, [props.sessionId, leafId]);
-  const name = session?.name || displayAgent(agent);
+  const name = session?.name || props.tabName || displayAgent(agent);
   const [subagent, setSubagent] = useState<string | null>(null);
   // Prompts a scheduled task sent into this thread (round 179), for the
   // "Scheduled" label above them. A string, so a run's status changes do
@@ -826,9 +837,15 @@ export default function AgentChatView(props: Props) {
   const resuming = useAgentResumeStatus((s) => s.status[leafId] === "resuming");
   const [graceOver, setGraceOver] = useState(false);
   useEffect(() => {
-    if (session) return;
+    if (session) {
+      ran.current = true;
+      return;
+    }
     setGraceOver(false);
-    const timer = setTimeout(() => setGraceOver(true), START_GRACE_MS);
+    const timer = setTimeout(
+      () => setGraceOver(true),
+      ran.current ? QUIT_GRACE_MS : START_GRACE_MS,
+    );
     return () => clearTimeout(timer);
   }, [session]);
   const offline = !session && graceOver && !resuming;
@@ -836,6 +853,7 @@ export default function AgentChatView(props: Props) {
     ? "Not running"
     : attention
       ? "Needs you"
+  const ran = useRef(false);
       : working
         ? "Working"
         : session?.status === "waiting"

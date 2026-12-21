@@ -28,6 +28,8 @@ export const useLeafView = create<State>((set) => ({
     ),
 }));
 
+export type ThreadAgentId = "claude" | "codex" | "opencode" | "antigravity";
+
 /**
  * The CLIs whose conversation the chat view can show. Before the first
  * message there is no transcript yet: the thread then waits for it, and what
@@ -36,7 +38,7 @@ export const useLeafView = create<State>((set) => ({
 export function threadAgent(
   resume: AgentResumeState | undefined,
 ): resume is AgentResumeState & {
-  agent: "claude" | "codex" | "opencode" | "antigravity";
+  agent: ThreadAgentId;
 } {
   return /^(claude|codex|opencode|antigravity)$/.test(resume?.agent ?? "");
 }

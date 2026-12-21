@@ -1,4 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { quoteShellArg } from "@/lib/shellQuote";
+import { claudeStatuslineSettings } from "./claudeStatusline";
 import {
   type AgentLauncherId,
   accountDirVariable,
@@ -100,6 +102,34 @@ function workspaceFile(root: string, ...parts: string[]): string {
   return [root.replace(/[\\/]+$/, ""), ...parts].join(separator);
 }
 
+/** What a local launch asks this machine before it is wired. */
+export type AgentMcpExtras = {
+  /** Claude only: the settings file whose statusline also reports the plan
+   *  limits to Anbo (`anbo_claude_statusline`). */
+  claudeSettings?: string | null;
+  /** OpenCode only: its sessions share one server in the background (2.x). */
+  sharedServer?: boolean;
+};
+
+export async function agentMcpExtras(
+  agent: AgentLauncherId,
+  command: string,
+  workspaceRoot: string,
+  accountDir: string | undefined,
+): Promise<AgentMcpExtras> {
+  if (agent === "claude")
+    return {
+      claudeSettings: await claudeStatuslineSettings(workspaceRoot, accountDir),
+    };
+  if (agent === "opencode")
+    return {
+      sharedServer: await invoke<boolean>("opencode_shares_a_server", {
+        command,
+      }).catch(() => false),
+    };
+  return {};
+}
+
 /**
  * Add only the runtime wiring required by agents whose project-local MCP file
  * is loaded through a CLI option/environment variable. The persisted start
@@ -128,9 +158,7 @@ export function withAgentMcpRuntime(
   command: string,
   workspaceRoot: string,
   localWindows: boolean,
-  /** Claude only: the settings file whose statusline also reports the plan
-   *  limits to Anbo (`anbo_claude_statusline`). */
-  claudeSettings?: string | null,
+  { claudeSettings, sharedServer }: AgentMcpExtras = {},
 ): string {
   // A compound custom command may hand control to a wrapper or a second
   // executable. Appending CLI options would change its meaning.
@@ -150,9 +178,15 @@ export function withAgentMcpRuntime(
     }
     const config = workspaceFile(workspaceRoot, ".opencode", "anbo-mcp.json");
     const quoted = quoteShellArg(config, localWindows);
+    // The server in the background read its configuration long ago: a tab with
+    // Anbo's MCP file needs a server of its own, which ends with it.
+    const wired =
+      sharedServer && !/\s--(?:standalone|server)(?:\s|=|$)/.test(command)
+        ? `${command} --standalone`
+        : command;
     return localWindows
-      ? `$env:OPENCODE_CONFIG=${quoted}; ${command}`
-      : `OPENCODE_CONFIG=${quoted} ${command}`;
+      ? `$env:OPENCODE_CONFIG=${quoted}; ${wired}`
+      : `OPENCODE_CONFIG=${quoted} ${wired}`;
   }
   return command;
 }

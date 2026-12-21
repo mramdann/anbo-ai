@@ -85,13 +85,17 @@ describe("agent MCP runtime wiring", () => {
     const settings =
       "C:\\Users\\a\\AppData\\Local\\com.anbo.desktop\\runtime\\s.json";
     expect(
-      withAgentMcpRuntime("claude", "claude", "C:\\work\\demo", true, settings),
+      withAgentMcpRuntime("claude", "claude", "C:\\work\\demo", true, {
+        claudeSettings: settings,
+      }),
     ).toBe(
       `claude --mcp-config .claude/anbo-mcp.json --settings '${settings}'`,
     );
     const own = "claude --settings glm.json";
     expect(
-      withAgentMcpRuntime("claude", own, "C:\\work\\demo", true, settings),
+      withAgentMcpRuntime("claude", own, "C:\\work\\demo", true, {
+        claudeSettings: settings,
+      }),
     ).toBe(`${own} --mcp-config .claude/anbo-mcp.json`);
   });
 
@@ -131,6 +135,23 @@ describe("agent MCP runtime wiring", () => {
     ).toBe(
       "OPENCODE_CONFIG='/home/me/project/.opencode/anbo-mcp.json' opencode",
     );
+  });
+
+  it("gives an OpenCode whose tabs share a server one of its own", () => {
+    // R190-26: that server reads its configuration once, at its own start, so
+    // no tab's MCP file ever reached it.
+    const wire = (command: string, sharedServer = true) =>
+      withAgentMcpRuntime("opencode", command, "/w", false, { sharedServer });
+    expect(wire("opencode --yolo")).toBe(
+      "OPENCODE_CONFIG='/w/.opencode/anbo-mcp.json' opencode --yolo --standalone",
+    );
+    expect(wire("opencode --session ses_1a")).toMatch(
+      /opencode --session ses_1a --standalone$/,
+    );
+    // The user's own choice stands, and 1.x does not know the flag.
+    expect(wire("opencode --standalone")).toMatch(/ opencode --standalone$/);
+    expect(wire("opencode --server http://127.0.0.1:9")).toMatch(/:9$/);
+    expect(wire("opencode", false)).toMatch(/ opencode$/);
   });
 
   it("does not alter agents with native project config discovery", () => {

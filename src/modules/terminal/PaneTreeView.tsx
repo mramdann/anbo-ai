@@ -23,10 +23,12 @@ type LeafBundle = {
 
 type Props = {
   node: PaneNode;
-  /** The tab's space, folder and privacy: an agent's chat view needs them. */
+  /** The tab's space, folder, privacy and name: an agent's chat view needs
+   *  them. */
   spaceId: string;
   tabCwd?: string;
   tabPrivate?: boolean;
+  tabName?: string;
   tabVisible: boolean;
   activeLeafId: number;
   blocks: boolean;
@@ -63,6 +65,7 @@ function PaneLeaf(props: Props) {
     spaceId,
     tabCwd,
     tabPrivate,
+    tabName,
     tabVisible,
     activeLeafId,
     blocks,
@@ -104,6 +107,7 @@ function PaneLeaf(props: Props) {
             sessionId={resume.sessionId ?? resume.pastSessionId ?? null}
             forkedFrom={resume.forkedFrom ?? null}
             accountDir={resume.accountDir ?? null}
+            tabName={tabName}
             cwd={node.cwd ?? tabCwd ?? null}
             className="absolute inset-0 z-10"
           />

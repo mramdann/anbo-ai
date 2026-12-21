@@ -27,6 +27,7 @@ import type { CodexTurnWatch } from "../lib/codexTurnWatch";
 import { displayAgentInstance, formatAgentDuration } from "../lib/format";
 import { maybeTriggerManagedReview } from "../lib/review";
 import { routeAgentNotification } from "../lib/route";
+import { turnAlert } from "../lib/turnAlert";
 import type { AgentSession, AgentSignal } from "../lib/types";
 import { useWindowFocus } from "../lib/useWindowFocus";
 import { useAgentStore } from "../store/agentStore";
@@ -39,14 +40,17 @@ const noteAgentTurn = (message: string) => {
 
 type Activate = (tabId: number, leafId: number) => void;
 type Started = (leafId: number, agent: string, sessionId?: string) => void;
-type Settled = (leafId: number, agent: string) => void;
+/** `turnStartedAt` only when a turn ended. */
+type Settled = (leafId: number, agent: string, turnStartedAt?: number) => void;
 type Exit = (leafId: number) => void;
-type Ctx = {
+type AlertCtx = {
   tabs: Tab[];
   spaces: Array<{ id: string; name: string }>;
   activeId: number;
   focused: boolean;
   onActivate: Activate;
+};
+type Ctx = AlertCtx & {
   onStarted: Started;
   onSettled: Settled;
   onExit: Exit;
@@ -89,7 +93,7 @@ function tabInfo(
 function route(
   session: AgentSession,
   kind: "attention" | "finished",
-  ctx: Ctx,
+  ctx: AlertCtx,
   durationMs: number | null = null,
 ): void {
   const info = tabInfo(ctx.tabs, session.leafId);
@@ -155,7 +159,11 @@ function applyObserved(sig: ObservedAgentSignal, ctx: Ctx): void {
       const session = store.sessions[sig.leafId];
       if (session) route(session, "finished", ctx, sig.durationMs);
       maybeTriggerManagedReview(sig.leafId);
-      ctx.onSettled(sig.leafId, sig.agent);
+      ctx.onSettled(
+        sig.leafId,
+        sig.agent,
+        sig.durationMs == null ? undefined : Date.now() - sig.durationMs,
+      );
     }
   }
 }
@@ -201,6 +209,30 @@ function handleLifecycleSignal(
       // exact native turn evidence decide that.
       return;
   }
+}
+
+/**
+ * The alerts of a paired device's page. Anbo's window watches the agents and
+ * sends what it saw; the page only says when one finished or asks.
+ */
+export function MirroredAgentAlerts(props: Omit<AlertCtx, "focused">) {
+  const ctx = { ...props, focused: useWindowFocus() };
+  const ctxRef = useRef(ctx);
+  ctxRef.current = ctx;
+  useEffect(() => prepareAttentionSound(), []);
+  useEffect(
+    () =>
+      useAgentStore.subscribe(({ sessions }, { sessions: before }) => {
+        if (sessions === before) return;
+        for (const session of Object.values(sessions)) {
+          const alert = turnAlert(before[session.leafId], session);
+          if (alert)
+            route(session, alert.kind, ctxRef.current, alert.durationMs);
+        }
+      }),
+    [],
+  );
+  return null;
 }
 
 export function AgentNotificationsBridge({

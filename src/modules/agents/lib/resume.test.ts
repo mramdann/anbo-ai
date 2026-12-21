@@ -652,4 +652,15 @@ describe("thread sessions (round 174)", () => {
       }),
     ).toEqual({ agent: "claude", command: "claude" });
   });
+
+  it("keeps the past session of every CLI with a thread, by its own id form", () => {
+    const past = (agent: string, pastSessionId: string) =>
+      normalizePersistedAgentResume({ agent, command: agent, pastSessionId })
+        ?.pastSessionId;
+    expect(past("opencode", "ses_abc123")).toBe("ses_abc123");
+    expect(past("antigravity", id)).toBe(id);
+    expect(past("opencode", id)).toBeUndefined();
+    expect(past("antigravity", "ses_abc123")).toBeUndefined();
+    expect(past("kimi", `session_${id}`)).toBeUndefined();
+  });
 });

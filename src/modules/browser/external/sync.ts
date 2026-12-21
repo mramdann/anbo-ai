@@ -542,13 +542,13 @@ export function createExternalBrowserSync(
     if (profiles.length > 1)
       throw new Error(
         profile === undefined
-          ? `Several browser profiles are approved here: ${listProfiles(approved)}. Pass one as profile, use a selected tab ID, or remove the unused profile from this workspace before opening a tab.`
+          ? `Several browser profiles are approved here: ${listProfiles(approved)}. Pass one as profile ("built-in" for Anbo's own browser), use a selected tab ID, or remove the unused profile from this workspace before opening a tab.`
           : `Several approved profiles are named "${profile}": ${listProfiles(profiles)}. Pass the profile's id instead.`,
       );
     if (!profiles.length && profile !== undefined)
       throw new Error(
         approved.length
-          ? `No browser profile named "${profile}" is approved here. Approved here: ${listProfiles(approved)}.`
+          ? `No browser profile named "${profile}" is approved here. Approved here: ${listProfiles(approved)}, and "built-in" is Anbo's own browser.`
           : `No Chrome/Edge profile is approved for this workspace, so "${profile}" cannot be used. Connect it from the browser menu, or leave profile out to open the page in Anbo's browser.`,
       );
     if (!profiles.length) {
@@ -560,7 +560,7 @@ export function createExternalBrowserSync(
         );
       if (showsExternalTabs(host.tabs(), space?.id))
         throw new Error(
-          "Reconnect this workspace's Chrome/Edge profile before opening a browser tab. Anbo will not fall back to a different login.",
+          'Reconnect this workspace\'s Chrome/Edge profile before opening a browser tab. Anbo will not fall back to a different login by itself; profile "built-in" opens its own browser.',
         );
       return null;
     }

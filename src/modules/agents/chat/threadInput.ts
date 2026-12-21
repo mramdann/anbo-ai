@@ -1,8 +1,10 @@
+import type { ThreadAgentId } from "@/modules/terminal/lib/leafView";
 import {
   readTerminalScreen,
   writeToSession,
 } from "@/modules/terminal/lib/terminalBridge";
 import { requestTerminalAutomation } from "@/modules/terminal/lib/terminalAutomationBridge";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { remoteForward } from "@/modules/remote/forward";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -14,7 +16,7 @@ import {
   type TerminalPrompt,
 } from "./terminalPrompt";
 
-export type ThreadAgent = "claude" | "codex" | "opencode" | "antigravity";
+export type ThreadAgent = ThreadAgentId;
 
 /** A file going with the next message: the agent reads it by its path. */
 export type Attachment = { path: string; name: string; image: boolean };
@@ -127,6 +129,9 @@ export async function sendThreadMessage(
     if (response.error) throw new Error(response.error.message);
     return;
   }
+  // A shell would take the paste for commands once the agent has quit.
+  if (!useAgentStore.getState().sessions[leafId])
+    throw new Error("The agent is not running in this tab");
   const text = message.replace(/\r\n?/g, "\n");
   if (!writeToSession(leafId, `\x1b[200~${text}\x1b[201~`, "user")) {
     throw new Error("The agent's terminal is closed");

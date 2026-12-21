@@ -264,7 +264,7 @@ const AGENT_MODES: {
   {
     mode: "threads",
     label: "Threads",
-    title: "Claude and Codex as chat threads",
+    title: "Agents as chat threads",
     icon: BubbleChatIcon,
   },
 ];

@@ -1,4 +1,7 @@
-export { AgentNotificationsBridge } from "./components/AgentNotificationsBridge";
+export {
+  AgentNotificationsBridge,
+  MirroredAgentAlerts,
+} from "./components/AgentNotificationsBridge";
 export {
   AgentsPanel,
   AgentsWaitingBadge,
@@ -9,6 +12,7 @@ export {
   agentMcpFlavour,
   resumeMcpFlavour,
   withAgentAccount,
+  agentMcpExtras,
   withAgentMcpRuntime,
 } from "./lib/agentMcp";
 export { sameAgentFamily } from "./lib/agentTabName";
@@ -33,6 +37,7 @@ export {
   createAgentResumeStates,
   createManualAgentResumeState,
   isUnverifiedAgentResume,
+  sessionBindingOf,
   shouldWarmAgentTabOnReopen,
 } from "./lib/resume";
 export { nextAttentionTarget } from "./store/agentStore";

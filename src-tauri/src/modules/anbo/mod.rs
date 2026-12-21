@@ -18,6 +18,7 @@ pub mod keep_awake;
 pub mod pull_requests;
 pub mod resume;
 pub mod schedule;
+pub mod session_move;
 pub mod side_chat;
 pub mod transcript;
 pub mod usage_history;

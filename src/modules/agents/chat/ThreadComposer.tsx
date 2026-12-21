@@ -354,6 +354,20 @@ export function ThreadComposer({
     if (!compactHint) setCompactFirst(false);
   }, [compactHint]);
 
+  /** Sends a queued message; one that does not get there goes back to the
+   *  front of the queue, which waits for the user. */
+  const sendQueued = async (entry: QueuedMessage, steer = false) => {
+    setQueue((list) => list.filter((each) => each.id !== entry.id));
+    try {
+      await sendThreadMessage(spaceId, leafId, entry.message, { steer });
+      onSent();
+    } catch (caught) {
+      setQueue((list) => [entry, ...list]);
+      setQueuePaused(true);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
   // The queue goes out one message at a time, each once the agent has
   // finished its turn and waits for nothing.
   const flushing = useRef(false);
@@ -369,19 +383,10 @@ export function ThreadComposer({
       flushing.current
     )
       return;
-    const [first, ...rest] = queue;
     flushing.current = true;
-    setQueue(rest);
-    void sendThreadMessage(spaceId, leafId, first.message)
-      .then(onSent)
-      .catch((caught) => {
-        setQueue((list) => [first, ...list]);
-        setQueuePaused(true);
-        setError(caught instanceof Error ? caught.message : String(caught));
-      })
-      .finally(() => {
-        flushing.current = false;
-      });
+    void sendQueued(queue[0]).finally(() => {
+      flushing.current = false;
+    });
   }, [offline, working, waiting, afterCompact, queuePaused, queue.length]);
 
   // At rest, a long draft folds to its first line, as T3's composer does.
@@ -985,12 +990,7 @@ export function ThreadComposer({
                   type="button"
                   title="Send it now, into this turn"
                   disabled={waiting}
-                  onClick={() => {
-                    setQueue((list) => list.filter((e) => e.id !== entry.id));
-                    void sendThreadMessage(spaceId, leafId, entry.message).then(
-                      onSent,
-                    );
-                  }}
+                  onClick={() => void sendQueued(entry, working)}
                   className="rounded px-1.5 py-0.5 text-note hover:bg-accent disabled:opacity-40"
                 >
                   Send now
@@ -1249,9 +1249,16 @@ export function ThreadComposer({
                   );
                   return;
                 }
-                if (event.key === "Enter" || event.key === "Tab") {
+                const item = menu.items[active];
+                if (
+                  event.key === "Enter" &&
+                  text.startsWith("/") &&
+                  item?.insert.trim() === text.trim()
+                ) {
+                  // Typed in full: Enter runs it, as in the CLI itself.
+                  setMenu(null);
+                } else if (event.key === "Enter" || event.key === "Tab") {
                   event.preventDefault();
-                  const item = menu.items[active];
                   if (item) pick(item);
                   return;
                 }
@@ -1336,11 +1343,7 @@ export function ThreadComposer({
                 event.preventDefault();
                 if (event.ctrlKey && !text.trim() && queue.length) {
                   // Ctrl+Enter with nothing typed: the first queued one now.
-                  const [first, ...rest] = queue;
-                  setQueue(rest);
-                  void sendThreadMessage(spaceId, leafId, first.message, {
-                    steer: working,
-                  }).then(onSent);
+                  void sendQueued(queue[0], working);
                   return;
                 }
                 void send(event.ctrlKey);
@@ -1379,18 +1382,15 @@ export function ThreadComposer({
           >
             <HugeiconsIcon icon={Attachment01Icon} size={15} />
           </button>
-          {/* The remote page has no folders of Anbo's to pick from. */}
-          {!remoteForward() && (
-            <button
-              type="button"
-              onClick={() => void pickFolder()}
-              aria-label="Attach a folder"
-              title="Attach a folder"
-              className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <HugeiconsIcon icon={Folder01Icon} size={15} />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void pickFolder()}
+            aria-label="Attach a folder"
+            title="Attach a folder"
+            className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <HugeiconsIcon icon={Folder01Icon} size={15} />
+          </button>
           <SnapshotButton
             onFiles={(files) => {
               addAttachments(files);

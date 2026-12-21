@@ -1548,6 +1548,7 @@ async fn handle_action_attempt(
             // workspace's tabs, and an agent then read and drove another
             // workspace's Chrome pages, logged-in profiles included (round 60).
             let mut active_tab_id = active_tab_id;
+            let mut choice_roots: Vec<PathBuf> = Vec::new();
             if !caller.is_internal() {
                 let scope = tabs_scope(&params, caller)?;
                 let mut listed_roots: Vec<PathBuf> = Vec::new();
@@ -1566,6 +1567,13 @@ async fn handle_action_attempt(
                     }
                     keep
                 });
+                choice_roots = scope
+                    .named_root
+                    .iter()
+                    .chain(&scope.declared)
+                    .chain(&listed_roots)
+                    .cloned()
+                    .collect();
                 for root in scope.named_root.into_iter().chain(listed_roots) {
                     super::activity::declare_workspace(caller, root);
                 }
@@ -1597,13 +1605,17 @@ async fn handle_action_attempt(
                     }
                 }
             }
-            Ok(json!({
+            let mut answer = json!({
                 "tabs": result,
                 "yourTabs": yours,
                 "activeTabId": active_tab_id,
                 "activeSpaceId": active_space_id,
                 "otherTabsInSpace": other_tabs,
-            }))
+            });
+            if let Some(browsers) = browser_choices(&choice_roots) {
+                answer["browsers"] = json!(browsers);
+            }
+            Ok(answer)
         }
 
         "get_url" => {
@@ -9932,8 +9944,9 @@ async fn open_browser(
     let profile = extract_browser_open_profile(params)?;
     // A page in Chrome or Edge is that browser's memory, not a WebView2 of
     // Anbo's, so it clears a lower bar.
-    let workload = if profile.is_some() || crate::modules::browser_external::approved_for(workspace)
-    {
+    let external = profile != Some(BUILT_IN_BROWSER)
+        && (profile.is_some() || crate::modules::browser_external::approved_for(workspace));
+    let workload = if external {
         crate::modules::resource_guard::Workload::ExternalTab
     } else {
         crate::modules::resource_guard::Workload::Browser
@@ -9966,7 +9979,8 @@ async fn open_browser(
             "actor": caller,
             // The open's find reads the page before the dock takes it.
             "holdDock": hold_dock,
-            // The Chrome/Edge profile to open in, where several are approved.
+            // The Chrome/Edge profile to open in, where several are approved,
+            // or "built-in" for Anbo's own browser.
             "profile": profile,
         }),
     ) {
@@ -10203,6 +10217,11 @@ fn extract_browser_open_params(params: &Value) -> Result<(&str, &str), (String, 
 
 /// The Chrome/Edge profile an open names, by name or id. An agent needs it only
 /// where several profiles are approved for the workspace; the UI matches it.
+/// The name `browser_open` takes for Anbo's own browser, where Chrome or Edge
+/// profiles are approved too. The UI compares it as it is here
+/// (`external/model.ts`).
+const BUILT_IN_BROWSER: &str = "built-in";
+
 fn extract_browser_open_profile(params: &Value) -> Result<Option<&str>, (String, String)> {
     let Some(value) = params.get("profile").filter(|value| !value.is_null()) else {
         return Ok(None);
@@ -10218,7 +10237,30 @@ fn extract_browser_open_profile(params: &Value) -> Result<Option<&str>, (String,
             )
         })?;
     ensure_bounded(profile, MAX_PROFILE_BYTES, "profile")?;
+    if profile.eq_ignore_ascii_case(BUILT_IN_BROWSER) {
+        return Ok(Some(BUILT_IN_BROWSER));
+    }
     Ok(Some(profile))
+}
+
+/// The browsers `browser_open` can use in these workspaces, as it takes them:
+/// Anbo's own and each approved Chrome or Edge profile. Nothing to choose
+/// from, nothing said.
+fn browser_choices(roots: &[PathBuf]) -> Option<Vec<Value>> {
+    let mut profiles: Vec<Value> = Vec::new();
+    for root in roots {
+        for profile in crate::modules::browser_external::approved_profiles(root) {
+            if !profiles.contains(&profile) {
+                profiles.push(profile);
+            }
+        }
+    }
+    if profiles.is_empty() {
+        return None;
+    }
+    let mut choices = vec![json!({ "profile": BUILT_IN_BROWSER })];
+    choices.append(&mut profiles);
+    Some(choices)
 }
 
 /// The tab and the workspace a close names, if it names one; a workspace it
@@ -12317,6 +12359,13 @@ mod tests {
             extract_browser_open_profile(&json!({ "profile": " MR OMS " })).unwrap(),
             Some("MR OMS")
         );
+        for built_in in ["built-in", " Built-In "] {
+            assert_eq!(
+                extract_browser_open_profile(&json!({ "profile": built_in })).unwrap(),
+                Some(BUILT_IN_BROWSER),
+                "the UI compares one spelling"
+            );
+        }
         for profile in [json!(""), json!("   "), json!(7), json!("x".repeat(257))] {
             let error = extract_browser_open_profile(&json!({ "profile": profile })).unwrap_err();
             assert_eq!(error.0, error_codes::INVALID_REQUEST);

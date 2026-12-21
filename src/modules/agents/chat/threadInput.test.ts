@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { composeMessage, splitAttachments } from "./threadInput";
+import {
+  composeMessage,
+  sendThreadMessage,
+  splitAttachments,
+} from "./threadInput";
+
+describe("sendThreadMessage", () => {
+  it("never pastes into the shell of an agent that has quit", async () => {
+    // Two lines go as a paste: a shell would run each as a command.
+    await expect(sendThreadMessage("sp-1", 7, "satu\ndua")).rejects.toThrow(
+      "not running",
+    );
+  });
+});
 
 describe("splitAttachments", () => {
   it("shows the paths composeMessage added as files", () => {

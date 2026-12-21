@@ -73,6 +73,14 @@ impl PtyState {
             .get(&id)
             .is_some_and(|session| !session.exited.load(Ordering::Acquire))
     }
+
+    /// The title a terminal's program last set (OSC 0 or 2), if it set one.
+    pub(crate) fn title_of(&self, id: u32) -> Option<String> {
+        let session = self.sessions.read().unwrap().get(&id).cloned()?;
+        let title = session.title.lock().unwrap().clone();
+        title
+    }
+
     #[cfg(windows)]
     pub(crate) fn owner_of_process(&self, pid: u32) -> Option<u32> {
         let sessions = self.sessions.read().ok()?;

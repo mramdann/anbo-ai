@@ -1,3 +1,5 @@
+import type { ThreadAgentId } from "@/modules/terminal/lib/leafView";
+
 /**
  * What a thread can ask of the app around it (round 174): open a session
  * again, fork it, restart its CLI, archive it. App registers the handlers;
@@ -5,7 +7,7 @@
  * before App has registered.
  */
 export type PastSessionRef = {
-  agent: "claude" | "codex";
+  agent: ThreadAgentId;
   sessionId: string;
   accountDir?: string | null;
 };

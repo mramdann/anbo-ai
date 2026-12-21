@@ -46,10 +46,12 @@ import {
   resumeMcpFlavour,
   sameAgentFamily,
   shouldWarmAgentTabOnReopen,
+  sessionBindingOf,
   spawnedAgentCommand,
   validateAgentLaunchCommand,
   withAgentAccount,
   withAgentMcpRuntime,
+  agentMcpExtras,
 } from "@/modules/agents";
 import { setAgentRequestHandler } from "@/modules/agents/lib/agentAutomationBridge";
 import {
@@ -65,7 +67,6 @@ import {
   type AgentWorktree,
   createAgentWorktree,
 } from "@/modules/agents/lib/agentWorktree";
-import { claudeStatuslineSettings } from "@/modules/agents/lib/claudeStatusline";
 import { admitAgentResume } from "@/modules/agents/lib/resumeAdmission";
 import { AgentSessionDiscoveryQueue } from "@/modules/agents/lib/sessionDiscoveryQueue";
 import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
@@ -118,6 +119,7 @@ import {
   externalPageGone,
 } from "@/modules/browser/external/store";
 import { saveBrowserHistory } from "@/modules/browser/history";
+import { BUILT_IN_BROWSER } from "@/modules/browser/external/model";
 import { watchMcpPort } from "@/modules/browser/mcpPortNotice";
 import {
   listenForForwardedLinks,
@@ -1342,6 +1344,9 @@ export default function App() {
       if (target?.kind !== "terminal") return;
       const existing = tabsRef.current
         .filter((tab) => tab.kind === "terminal")
+      // It is back. A tab icon says so too, but none is drawn for a workspace
+      // behind the shown one (round 190).
+      useAgentResumeStatus.getState().clear(leafId);
         .flatMap((tab) => collectAgentResumeLeaves(tab.paneTree))
         .find((leaf) => leaf.id === leafId);
       const discoveryStartedAt = Math.max(0, Date.now() - 2_000);
@@ -1399,10 +1404,13 @@ export default function App() {
       setAgentDiscoveryRetry((value) => value + 1);
     },
   );
-  const handleAgentSettled = useCallback((leafId: number) => {
-    agentDiscoveryQueueRef.current.request(leafId);
-    setAgentDiscoveryRetry((value) => value + 1);
-  }, []);
+  const handleAgentSettled = useStableCallback(
+    (leafId: number, _agent?: string, turnStartedAt?: number) => {
+      agentDiscoveryQueueRef.current.request(leafId);
+      setAgentDiscoveryRetry((value) => value + 1);
+      if (turnStartedAt) void followMovedSession(leafId, turnStartedAt);
+    },
+  );
   const handleAgentExited = useStableCallback((leafId: number) => {
     resumedAgentLeavesRef.current.delete(leafId);
     useAgentResumeStatus.getState().clear(leafId);
@@ -1529,7 +1537,8 @@ export default function App() {
               invoke("resource_admit_agent", {
                 agent: leaf.resume.agent,
                 count: 1,
-              }),
+              });
+            },
             abandoned: () =>
               pausedSince() ||
               useAgentStore.getState().sessions[leaf.id] !== undefined ||
@@ -1575,13 +1584,15 @@ export default function App() {
             targetWorkspace.kind === "local"
               ? leaf.resume.accountDir
               : undefined;
-          const claudeSettings =
-            mcpConfigured &&
-            leaf.resume.agent === "claude" &&
-            targetRoot &&
-            targetWorkspace.kind === "local"
-              ? await claudeStatuslineSettings(targetRoot, accountDir)
-              : null;
+          const extras =
+            mcpConfigured && targetRoot && targetWorkspace.kind === "local"
+              ? await agentMcpExtras(
+                  leaf.resume.agent,
+                  baseResumeCommand,
+                  targetRoot,
+                  accountDir,
+                )
+              : undefined;
           const resumeCommand = withAgentAccount(
             leaf.resume.agent,
             mcpConfigured
@@ -1590,7 +1601,7 @@ export default function App() {
                   baseResumeCommand,
                   targetRoot ?? "",
                   targetWorkspace.kind === "local",
-                  claudeSettings,
+                  extras,
                 )
               : baseResumeCommand,
             accountDir,
@@ -1676,7 +1687,7 @@ export default function App() {
             pinAgentResumeSession(
               leaf.id,
               sessionId,
-              leaf.resume.agent === "antigravity" ? "process-v1" : undefined,
+              sessionBindingOf(leaf.resume.agent),
             );
             queue.cancel(leaf.id);
           }
@@ -1703,10 +1714,9 @@ export default function App() {
         useAgentActivityStore.getState().agents,
       );
       if (!canLaunchAgentRequest(request, runningAgents)) {
-        toast.error("OpenCode launch blocked", {
-          description: `Anbo limits OpenCode to ${MAX_PARALLEL_OPENCODE_AGENTS} concurrent instances to prevent WebView out-of-memory crashes. Close one before starting another.`,
-        });
-        return null;
+        const description = `Anbo limits OpenCode to ${MAX_PARALLEL_OPENCODE_AGENTS} concurrent instances to prevent WebView out-of-memory crashes. Close one before starting another.`;
+        toast.error("OpenCode launch blocked", { description });
+        throw new Error(description);
       }
       try {
         await invoke("resource_admit_agent", {
@@ -1725,11 +1735,10 @@ export default function App() {
       if (request.worktree) {
         const from = target.cwd ?? target.root;
         if (target.workspace.kind !== "local" || !from) {
-          toast.error("No worktree", {
-            description:
-              "A worktree per agent needs a local folder in a Git repository.",
-          });
-          return null;
+          const description =
+            "A worktree per agent needs a local folder in a Git repository.";
+          toast.error("No worktree", { description });
+          throw new Error(description);
         }
         names = allocateAgentTabNames(
           {
@@ -1751,10 +1760,9 @@ export default function App() {
             made.push(worktree);
           }
         } catch (error) {
-          toast.error("Could not make a worktree", {
-            description: `${String(error)}${made.length ? ` (made already: ${made.map((w) => w.branch).join(", ")})` : ""}`,
-          });
-          return null;
+          const description = `${String(error)}${made.length ? ` (made already: ${made.map((w) => w.branch).join(", ")})` : ""}`;
+          toast.error("Could not make a worktree", { description });
+          throw new Error(`Could not make a worktree: ${description}`);
         }
         worktrees = made;
       }
@@ -1880,13 +1888,6 @@ export default function App() {
         const launchOne = async (leafId: number, index: number) => {
           const root = mcpRootFor(index);
           const mcpConfigured = await mcpReady(root);
-          const claudeSettings =
-            mcpConfigured &&
-            mcpFlavour === "claude" &&
-            root &&
-            targetWorkspace.kind === "local"
-              ? await claudeStatuslineSettings(root, accountDir)
-              : null;
           const resume = agentResumes[index];
           const threadCli =
             resumeAgent === "claude" || resumeAgent === "codex"
@@ -1911,7 +1912,7 @@ export default function App() {
                   baseLaunchCommand,
                   root,
                   targetWorkspace.kind === "local",
-                  claudeSettings,
+                  extras,
                 )
               : baseLaunchCommand,
             accountDir,
@@ -1922,6 +1923,18 @@ export default function App() {
               `[anbo] agent terminal ${leafId} closed before launch`,
             );
           }
+          const extras =
+            mcpConfigured &&
+            mcpFlavour &&
+            root &&
+            targetWorkspace.kind === "local"
+              ? await agentMcpExtras(
+                  mcpFlavour,
+                  baseLaunchCommand,
+                  root,
+                  accountDir,
+                )
+              : undefined;
         };
 
         await Promise.all(
@@ -2166,7 +2179,9 @@ export default function App() {
         );
       let externalTabId: number | null = null;
       try {
-        if (EXTERNAL_BROWSERS_ENABLED && resolved.space.root) {
+        if (payload.profile === BUILT_IN_BROWSER) {
+          // The agent chose Anbo's own browser over an approved profile.
+        } else if (EXTERNAL_BROWSERS_ENABLED && resolved.space.root) {
           const service = await import("@/modules/browser/external/sync");
           externalTabId = await service.openExternalBrowser(
             payload.url,
@@ -2793,8 +2808,8 @@ export default function App() {
         (candidate) => candidate.id === leafId,
       );
       if (!leaf) continue;
-      const agent = leaf.resume.agent;
-      if (agent !== "claude" && agent !== "codex") return null;
+      if (!threadAgent(leaf.resume)) return null;
+      const { agent } = leaf.resume;
       const sessionId = leaf.resume.sessionId ?? leaf.resume.pastSessionId;
       return { tab, leaf, agent, sessionId } as const;
     }
@@ -2942,53 +2957,91 @@ export default function App() {
       }
     },
   );
+  // Looks once for the session the pane's agent went on in after `before`, and
+  // gives it to the pane. False: not yet; the pane still has `before`.
+  const takeSessionAfter = useStableCallback(
+    async (
+      leafId: number,
+      before: string,
+      command: "anbo_find_agent_session" | "anbo_moved_agent_session",
+      sinceTs: number,
+    ): Promise<boolean> => {
+      const found = threadLeaf(leafId);
+      const ptyId = ptyIdForLeaf(leafId);
+      if (!found || ptyId === null || found.leaf.resume.sessionId !== before)
+        return true;
+      const { tab, leaf, agent } = found;
+      const spaceId = tab.spaceId ?? DEFAULT_SPACE_ID;
+      const cwd =
+        leaf.cwd ??
+        tab.cwd ??
+        spaceEnvironments.find((space) => space.id === spaceId)?.root;
+      if (!cwd) return true;
+      const claimed = new Set<string>([before]);
+      for (const other of tabsRef.current) {
+        if (other.kind !== "terminal") continue;
+        for (const each of collectAgentResumeLeaves(other.paneTree)) {
+          if (each.resume.agent === agent && each.resume.sessionId)
+            claimed.add(each.resume.sessionId);
+        }
+      }
+      const sessionId = await invoke<string | null>(command, {
+        agent,
+        cwd,
+        current: before,
+        sinceTs,
+        claimed: [...claimed],
+        workspace: workspaceForSpace(spaceId),
+        ptyId,
+        accountDir: leaf.resume.accountDir ?? null,
+      }).catch(() => null);
+      if (threadLeaf(leafId)?.leaf.resume.sessionId !== before) return true;
+      if (!sessionId) return false;
+      pinAgentResumeSession(leafId, sessionId, sessionBindingOf(agent));
+      // Its thread may be out of sight: the session before stays above.
+      void import("@/modules/agents/chat/freshSession").then((module) =>
+        module.useFreshSessions.getState().moved(leafId, before),
+      );
+      return true;
+    },
+  );
   // After /clear (Codex: /new) the CLI writes a new session file in the same
   // folder: the pane takes it, never the one it had nor one another pane holds.
   const followFreshSession = useStableCallback(
     async (leafId: number, since: number) => {
-      const found = threadLeaf(leafId);
-      const before = found?.leaf.resume.sessionId;
-      if (!found || !before) return;
-      const { tab, leaf, agent } = found;
-      const spaceId = tab.spaceId ?? DEFAULT_SPACE_ID;
-      const space = spaceEnvironments.find(
-        (candidate) => candidate.id === spaceId,
-      );
-      const cwd = leaf.cwd ?? tab.cwd ?? space?.root;
-      if (!cwd) return;
+      const before = threadLeaf(leafId)?.leaf.resume.sessionId;
+      if (!before) return;
       // Codex writes its new session only with the first message after /new.
       const until = Date.now() + 45_000;
-      while (Date.now() < until) {
-        const ptyId = ptyIdForLeaf(leafId);
-        const current = threadLeaf(leafId);
-        if (ptyId === null || current?.leaf.resume.sessionId !== before) return;
-        const claimed = new Set<string>([before]);
-        for (const other of tabsRef.current) {
-          if (other.kind !== "terminal") continue;
-          for (const each of collectAgentResumeLeaves(other.paneTree)) {
-            if (each.resume.agent === agent && each.resume.sessionId)
-              claimed.add(each.resume.sessionId);
-          }
-        }
-        const sessionId = await invoke<string | null>(
+      while (
+        !(await takeSessionAfter(
+          leafId,
+          before,
           "anbo_find_agent_session",
-          {
-            agent,
-            cwd,
-            sinceTs: Math.max(0, since - 1_000),
-            claimed: [...claimed],
-            workspace: workspaceForSpace(spaceId),
-            ptyId,
-            accountDir: leaf.resume.accountDir ?? null,
-          },
-        ).catch(() => null);
-        if (threadLeaf(leafId)?.leaf.resume.sessionId !== before) return;
-        if (sessionId) {
-          pinAgentResumeSession(leafId, sessionId);
-          return;
-        }
+          Math.max(0, since - 1_000),
+        )) &&
+        Date.now() < until
+      )
         await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
+    },
+  );
+  // The same typed straight into the agent's terminal: seen as a turn ends.
+  // OpenCode names a session only after its first answer, so it is asked twice.
+  const followMovedSession = useStableCallback(
+    async (leafId: number, turnStartedAt: number) => {
+      const found = threadLeaf(leafId);
+      const before = found?.leaf.resume.sessionId;
+      if (!before) return;
+      const take = () =>
+        takeSessionAfter(
+          leafId,
+          before,
+          "anbo_moved_agent_session",
+          turnStartedAt,
+        );
+      if ((await take()) || found.agent !== "opencode") return;
+      await new Promise((resolve) => setTimeout(resolve, 8_000));
+      await take();
     },
   );
   const sendToModels = useStableCallback(
@@ -3377,8 +3430,8 @@ export default function App() {
       spaceTabs.flatMap((tab) => {
         if (tab.kind !== "terminal" || tab.private) return [];
         return collectAgentResumeLeaves(tab.paneTree).flatMap((leaf) => {
-          const agent = leaf.resume.agent;
-          if (agent !== "claude" && agent !== "codex") return [];
+          if (!threadAgent(leaf.resume)) return [];
+          const { agent } = leaf.resume;
           return [
             {
               leafId: leaf.id,

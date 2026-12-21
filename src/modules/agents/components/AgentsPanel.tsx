@@ -52,12 +52,13 @@ import {
   ThreadMenuItems,
   type ThreadMenuTarget,
 } from "./ThreadMenus";
+import type { ThreadAgentId } from "@/modules/terminal/lib/leafView";
 
-/** A Claude or Codex pane of this workspace, running or not. */
+/** A pane of this workspace with an agent's thread, running or not. */
 export type LeafThread = {
   leafId: number;
   tabId: number;
-  agent: "claude" | "codex";
+  agent: ThreadAgentId;
   /** The name Anbo gave the agent in that tab. */
   name: string;
   sessionId: string | null;
@@ -93,7 +94,7 @@ type Props = {
   visible: boolean;
   onActivate: (tabId: number, leafId: number) => void;
   onLaunch: (request: AgentLaunchRequest) => void;
-  /** The Claude and Codex panes of these tabs, running or not. */
+  /** The panes of these tabs with an agent's thread, running or not. */
   threads?: readonly LeafThread[];
   /** The workspace folder when it is local: its past sessions are listed. */
   root?: string | null;

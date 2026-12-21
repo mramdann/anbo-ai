@@ -415,12 +415,13 @@ pub(crate) fn opencode_program() -> Option<PathBuf> {
             }
             let shim = dir.join("opencode.cmd");
             if shim.is_file() {
-                let native = dir
-                    .join("node_modules")
-                    .join("opencode-ai")
-                    .join("bin")
-                    .join("opencode.exe");
-                return Some(if native.is_file() { native } else { shim });
+                // 2.x is published as @opencode/cli, 1.x as opencode-ai.
+                let native = ["@opencode/cli", "opencode-ai"]
+                    .map(|package| dir.join("node_modules").join(package))
+                    .map(|package| package.join("bin").join("opencode.exe"))
+                    .into_iter()
+                    .find(|native| native.is_file());
+                return Some(native.unwrap_or(shim));
             }
         } else {
             let program = dir.join("opencode");
@@ -661,7 +662,10 @@ fn opencode_2_message(message: &Value, snapshot: &mut Snapshot) {
                         if !output.is_empty() {
                             item.detail = Some(clip(output, OUTPUT_LIMIT));
                         }
-                        snapshot.items.push(item);
+                        match opencode_code_steps(&item, state) {
+                            Some(steps) => snapshot.items.extend(steps),
+                            None => snapshot.items.push(item),
+                        }
                     }
                     _ => {}
                 }
@@ -669,6 +673,49 @@ fn opencode_2_message(message: &Value, snapshot: &mut Snapshot) {
         }
         _ => {}
     }
+}
+
+/// OpenCode 2.x calls MCP tools from a script: one `execute` call, whose
+/// metadata lists what the script called ("server.tool"). Those calls are the
+/// steps to show; the script's own output stays with the last of them.
+fn opencode_code_steps(script: &ChatItem, state: &Value) -> Option<Vec<ChatItem>> {
+    const SHOWN: usize = 40;
+    if script.tool.as_deref() != Some("execute") {
+        return None;
+    }
+    let calls = state.pointer("/metadata/toolCalls")?.as_array()?;
+    let mut steps: Vec<ChatItem> = calls
+        .iter()
+        .take(SHOWN)
+        .enumerate()
+        .filter_map(|(index, call)| {
+            let name = call["tool"].as_str()?;
+            let mut step = ChatItem::new(
+                format!("{}:{index}", script.id),
+                ChatKind::Tool,
+                tool_summary(&call["input"]),
+                script.at,
+            );
+            step.tool = Some(match name.split_once('.') {
+                Some((server, tool)) => format!("mcp__{server}__{tool}"),
+                None if name == "search" => "ToolSearch".to_string(),
+                None => name.to_string(),
+            });
+            let status = call["status"].as_str();
+            step.status = Some(tool_status(
+                status == Some("completed"),
+                status == Some("error"),
+            ));
+            Some(step)
+        })
+        .collect();
+    let last = steps.last_mut()?;
+    last.detail.clone_from(&script.detail);
+    // A script that failed after its calls came back.
+    if script.status == Some(ToolStatus::Error) {
+        last.status = Some(ToolStatus::Error);
+    }
+    Some(steps)
 }
 
 struct AgyServer {
@@ -910,6 +957,46 @@ mod tests {
         assert_eq!(snapshot.items[1].detail.as_deref(), Some("a.txt"));
         assert_eq!(snapshot.items[2].detail.as_deref(), Some("bad json"));
         assert_eq!(snapshot.items[3].text, "Hey! What are you working on?");
+    }
+
+    #[test]
+    fn a_script_of_opencode_2_reads_as_the_tools_it_called() {
+        let export = json!({
+            "info": {"id": "ses_x"},
+            "messages": [
+                {"id": "msg_a", "type": "assistant", "time": {"created": 11}, "content": [
+                    {"type": "tool", "id": "call_1", "name": "execute",
+                     "state": {"status": "completed", "input": {"code": "return 1"},
+                               "content": [{"type": "text", "text": "{\"ok\":true}"}],
+                               "metadata": {"toolCalls": [
+                                   {"tool": "search", "status": "completed",
+                                    "input": {"query": "browser_open"}},
+                                   {"tool": "anbomcp.browser_open", "status": "completed",
+                                    "input": {"url": "http://127.0.0.1:7489/"}}
+                               ]}}},
+                    {"type": "tool", "id": "call_2", "name": "execute",
+                     "state": {"status": "error", "input": {"code": "nope"},
+                               "error": {"message": "no such tool"},
+                               "metadata": {"toolCalls": []}}}
+                ]}
+            ]
+        });
+        let items = opencode_snapshot(&export).items;
+        let tools: Vec<_> = items.iter().map(|item| item.tool.as_deref()).collect();
+        assert_eq!(
+            tools,
+            vec![
+                Some("ToolSearch"),
+                Some("mcp__anbomcp__browser_open"),
+                Some("execute")
+            ]
+        );
+        assert_eq!(items[0].id, "call_1:0");
+        assert_eq!(items[0].detail, None);
+        assert_eq!(items[1].text, "http://127.0.0.1:7489/");
+        assert_eq!(items[1].detail.as_deref(), Some("{\"ok\":true}"));
+        assert_eq!(items[2].status, Some(ToolStatus::Error));
+        assert_eq!(items[2].detail.as_deref(), Some("no such tool"));
     }
 
     #[test]

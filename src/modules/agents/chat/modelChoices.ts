@@ -208,6 +208,18 @@ export function useCliCatalog(agent: CliCatalogAgent | null): {
   return { models: models ?? [], loading: !!agent && !models };
 }
 
+/** The model's name as its CLI lists it: OpenCode's footer also names the
+ *  provider. */
+export function useModelName(
+  agent: string,
+  model: string | undefined,
+): string | null {
+  const { models } = useCliCatalog(
+    agent === "opencode" || agent === "antigravity" ? agent : null,
+  );
+  return currentChoice(models, model)?.label ?? modelLabel(model);
+}
+
 /** The id `/model` takes in Antigravity for `choice` at `effort`. */
 export function agyModelId(choice: ModelChoice, effort?: string): string {
   const ids = choice.ids ?? [];

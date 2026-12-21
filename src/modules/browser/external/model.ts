@@ -1,3 +1,7 @@
+/** What an agent's open names as its profile for Anbo's own browser, where
+ *  Chrome or Edge profiles are approved too (actions.rs sends it so). */
+export const BUILT_IN_BROWSER = "built-in";
+
 export type ExternalBrowser = {
   browser: "chrome" | "edge";
   profileId: string;

@@ -1,4 +1,5 @@
 import type { AgentResumeState } from "@/modules/agents/lib/resume";
+import { threadAgent } from "./leafView";
 
 export type PaneId = number;
 
@@ -107,9 +108,6 @@ export function deactivateLeafAgentResume(n: PaneNode, id: PaneId): PaneNode {
     // The session it ran stays known, so its thread can still be read and
     // resumed by hand; it is never resumed on its own.
     const past = n.agentResume.sessionId ?? n.agentResume.pastSessionId;
-    const keepsPast =
-      past !== undefined &&
-      (n.agentResume.agent === "claude" || n.agentResume.agent === "codex");
     return {
       ...n,
       agentResume: {
@@ -119,7 +117,7 @@ export function deactivateLeafAgentResume(n: PaneNode, id: PaneId): PaneNode {
         ...(n.agentResume.accountDir && {
           accountDir: n.agentResume.accountDir,
         }),
-        ...(keepsPast && { pastSessionId: past }),
+        ...(past && threadAgent(n.agentResume) && { pastSessionId: past }),
       },
     };
   }
@@ -150,6 +148,10 @@ export function armLeafAgentResume(
         command: n.agentResume.command,
         armed: true,
         sessionId,
+        // Antigravity goes on only with a session known to be the pane's.
+        ...(n.agentResume.agent === "antigravity" && {
+          sessionBinding: "explicit",
+        }),
         relaunchOnRestore: true,
         resumeOnStart: true,
         ...(n.agentResume.accountDir && {

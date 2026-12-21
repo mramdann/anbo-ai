@@ -235,6 +235,7 @@ pub struct AgentDetector {
     state: State,
     osc: Vec<u8>,
     armed: bool,
+    title: Option<String>,
 }
 
 impl AgentDetector {
@@ -248,7 +249,13 @@ impl AgentDetector {
             state: State::Ground,
             osc: Vec::new(),
             armed: false,
+            title: None,
         }
+    }
+
+    /// The terminal title set since the last call (OSC 0 or 2), if one was.
+    pub fn take_title(&mut self) -> Option<String> {
+        self.title.take()
     }
 
     /// Feed a chunk of raw PTY output. Transitions come only from OSC sequences
@@ -320,6 +327,7 @@ impl AgentDetector {
             None => (&body[..], &body[0..0]),
         };
         match ps {
+            b"0" | b"2" => self.title = Some(String::from_utf8_lossy(pt).into_owned()),
             b"133" => self.handle_osc133(pt, emit),
             // OSC 9;4 is taskbar progress, not a notification.
             b"9" if !pt.starts_with(b"4;") && pt != b"4" => self.generic_attention(emit),
@@ -437,6 +445,19 @@ mod tests {
         v.extend_from_slice(body.as_bytes());
         v.extend_from_slice(&[ESC, ST_FINAL]);
         v
+    }
+
+    #[test]
+    fn keeps_the_title_a_program_sets() {
+        let mut d = AgentDetector::new();
+        assert_eq!(d.take_title(), None);
+        assert!(run(&mut d, &osc("0;OpenCode")).is_empty());
+        assert_eq!(d.take_title().as_deref(), Some("OpenCode"));
+        assert_eq!(d.take_title(), None, "only a title set since");
+        // Split between two reads, with a semicolon in it.
+        run(&mut d, b"\x1b]2;OC | Fix a;");
+        run(&mut d, b" then b\x07text");
+        assert_eq!(d.take_title().as_deref(), Some("OC | Fix a; then b"));
     }
 
     fn started(agent: &str) -> Transition {

@@ -209,8 +209,11 @@ password, session or signature parameter, or a token-like value); Anbo's own
 tabs show URLs whole.
 
 A workspace with a Chrome or Edge profile approved opens new tabs in that
-profile. Where several are approved, `browser_open` needs `profile`, one of the
-names (or ids) its error lists; Anbo never opens the page under another login.
+profile. `browser_open`'s `profile` chooses another: a profile's name (or id),
+or `"built-in"` for Anbo's own browser, which has its own logins. Where such
+profiles are approved, `browser_tabs` lists the choices as `browsers`; with
+several approved `profile` is needed. Use the browser the user named, else the
+default; Anbo never opens the page under another login by itself.
 A Chrome or Edge action that times out keeps its tab, but may still finish in
 the page: read the page before repeating it. Clicks on Chrome and Edge tabs
 take turns, so with other agents at work one can wait for theirs first. A

@@ -113,6 +113,7 @@ export function TerminalStack({
                 spaceId={t.spaceId}
                 tabCwd={t.cwd}
                 tabPrivate={t.private}
+                tabName={t.customTitle ?? t.agent?.name}
                 tabVisible={tabVisible}
                 activeLeafId={t.activeLeafId}
                 blocks={t.blocks ?? false}
