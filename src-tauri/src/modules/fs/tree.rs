@@ -119,7 +119,7 @@ fn natural_cmp_inner(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(super) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let a_folded = (!a.is_ascii()).then(|| a.to_lowercase());
     let b_folded = (!b.is_ascii()).then(|| b.to_lowercase());
     natural_cmp_inner(

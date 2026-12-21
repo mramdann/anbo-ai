@@ -124,16 +124,9 @@ function dialogCall(command: string, args: Record<string, unknown>): unknown {
     case "confirm":
       return window.confirm(message);
     case "open":
-    case "save": {
-      const options = (args.options ?? {}) as Record<string, unknown>;
-      const what = options.directory ? "folder" : "file";
-      const path = window.prompt(
-        `The ${what}'s full path on the computer:`,
-        typeof options.defaultPath === "string" ? options.defaultPath : "",
+      return import("./PathPicker").then(({ askForFolder }) =>
+        askForFolder((args.options as { defaultPath?: unknown })?.defaultPath),
       );
-      if (!path?.trim()) return null;
-      return options.multiple ? [path.trim()] : path.trim();
-    }
     default:
       return null;
   }

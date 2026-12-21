@@ -19,6 +19,7 @@ function DeviceApp({ onUnpaired }: { onUnpaired: () => void }) {
   const [parts, setParts] = useState<{
     App: ComponentType;
     LinkNotice: ComponentType;
+    PathPicker: ComponentType;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -26,11 +27,13 @@ function DeviceApp({ onUnpaired }: { onUnpaired: () => void }) {
     void (async () => {
       const { startDevice } = await import("./device");
       await startDevice(onUnpaired);
-      const [{ default: App }, { LinkNotice }] = await Promise.all([
-        import("@/app/App"),
-        import("./LinkNotice"),
-      ]);
-      if (live) setParts({ App, LinkNotice });
+      const [{ default: App }, { LinkNotice }, { PathPicker }] =
+        await Promise.all([
+          import("@/app/App"),
+          import("./LinkNotice"),
+          import("./PathPicker"),
+        ]);
+      if (live) setParts({ App, LinkNotice, PathPicker });
     })().catch((cause: unknown) => {
       if (live)
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -68,6 +71,7 @@ function DeviceApp({ onUnpaired }: { onUnpaired: () => void }) {
     <>
       <parts.App />
       <parts.LinkNotice />
+      <parts.PathPicker />
     </>
   );
 }
