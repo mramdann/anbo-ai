@@ -91,7 +91,9 @@ function Root() {
   if (!paired) {
     return (
       <ThemeProvider>
-        <PairScreen onPaired={() => setPaired(true)} />
+        {/* Afresh: the settings and the theme this screen asked for were
+            refused, and are not asked for again. */}
+        <PairScreen onPaired={() => window.location.reload()} />
       </ThemeProvider>
     );
   }
