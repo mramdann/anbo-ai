@@ -87,6 +87,15 @@ describe("spaceRunState", () => {
     ).toBe("paused");
   });
 
+  it("goes by the computer on a device's page, which opens few of its tabs", () => {
+    expect(spaceRunState([shell({ cold: true, asleep: false })], "work")).toBe(
+      "running",
+    );
+    expect(spaceRunState([shell({ cold: false, asleep: true })], "work")).toBe(
+      "paused",
+    );
+  });
+
   it("counts neither editors nor Chrome/Edge tabs, nor other spaces", () => {
     const external = page({
       external: { browser: "chrome", profileId: "p", name: "Work" },

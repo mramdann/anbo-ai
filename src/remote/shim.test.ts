@@ -15,6 +15,7 @@ let onSpacesWritten: (write: (spaces: unknown[]) => void) => void;
 
 beforeAll(async () => {
   vi.stubGlobal("window", globalThis);
+  vi.stubGlobal("addEventListener", vi.fn());
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: { body?: string }) => {

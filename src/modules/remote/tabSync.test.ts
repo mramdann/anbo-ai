@@ -143,6 +143,54 @@ describe("mirrorHostTabs", () => {
     expect(mirrored.map((tab) => tab.cold)).toEqual([true, false]);
   });
 
+  it("wakes nothing in a workspace that waits for the user's word", () => {
+    const host: Tab[] = [
+      terminal(1, leaf(10), { cold: true }),
+      terminal(2, leaf(20)),
+      terminal(3, leaf(30), { spaceId: "s2" }),
+    ];
+    const mirrored = mirrorHostTabs(host, [], 1, new Set(["s1"]));
+    // The tab in view sleeps on, one opened on the computer since is awake,
+    // and another workspace's tab sleeps here until it is opened.
+    expect(mirrored.map((tab) => tab.cold)).toEqual([true, false, true]);
+    expect(
+      mirrorHostTabs(host, mirrored, 1, new Set()).map((tab) => tab.cold),
+    ).toEqual([false, false, true]);
+  });
+
+  it("says which tabs sleep in Anbo, whatever sleeps here", () => {
+    const host: Tab[] = [
+      terminal(1, leaf(10)),
+      terminal(2, leaf(20), { cold: true }),
+    ];
+    const mirrored = mirrorHostTabs(host, [], 2);
+    expect(mirrored.map((tab) => [tab.cold, tab.asleep])).toEqual([
+      [true, false],
+      [false, true],
+    ]);
+    // It is this screen's reading of Anbo's tabs: nothing to send back.
+    expect(diffTabs(mirrored, host)).toEqual([]);
+    const applied = applyTabOps([], [{ op: "add", tab: mirrored[1] as Tab }]);
+    expect(applied.tabs[0]).not.toHaveProperty("asleep");
+  });
+
+  it("puts a tab to sleep that was paused in Anbo, but not the one in view", () => {
+    const awake: Tab[] = [terminal(1, leaf(10)), terminal(2, leaf(20))];
+    const shown = mirrorHostTabs(awake, [], 1).map((tab) => ({
+      ...tab,
+      cold: false,
+    }));
+    const paused = awake.map((tab) => ({ ...tab, cold: true }));
+    const after = mirrorHostTabs(paused, shown, 1);
+    expect(after.map((tab) => tab.cold)).toEqual([false, true]);
+    // Opened here again before Anbo has woken it: it stays awake.
+    const opened = after.map((tab) => ({ ...tab, cold: false }));
+    expect(mirrorHostTabs(paused, opened, 2).map((tab) => tab.cold)).toEqual([
+      false,
+      false,
+    ]);
+  });
+
   it("keeps what is this screen's own", () => {
     const host: Tab[] = [
       terminal(1, split(11, leaf(10), leaf(12)), { activeLeafId: 10 }),

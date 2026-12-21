@@ -60,7 +60,7 @@ export const usePreferencesStore = create<State>((set) => ({
         // all of them rather than only the one that owns tabs.
         setPreferInAppLinks(prefs.openLinksInAnbo);
         mirrorBgFastPath(prefs.backgroundKind, prefs.backgroundImageId);
-        if (prefs.browserAutomationEnabled) {
+        if (!__ANBO_REMOTE__ && prefs.browserAutomationEnabled) {
           void invoke("browser_automation_start").catch((error) => {
             console.error("browser automation startup failed", error);
           });

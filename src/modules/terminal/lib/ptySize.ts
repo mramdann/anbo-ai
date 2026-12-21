@@ -26,12 +26,30 @@ export function releasePtySize(ptyId: number): boolean {
   return held.delete(ptyId);
 }
 
+// What xterm sends for ?1004h: the terminal has the focus, or lost it.
+const FOCUS_REPORT = /^\x1b\[[IO]$/;
+
+export function isFocusReport(data: string): boolean {
+  return FOCUS_REPORT.test(data);
+}
+
+/**
+ * Whether this screen keeps a focus report to itself. Both screens hear a
+ * program ask, and one would say "focused" while the other says "not".
+ * OpenCode asks again at each change, so the two never stopped (round 190:
+ * 36 reports a second). The screen that sizes the terminal speaks for it.
+ */
+export function focusReportHeldBack(ptyId: number, data: string): boolean {
+  return held.has(ptyId) && isFocusReport(data);
+}
+
 /** The terminals redraw at a held size (useTerminalSession). */
 export function onPtySizeHeld(listener: (ptyId: number) => void): void {
   heldListener = listener;
 }
 
-/** Remote access hears this screen size a PTY, to tell the other screens. */
+/** Remote access hears this screen size a PTY, to tell the other screens: Anbo
+ *  its pages (host.ts), a page Anbo (devicePty.ts). */
 export function onPtySizeTaken(
   listener: ((ptyId: number, size: PtySize) => void) | null,
 ): void {

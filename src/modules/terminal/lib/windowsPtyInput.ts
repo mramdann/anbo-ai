@@ -4,6 +4,15 @@ function win32KeyEvent(utf16CodeUnit: number, keyDown: boolean): string {
   return `\x1b[0;0;${utf16CodeUnit};${keyDown ? 1 : 0};0;1_`;
 }
 
+const ENCODED_UNIT = /\x1b\[0;0;(\d{1,5});1;0;1_\x1b\[0;0;\1;0;0;1_/g;
+
+/** The text encodeWindowsPtyInput was given. */
+export function decodeWindowsPtyInput(data: string): string {
+  return data.replace(ENCODED_UNIT, (_, unit) =>
+    String.fromCharCode(Number(unit)),
+  );
+}
+
 // Win32 input mode bypasses console output-code-page loss while preserving the
 // same ConPTY transport for UTF-16 input.
 export function encodeWindowsPtyInput(data: string): string {

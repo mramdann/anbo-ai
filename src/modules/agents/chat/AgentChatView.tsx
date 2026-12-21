@@ -7,7 +7,6 @@ import {
 import { cn } from "@/lib/utils";
 import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
-import { REMOTE_SCREEN_EVENT, remoteForward } from "@/modules/remote/forward";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
 import {
   readTerminalScreen,
@@ -609,22 +608,22 @@ function ThreadHeader({
 /** How long a tab may show no agent before the thread says none runs. */
 const START_GRACE_MS = 12_000;
 /** The same for one that ran here a moment ago: it quit. */
+const QUIT_GRACE_MS = 1_500;
 
 function NotRunning({
-const QUIT_GRACE_MS = 1_500;
-  leafId,
   name,
+  leafId,
   onShowTerminal,
   onResume,
 }: {
-  leafId: number;
   name: string;
+  leafId: number;
   onShowTerminal: () => void;
   /** Present when the session is known: its CLI's own resume. */
   onResume?: () => void;
+}) {
   // The reason stands in the terminal, which a thread does not show.
   const error = shellStartError(leafId);
-}) {
   return (
     <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-chrome text-muted-foreground">
       <span className="min-w-0 flex-1">
@@ -847,8 +846,8 @@ export default function AgentChatView(props: Props) {
   );
   // A tab whose agent was not started again, or whose agent quit.
   const resuming = useAgentResumeStatus((s) => s.status[leafId] === "resuming");
-  const ran = useRef(false);
   const [graceOver, setGraceOver] = useState(false);
+  const ran = useRef(false);
   useEffect(() => {
     if (session) {
       ran.current = true;
@@ -1274,13 +1273,6 @@ export default function AgentChatView(props: Props) {
     });
 
   const showTerminal = () => {
-    if (remoteForward()) {
-      // The remote page has no terminal: it shows the agent's screen.
-      window.dispatchEvent(
-        new CustomEvent(REMOTE_SCREEN_EVENT, { detail: { leafId } }),
-      );
-      return;
-    }
     showTerminalFor(leafId, true);
     // The answer is typed there, so the terminal takes the keys.
     requestAnimationFrame(() => {
@@ -1572,7 +1564,6 @@ export default function AgentChatView(props: Props) {
                   name={name}
                   prompt={prompt}
                   pending={pending}
-                  leafId={leafId}
                   mode={mode}
                   onShowTerminal={showTerminal}
                 />
@@ -1581,6 +1572,7 @@ export default function AgentChatView(props: Props) {
               ) : offline ? (
                 <NotRunning
                   name={name}
+                  leafId={leafId}
                   onShowTerminal={showTerminal}
                   onResume={
                     props.sessionId
@@ -1661,19 +1653,14 @@ function useStableRun(cwd: string | null, leafId: number) {
   const where = useRef({ cwd, leafId });
   where.current = { cwd, leafId };
   return useMemo(
-    // A command from the chat runs on this computer only when the user is
-    // at it, never from the remote page (round 180).
-    () =>
-      remoteForward()
-        ? (false as const)
-        : (command: string) => {
-            void runInTerminalBeside(
-              command,
-              where.current.cwd,
-              where.current.leafId,
-            );
-            return true;
-          },
+    () => (command: string) => {
+      void runInTerminalBeside(
+        command,
+        where.current.cwd,
+        where.current.leafId,
+      );
+      return true;
+    },
     [],
   );
 }

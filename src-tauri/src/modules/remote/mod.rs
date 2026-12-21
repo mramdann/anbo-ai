@@ -347,9 +347,13 @@ pub fn remote_set_roots(webview: tauri::Webview, roots: Vec<String>) -> Result<(
     Ok(())
 }
 
-/// The pages connected now, for the main window's remote host.
+/// The main window listens for what pages ask. The server is up before it, so
+/// the pages that connected first are named again (round 190).
 #[tauri::command]
-pub fn remote_clients(webview: tauri::Webview) -> Result<Vec<server::ClientView>, String> {
-    settings_window(&webview)?;
-    Ok(server::clients())
+pub fn remote_window_ready(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("only Anbo's main window talks to remote pages".into());
+    }
+    server::window_listens(&app);
+    Ok(())
 }

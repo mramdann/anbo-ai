@@ -504,15 +504,15 @@ function createSlot(): Slot {
       term.resize(size.cols, size.rows);
     }
   };
-  host.addEventListener(
-    "pointerdown",
-    () => {
-      if (slot.currentLeafId !== null) {
-        adapter?.resolveLeaf(slot.currentLeafId)?.used();
-      }
-    },
-    true,
-  );
+  // Pressed or focused is used. In the capture phase, so before xterm reports
+  // the focus: only the screen in use may (ptySize.ts).
+  const used = () => {
+    if (slot.currentLeafId !== null) {
+      adapter?.resolveLeaf(slot.currentLeafId)?.used();
+    }
+  };
+  host.addEventListener("pointerdown", used, true);
+  host.addEventListener("focus", used, true);
 
   const slot: Slot = {
     id: nextSlotId++,

@@ -39,19 +39,20 @@ import {
   type LeafThread,
   launcherResumeAgent,
   MAX_PARALLEL_OPENCODE_AGENTS,
+  MirroredAgentAlerts,
   nextAttentionTarget,
   type PastSessionRef,
   pollCodexSession,
   registerThreadActions,
   resumeMcpFlavour,
   sameAgentFamily,
-  shouldWarmAgentTabOnReopen,
   sessionBindingOf,
+  shouldWarmAgentTabOnReopen,
   spawnedAgentCommand,
   validateAgentLaunchCommand,
   withAgentAccount,
-  withAgentMcpRuntime,
   agentMcpExtras,
+  withAgentMcpRuntime,
 } from "@/modules/agents";
 import { setAgentRequestHandler } from "@/modules/agents/lib/agentAutomationBridge";
 import {
@@ -118,8 +119,8 @@ import {
   EXTERNAL_BROWSERS_ENABLED,
   externalPageGone,
 } from "@/modules/browser/external/store";
-import { saveBrowserHistory } from "@/modules/browser/history";
 import { BUILT_IN_BROWSER } from "@/modules/browser/external/model";
+import { saveBrowserHistory } from "@/modules/browser/history";
 import { watchMcpPort } from "@/modules/browser/mcpPortNotice";
 import {
   listenForForwardedLinks,
@@ -144,7 +145,12 @@ import {
   type SearchTarget,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
-import { registerRemoteApp, remoteAppChanged } from "@/modules/remote/appHooks";
+import {
+  registerRemoteApp,
+  remoteAppChanged,
+  type SpaceOpenWork,
+} from "@/modules/remote/appHooks";
+import { remoteForward } from "@/modules/remote/forward";
 import { ScheduleHost } from "@/modules/schedule/ScheduleHost";
 import {
   openScheduledTasks,
@@ -177,6 +183,7 @@ import {
   ResumeGate,
   resumeGateShown,
   resumeSummary,
+  SleepingTab,
   SpaceSwitcher,
   sleepingTabIds,
   staysAsleep,
@@ -263,6 +270,8 @@ import {
   writeToReadySession,
   writeToSession,
 } from "@/modules/terminal";
+import { threadAgent } from "@/modules/terminal/lib/leafView";
+import { startedShell } from "@/modules/terminal/lib/startedShell";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
 import { UsageDialog } from "@/modules/usage";
 import {
@@ -270,8 +279,6 @@ import {
   captureDomVoiceTarget,
   failedVoiceInsert,
   GlobalVoiceBridge,
-import { threadAgent } from "@/modules/terminal/lib/leafView";
-import { startedShell } from "@/modules/terminal/lib/startedShell";
   successfulVoiceInsert,
   useVoiceVisibility,
   type VoiceTarget,
@@ -633,7 +640,7 @@ export default function App() {
   );
   const cleanedAgentHookRootsRef = useRef(new Set<string>());
   useEffect(() => {
-    if (!spacesHydrated) return;
+    if (__ANBO_REMOTE__ || !spacesHydrated) return;
     for (const space of spaceEnvironments) {
       if (!space.root || cleanedAgentHookRootsRef.current.has(space.root)) {
         continue;
@@ -1337,6 +1344,9 @@ export default function App() {
   const handleAgentStarted = useStableCallback(
     (leafId: number, agent: string, sessionId?: string) => {
       agentExitResumeGuardRef.current.cancel(leafId);
+      // It is back. A tab icon says so too, but none is drawn for a workspace
+      // behind the shown one (round 190).
+      useAgentResumeStatus.getState().clear(leafId);
       const target = tabsRef.current.find(
         (tab) =>
           tab.kind === "terminal" &&
@@ -1346,9 +1356,6 @@ export default function App() {
       if (target?.kind !== "terminal") return;
       const existing = tabsRef.current
         .filter((tab) => tab.kind === "terminal")
-      // It is back. A tab icon says so too, but none is drawn for a workspace
-      // behind the shown one (round 190).
-      useAgentResumeStatus.getState().clear(leafId);
         .flatMap((tab) => collectAgentResumeLeaves(tab.paneTree))
         .find((leaf) => leaf.id === leafId);
       const discoveryStartedAt = Math.max(0, Date.now() - 2_000);
@@ -1428,6 +1435,8 @@ export default function App() {
     );
   });
   useEffect(() => {
+    // Anbo's window starts and follows the agents; a device's page shows them.
+    if (__ANBO_REMOTE__) return;
     const mcpPromises = new Map<string, Promise<boolean>>();
     let resumeDelay = 0;
     for (const tab of tabs) {
@@ -1639,6 +1648,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
+    if (__ANBO_REMOTE__) return;
     const queue = agentDiscoveryQueueRef.current;
     const pending = tabs
       .flatMap((tab) => {
@@ -1913,6 +1923,18 @@ export default function App() {
                 )
               : null) ||
             buildAgentLaunchCommand(resume, command.command);
+          const extras =
+            mcpConfigured &&
+            mcpFlavour &&
+            root &&
+            targetWorkspace.kind === "local"
+              ? await agentMcpExtras(
+                  mcpFlavour,
+                  baseLaunchCommand,
+                  root,
+                  accountDir,
+                )
+              : undefined;
           const launchCommand = withAgentAccount(
             resumeAgent,
             mcpConfigured && mcpFlavour && root
@@ -1932,18 +1954,6 @@ export default function App() {
               `[anbo] agent terminal ${leafId} closed before launch`,
             );
           }
-          const extras =
-            mcpConfigured &&
-            mcpFlavour &&
-            root &&
-            targetWorkspace.kind === "local"
-              ? await agentMcpExtras(
-                  mcpFlavour,
-                  baseLaunchCommand,
-                  root,
-                  accountDir,
-                )
-              : undefined;
         };
 
         await Promise.all(
@@ -3217,12 +3227,18 @@ export default function App() {
     registerThreadActions({
       openSession: openThreadSession,
       forkThread: (leafId, options) => void forkThread(leafId, options),
-      restartThread: (leafId) => void restartThread(leafId),
+      // A device's own page asks Anbo's window, which holds the pane's session.
+      restartThread: (leafId) =>
+        void (__ANBO_REMOTE__
+          ? remoteForward()?.("actions.restartThread", [leafId])
+          : restartThread(leafId)),
       archiveThread,
       sendToModels: (leafId, message, models) =>
         void sendToModels(leafId, message, models),
       followFreshSession: (leafId, since) =>
-        void followFreshSession(leafId, since),
+        void (__ANBO_REMOTE__
+          ? remoteForward()?.("actions.followFreshSession", [leafId, since])
+          : followFreshSession(leafId, since)),
     });
     return () => registerThreadActions(null);
   }, [
@@ -3236,6 +3252,10 @@ export default function App() {
   // Remote access (round 180): what a paired device's page reads and starts.
   // The host that answers it loads only once a device connects or asks. A
   // device's own page (round 185) is no host.
+  const spaceWorkRef = useRef({
+    pause: (_: string): Promise<SpacePauseWork> => Promise.reject(),
+    open: (_: string): Promise<SpaceOpenWork> => Promise.reject(),
+  });
   useEffect(() => {
     if (__ANBO_REMOTE__) return;
     registerRemoteApp({
@@ -3246,6 +3266,10 @@ export default function App() {
         setTabs(next);
       },
       closeTab: closeTabUnasked,
+      pauseSpace: pauseSpaceTabs,
+      resumeSpace: resumeSpaceTabs,
+      pauseWork: (id) => spaceWorkRef.current.pause(id),
+      openWork: (id) => spaceWorkRef.current.open(id),
       removeSpace: (id) => {
         const next = useSpaces.getState().remove(id);
         if (next) removeTabsForSpace(id, next);
@@ -3274,11 +3298,24 @@ export default function App() {
           void load().then((h) => h.forgetDevice(event.payload.deviceId)),
       ),
     ];
+    // The web server was up first: it names the pages that came before this
+    // window listened, and passes on what they asked meanwhile.
+    void Promise.all(stops)
+      .then(() => invoke("remote_window_ready"))
+      .catch(() => {});
     return () => {
       registerRemoteApp(null);
       for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
-  }, [removeTabsForSpace, clearTabs, setTabs, warmTab, closeTabUnasked]);
+  }, [
+    removeTabsForSpace,
+    clearTabs,
+    setTabs,
+    warmTab,
+    closeTabUnasked,
+    pauseSpaceTabs,
+    resumeSpaceTabs,
+  ]);
   // A connected page gets the tabs again when they change.
   // biome-ignore lint/correctness/useExhaustiveDependencies: tabs is the trigger
   useEffect(() => {
@@ -3870,35 +3907,55 @@ export default function App() {
     void handleConfigureActiveSpace(home, defaultName);
   });
 
+  const spaceOpenWork = useCallback(
+    async (id: string): Promise<SpaceOpenWork> => {
+      const look = () => {
+        const tabs = tabsRef.current.filter((tab) => tab.spaceId === id);
+        const leaves = tabs.flatMap((tab) =>
+          tab.kind === "terminal" ? leafIds(tab.paneTree) : [],
+        );
+        return { tabs, leaves, key: `${tabs.map((tab) => tab.id)}|${leaves}` };
+      };
+      const before = look();
+      const busy = await Promise.all(
+        before.leaves.map(leafHasForegroundProcess),
+      );
+      const now = look();
+      return {
+        busy: busy.filter(Boolean).length,
+        unsaved: now.tabs.filter((tab) => tab.kind === "editor" && tab.dirty)
+          .length,
+        changed: now.key !== before.key,
+      };
+    },
+    [],
+  );
+
   const handleDeleteSpace = useStableCallback(async (id: string) => {
-    const spaceTabs = tabsRef.current.filter((tab) => tab.spaceId === id);
-    const terminalLeaves = spaceTabs.flatMap((tab) =>
-      tab.kind === "terminal" ? leafIds(tab.paneTree) : [],
-    );
-    const checkedTabIds = spaceTabs.map((tab) => tab.id).join(",");
-    const checkedLeafIds = terminalLeaves.join(",");
-    const busyChecks = await Promise.all(
-      terminalLeaves.map(leafHasForegroundProcess),
-    );
-    const busyTerminals = busyChecks.filter(Boolean).length;
-    const currentSpaceTabs = tabsRef.current.filter(
-      (tab) => tab.spaceId === id,
-    );
-    const dirtyEditors = currentSpaceTabs.filter(
-      (tab) => tab.kind === "editor" && tab.dirty,
-    ).length;
-    const currentLeafIds = currentSpaceTabs
-      .flatMap((tab) => (tab.kind === "terminal" ? leafIds(tab.paneTree) : []))
-      .join(",");
-    const stateChanged =
-      currentSpaceTabs.map((tab) => tab.id).join(",") !== checkedTabIds ||
-      currentLeafIds !== checkedLeafIds;
-    if (
-      (dirtyEditors > 0 || busyTerminals > 0 || stateChanged) &&
-      !window.confirm(
-        `Delete this space? ${dirtyEditors} unsaved editor(s) and ${busyTerminals} detected running terminal process(es) will be closed.`,
-      )
-    ) {
+    const work = await spaceOpenWork(id);
+    try {
+      if (__ANBO_REMOTE__) {
+        // Most of its terminals run on the computer alone (round 190).
+        const there = (await remoteForward()?.("spaces.openWork", [
+          id,
+        ])) as SpaceOpenWork;
+        work.busy = there.busy;
+        work.unsaved += there.unsaved;
+        work.changed ||= there.changed;
+      }
+      if (
+        (work.unsaved > 0 || work.busy > 0 || work.changed) &&
+        !window.confirm(
+          `Delete this space? ${work.unsaved} unsaved editor(s) and ${work.busy} detected running terminal process(es) will be closed.`,
+        )
+      ) {
+        return;
+      }
+      if (__ANBO_REMOTE__) await remoteForward()?.("spaces.remove", [id]);
+    } catch (error) {
+      toast.error("The workspace was not deleted", {
+        description: String(error),
+      });
       return;
     }
     const nextSpaceId = useSpaces.getState().remove(id);
@@ -3916,6 +3973,11 @@ export default function App() {
 
   const collectSpacePauseWork = useCallback(
     async (spaceId: string): Promise<SpacePauseWork> => {
+      if (__ANBO_REMOTE__) {
+        return (await remoteForward()?.("spaces.pauseWork", [
+          spaceId,
+        ])) as SpacePauseWork;
+      }
       const sessions = useAgentStore.getState().sessions;
       const agents: string[] = [];
       const shells: Array<{ tab: string; leafId: number }> = [];
@@ -3954,9 +4016,18 @@ export default function App() {
     [],
   );
 
+  spaceWorkRef.current = { pause: collectSpacePauseWork, open: spaceOpenWork };
+
+  const notPaused = (error: unknown) =>
+    toast.error("The workspace was not paused", { description: String(error) });
+
   // The space in view keeps running: its tabs would only wake one by one.
   const pauseSpaceNow = useStableCallback((spaceId: string) => {
     if ((useSpaces.getState().activeId ?? DEFAULT_SPACE_ID) === spaceId) {
+      return;
+    }
+    if (__ANBO_REMOTE__) {
+      void remoteForward()?.("spaces.pause", [spaceId]).catch(notPaused);
       return;
     }
     pauseSpaceTabs(spaceId);
@@ -3966,7 +4037,13 @@ export default function App() {
     if ((useSpaces.getState().activeId ?? DEFAULT_SPACE_ID) === spaceId) {
       return;
     }
-    const lines = spacePauseWorkLines(await collectSpacePauseWork(spaceId));
+    let lines: string[];
+    try {
+      lines = spacePauseWorkLines(await collectSpacePauseWork(spaceId));
+    } catch (error) {
+      notPaused(error);
+      return;
+    }
     if (lines.length === 0) {
       pauseSpaceNow(spaceId);
       return;
@@ -3976,6 +4053,18 @@ export default function App() {
       "this space";
     setSwitcherOpen(false);
     setPendingSpacePause({ spaceId, name, lines });
+  });
+
+  const handleResumeSpace = useStableCallback((spaceId: string) => {
+    if (__ANBO_REMOTE__) {
+      void remoteForward()?.("spaces.resume", [spaceId, true]).catch((error) =>
+        toast.error("The workspace was not resumed", {
+          description: String(error),
+        }),
+      );
+      return;
+    }
+    resumeSpaceTabs(spaceId);
   });
 
   const confirmSpacePause = useStableCallback(() => {
@@ -4164,7 +4253,7 @@ export default function App() {
   // front goes to the message of the thread written in last.
   const snapshotShortcut = usePreferencesStore((s) => s.snapshotShortcut);
   useEffect(() => {
-    if (!spacesHydrated) return;
+    if (__ANBO_REMOTE__ || !spacesHydrated) return;
     void invoke("anbo_snapshot_shortcut", { enabled: snapshotShortcut }).catch(
       (error) => console.warn("snapshot shortcut:", error),
     );
@@ -4580,45 +4669,54 @@ export default function App() {
                             onRename={handleRenameTab}
                             onReorder={reorderTabByGap}
                             onOverrideLanguage={setOverrideLanguage}
-                            renderTab={(tab, visible) => (
-                              <WorkspaceSurface
-                                tabs={[tab]}
-                                workspace={workspaceForSpace(tab.spaceId)}
-                                activeId={
-                                  visible && !resumeGateOpen ? tab.id : -1
-                                }
-                                activeTab={
-                                  visible && !resumeGateOpen ? tab : undefined
-                                }
-                                registerTerminalHandle={registerTerminalHandle}
-                                onSearchReady={handleSearchReady}
-                                onCwd={handleTerminalCwd}
-                                onExit={handleLeafExit}
-                                onFocusLeaf={handleFocusLeaf}
-                                registerEditorHandle={registerEditorHandle}
-                                onEditorDirtyChange={handleEditorDirty}
-                                onEditorCloseTab={handleClose}
-                                registerBrowserHandle={registerBrowserHandle}
-                                onBrowserUrlChange={handleBrowserUrl}
-                                onBrowserTitleChange={handleBrowserTitle}
-                                onBrowserLoadingChange={handleBrowserLoading}
-                                onBrowserActivate={handleBrowserActivate}
-                                getBrowserWorkspaceContext={
-                                  browserWorkspaceContext
-                                }
-                                onAiDiffAccept={(id) =>
-                                  respondToApproval(id, true)
-                                }
-                                onAiDiffReject={(id) =>
-                                  respondToApproval(id, false)
-                                }
-                                onOpenCommitFile={openCommitFileDiffTab}
-                                onGitHistorySearchHandle={getGitHistoryHandleCallback(
-                                  tab.id,
-                                )}
-                                onSetMarkdownView={setMarkdownView}
-                              />
-                            )}
+                            renderTab={(tab, visible) =>
+                              staysAsleep(resumePending, tab) ? (
+                                <SleepingTab
+                                  title={labelFor(tab)}
+                                  onOpen={() => setActiveId(tab.id)}
+                                />
+                              ) : (
+                                <WorkspaceSurface
+                                  tabs={[tab]}
+                                  workspace={workspaceForSpace(tab.spaceId)}
+                                  activeId={
+                                    visible && !resumeGateOpen ? tab.id : -1
+                                  }
+                                  activeTab={
+                                    visible && !resumeGateOpen ? tab : undefined
+                                  }
+                                  registerTerminalHandle={
+                                    registerTerminalHandle
+                                  }
+                                  onSearchReady={handleSearchReady}
+                                  onCwd={handleTerminalCwd}
+                                  onExit={handleLeafExit}
+                                  onFocusLeaf={handleFocusLeaf}
+                                  registerEditorHandle={registerEditorHandle}
+                                  onEditorDirtyChange={handleEditorDirty}
+                                  onEditorCloseTab={handleClose}
+                                  registerBrowserHandle={registerBrowserHandle}
+                                  onBrowserUrlChange={handleBrowserUrl}
+                                  onBrowserTitleChange={handleBrowserTitle}
+                                  onBrowserLoadingChange={handleBrowserLoading}
+                                  onBrowserActivate={handleBrowserActivate}
+                                  getBrowserWorkspaceContext={
+                                    browserWorkspaceContext
+                                  }
+                                  onAiDiffAccept={(id) =>
+                                    respondToApproval(id, true)
+                                  }
+                                  onAiDiffReject={(id) =>
+                                    respondToApproval(id, false)
+                                  }
+                                  onOpenCommitFile={openCommitFileDiffTab}
+                                  onGitHistorySearchHandle={getGitHistoryHandleCallback(
+                                    tab.id,
+                                  )}
+                                  onSetMarkdownView={setMarkdownView}
+                                />
+                              )
+                            }
                           />
                         ) : null}
                         {spacesHydrated && backgroundBrowserTabs.length > 0 ? (
@@ -4731,17 +4829,30 @@ export default function App() {
                 ) : null}
               </main>
 
-              <AgentNotificationsBridge
-                tabs={tabs}
-                spaces={spaceEnvironments}
-                activeId={activeId}
-                onActivate={onActivateAgent}
-                onStarted={handleAgentStarted}
-                onSettled={handleAgentSettled}
-                onExit={handleAgentExited}
-              />
-              <WhisperRuntimeBridge />
-              <GlobalVoiceBridge configured={voiceConfigured} />
+              {__ANBO_REMOTE__ ? (
+                <MirroredAgentAlerts
+                  tabs={tabs}
+                  spaces={spaceEnvironments}
+                  activeId={activeId}
+                  onActivate={onActivateAgent}
+                />
+              ) : (
+                <AgentNotificationsBridge
+                  tabs={tabs}
+                  spaces={spaceEnvironments}
+                  activeId={activeId}
+                  onActivate={onActivateAgent}
+                  onStarted={handleAgentStarted}
+                  onSettled={handleAgentSettled}
+                  onExit={handleAgentExited}
+                />
+              )}
+              {__ANBO_REMOTE__ ? null : (
+                <>
+                  <WhisperRuntimeBridge />
+                  <GlobalVoiceBridge configured={voiceConfigured} />
+                </>
+              )}
               <Toaster position="bottom-right" offset={TOAST_OFFSET} />
               <AnboVoice
                 visible={voiceVisibility.visible && voiceConfigured}
@@ -4832,7 +4943,7 @@ export default function App() {
                 tabs={tabs}
                 onShowTab={showUsageTarget}
                 onPauseSpace={(id) => void handlePauseSpace(id)}
-                onResumeSpace={resumeSpaceTabs}
+                onResumeSpace={handleResumeSpace}
               />
               <PauseSpaceDialog
                 pending={pendingSpacePause}

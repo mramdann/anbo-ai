@@ -209,6 +209,20 @@ describe("usage by workspace", () => {
     });
   });
 
+  it("counts what runs on the computer, not what a device's page opened", () => {
+    const row = (tab: Partial<Tab>) =>
+      buildUsageModel(snapshot, {
+        ...inputs,
+        tabs: tabs.map((own) =>
+          own.id === 1 ? ({ ...own, ...tab } as Tab) : own,
+        ),
+      })
+        .workspaces.find((w) => w.spaceId === "a")
+        ?.rows.find((entry) => entry.key === "leaf:11");
+    expect(row({ cold: true, asleep: false })?.running).toBe(true);
+    expect(row({ cold: false, asleep: true })?.running).toBe(false);
+  });
+
   it("gives a language server to the workspace that holds its folder", () => {
     expect(shop?.rows.find((row) => row.kind === "server")).toMatchObject({
       label: "typescript",

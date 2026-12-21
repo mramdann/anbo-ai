@@ -8,11 +8,21 @@
  */
 // The terminals' styles load with the app, not with the pairing screen.
 import "@xterm/xterm/css/xterm.css";
+import { useAgentUsageStore } from "@/modules/agents/lib/agentUsage";
+import { useCheckpointVersions } from "@/modules/agents/lib/checkpoints";
 import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
+import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
+import { setHostPtyIds, setRemoteForward } from "@/modules/remote/forward";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
+import { useResumeGate } from "@/modules/spaces/lib/resumeGateStore";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import { runtimeTabIdAllocator } from "@/modules/tabs/lib/runtimeId";
+import {
+  retryShell,
+  shellStartError,
+} from "@/modules/terminal/lib/terminalBridge";
 import { toast } from "sonner";
 import { create } from "zustand";
 import {
@@ -20,6 +30,7 @@ import {
   connect,
   type LinkState,
   me,
+  RemoteError,
   type ServerMessage,
 } from "./connection";
 import { deliverEvent, relistenAll } from "./deviceEvents";
@@ -30,10 +41,21 @@ export const useDeviceLink = create<{ link: LinkState }>(() => ({
   link: "connecting",
 }));
 
+type StateOf<S extends { getState: () => unknown }> = ReturnType<S["getState"]>;
+
 type Snapshot = {
+  /** Which start of Anbo's window this is. */
+  boot?: string;
   spaceList?: SpaceMeta[];
   tabs?: unknown[];
+  /** Workspaces that wait for a word before their tabs come back. */
+  waiting?: string[];
+  ptyIds?: Record<number, number | null>;
   stores?: {
+    agent?: Pick<StateOf<typeof useAgentStore>, "sessions">;
+    usage?: Pick<StateOf<typeof useAgentUsageStore>, "byLeaf">;
+    resume?: Pick<StateOf<typeof useAgentResumeStatus>, "status">;
+    checkpoints?: Pick<StateOf<typeof useCheckpointVersions>, "versions">;
     meta?: {
       meta: Record<string, unknown>;
       autoTitles: Record<string, string>;
@@ -87,19 +109,85 @@ function takeTabs(tabs: unknown[] | undefined): void {
   void import("./deviceTabs").then((mirror) => mirror.hostTabsArrived(tabs));
 }
 
+/** The computer's workspaces as they last came. */
+let hostList: SpaceMeta[] = [];
+
 function applySpaces(list: SpaceMeta[] | undefined): void {
   if (!Array.isArray(list)) return;
   setHostSpaces(list);
   const state = useSpaces.getState();
   if (!state.hydrated) return;
-  if (JSON.stringify(state.spaces) === JSON.stringify(list)) return;
-  useSpaces.setState({ spaces: list });
+  const { activeId } = state;
+  const here = (spaces: SpaceMeta[]) => spaces.some((s) => s.id === activeId);
+  // Deleted on the computer while this page showed it. One the computer never
+  // had is this page's own new one, on its way there.
+  const deleted = here(hostList) && !here(list);
+  hostList = list;
+  if (JSON.stringify(state.spaces) !== JSON.stringify(list)) {
+    useSpaces.setState({ spaces: list });
+  }
+  if (deleted && list[0]) state.setActive(list[0].id);
 }
 
-function applySnapshot(raw: unknown): void {
+const taken = new Map<string, string>();
+
+/** Takes a part of Anbo's state, unless it is as it was the last time. */
+function take<T>(name: string, part: T | undefined, apply: (part: T) => void) {
+  if (part === undefined) return;
+  const text = JSON.stringify(part);
+  if (taken.get(name) === text) return;
+  taken.set(name, text);
+  apply(part);
+}
+
+/** The computer's terminals this page tried once more, by pane. */
+const retried = new Map<number, number>();
+
+/** A shell that could not start on the computer when this page asked for it
+ *  runs there by now: the page takes it, once for each start. */
+function retryStarted(ptyIds: Record<number, number | null>): void {
+  for (const [pane, ptyId] of Object.entries(ptyIds)) {
+    const leafId = Number(pane);
+    if (ptyId === null || retried.get(leafId) === ptyId) continue;
+    if (!shellStartError(leafId)) continue;
+    retried.set(leafId, ptyId);
+    retryShell(leafId);
+  }
+}
+
+let boot: string | undefined;
+
+/** False when the page starts over instead. */
+function applySnapshot(raw: unknown): boolean {
   const state = raw as Snapshot | null;
-  if (!state) return;
+  if (!state) return true;
+  // Anbo was started again: other tabs, other ids, maybe a newer version.
+  if (boot !== undefined && state.boot !== boot) {
+    window.location.reload();
+    return false;
+  }
+  boot = state.boot;
   applySpaces(state.spaceList);
+  // Before the tabs, which wake by it.
+  take("waiting", state.waiting, (ids) =>
+    useResumeGate.setState({ pending: new Set(ids) }),
+  );
+  // Anbo watches the agents; a page's own look at their screens would start
+  // from nothing at each reload and call a running agent gone (round 190).
+  take("agent", state.stores?.agent, (part) => useAgentStore.setState(part));
+  take("usage", state.stores?.usage, (part) =>
+    useAgentUsageStore.setState(part),
+  );
+  take("resume", state.stores?.resume, (part) =>
+    useAgentResumeStatus.setState(part),
+  );
+  take("checkpoints", state.stores?.checkpoints, (part) =>
+    useCheckpointVersions.setState(part),
+  );
+  if (state.ptyIds) {
+    setHostPtyIds(state.ptyIds);
+    retryStarted(state.ptyIds);
+  }
   takeTabs(state.tabs);
   const meta = state.stores?.meta;
   if (meta) {
@@ -119,6 +207,7 @@ function applySnapshot(raw: unknown): void {
       hydrated: true,
     });
   }
+  return true;
 }
 
 function failed(error: unknown): void {
@@ -140,6 +229,20 @@ function forwarded<A extends unknown[], R>(
 /** The computer's thread names and scheduled tasks are its own: a change
  *  goes to Anbo, which runs the tasks. */
 function mirrorStores(): void {
+  // What types into an agent's terminal runs in Anbo, next to it.
+  setRemoteForward((method, args) => call(method, args, 120_000));
+  const gate = useResumeGate.getState();
+  useResumeGate.setState({
+    release: (spaceId) => {
+      gate.release(spaceId);
+      // Start fresh closes the sleeping tabs first: Anbo hears that before
+      // it wakes what is left.
+      void import("./deviceTabs")
+        .then((mirror) => mirror.tabsSent())
+        .then(() => call("spaces.resume", [spaceId]))
+        .catch(failed);
+    },
+  });
   const meta = useThreadMeta.getState();
   useThreadMeta.setState({
     hydrate: () => Promise.resolve(),
@@ -174,10 +277,33 @@ function mirrorStores(): void {
   });
 }
 
-function loadState(): void {
-  void call("state.get")
-    .then(applySnapshot)
-    .catch(() => {});
+const ASK_AGAIN_MS = 3_000;
+/** Lines to Anbo so far; what an earlier one still waits for is dropped. */
+let lines = 0;
+
+/**
+ * The line is up: Anbo's state, and then, on a line that came back, what this
+ * page had there. Anbo forgot the page's listeners and terminals if it
+ * counted the page gone. The state comes first: after a restart of Anbo the
+ * page starts over, and an old terminal of it would wake a sleeping agent
+ * nobody resumed (round 190).
+ */
+async function catchUp(): Promise<void> {
+  const line = ++lines;
+  for (;;) {
+    try {
+      const state = await call("state.get");
+      if (line !== lines || !applySnapshot(state)) return;
+      break;
+    } catch (error) {
+      if (error instanceof RemoteError && error.status === 401) return;
+      await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
+      if (line !== lines) return;
+    }
+  }
+  if (line === 1) return;
+  void relistenAll();
+  withPty((pty) => pty.reattachAll());
 }
 
 /**
@@ -204,18 +330,10 @@ export async function startDevice(onUnpaired: () => void): Promise<void> {
     ids.ceiling = info.idBase + info.idBlock;
   }
   mirrorStores();
-  let first = true;
   const onMessage = (message: ServerMessage) => {
     switch (message.type) {
       case "hello":
-        loadState();
-        // Anbo forgot this page's listeners and terminals if it counted
-        // the page gone.
-        if (!first) {
-          void relistenAll();
-          withPty((pty) => pty.reattachAll());
-        }
-        first = false;
+        void catchUp();
         break;
       case "state":
         applySnapshot(message.state);

@@ -242,6 +242,25 @@ fn announce_clients(app: &AppHandle) {
     let _ = app.emit(CLIENTS_EVENT, json!({ "clients": clients() }));
 }
 
+/// Whether Anbo's window listens yet. The server starts before it (1 to 3 s,
+/// longer in a debug build), and what a page asked before then was lost: a
+/// page that came back as Anbo restarted showed its old tabs for good.
+static WINDOW_LISTENS: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+
+pub fn window_listens(app: &AppHandle) {
+    WINDOW_LISTENS.send_replace(true);
+    if !lock(&CLIENTS).is_empty() {
+        announce_clients(app);
+    }
+}
+
+async fn listening(mut state: watch::Receiver<bool>, limit: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(limit, state.wait_for(|on| *on)).await,
+        Ok(Ok(_))
+    )
+}
+
 fn sse(message: &Value) -> Bytes {
     Bytes::from(format!("data: {message}\n\n"))
 }
@@ -795,6 +814,9 @@ async fn call(req: Request<Incoming>, app: &AppHandle, device: &DeviceView) -> R
         .as_u64()
         .unwrap_or(DEFAULT_CALL_MS)
         .clamp(1_000, MAX_CALL_MS);
+    if !listening(WINDOW_LISTENS.subscribe(), Duration::from_millis(wait)).await {
+        return refuse(StatusCode::GATEWAY_TIMEOUT, "Anbo is still starting");
+    }
     let mut answer = Answer::expect();
     if let Err(error) = app.emit(
         REQUEST_EVENT,
@@ -1103,6 +1125,17 @@ mod tests {
         assert_eq!(parse_range("bytes=100-", 100), None);
         assert_eq!(parse_range("items=0-1", 100), None);
         assert_eq!(parse_range("bytes=0-", 0), None);
+    }
+
+    #[tokio::test]
+    async fn a_call_waits_for_the_window_to_listen() {
+        let (window, _) = watch::channel(false);
+        assert!(!listening(window.subscribe(), Duration::from_millis(5)).await);
+        let early = tokio::spawn(listening(window.subscribe(), Duration::from_secs(5)));
+        tokio::task::yield_now().await;
+        window.send_replace(true);
+        assert!(early.await.unwrap());
+        assert!(listening(window.subscribe(), Duration::from_millis(5)).await);
     }
 
     #[test]

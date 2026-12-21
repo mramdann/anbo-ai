@@ -25,17 +25,31 @@ function randomId(): string {
   return `p${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** One id per browser tab, kept across reloads of it. */
-export const clientId: string = (() => {
+const CLIENT_KEY = "anbo-remote-client";
+
+function storedClient(next: string | null): string | null {
   try {
-    const kept = sessionStorage.getItem("anbo-remote-client");
-    if (kept && /^[A-Za-z0-9-]{8,64}$/.test(kept)) return kept;
-    const made = randomId();
-    sessionStorage.setItem("anbo-remote-client", made);
-    return made;
+    const kept = sessionStorage.getItem(CLIENT_KEY);
+    if (next === null) sessionStorage.removeItem(CLIENT_KEY);
+    else sessionStorage.setItem(CLIENT_KEY, next);
+    return kept;
   } catch {
-    return randomId();
+    return null;
   }
+}
+
+/**
+ * One id per browser tab, kept across reloads of it. It is stored only while
+ * the page is away: a duplicated tab copies the storage of a page that is
+ * open, and with the same id each of the two would end the other's stream
+ * whenever its own came back (round 190).
+ */
+export const clientId: string = (() => {
+  const kept = storedClient(null);
+  const id = kept && /^[A-Za-z0-9-]{8,64}$/.test(kept) ? kept : randomId();
+  addEventListener("pagehide", () => storedClient(id));
+  addEventListener("pageshow", () => storedClient(null));
+  return id;
 })();
 
 export class RemoteError extends Error {
@@ -162,9 +176,23 @@ export function connect(
       }
     };
   };
+  // Seen again, or the network is back: not after the next wait, now.
+  const again = () => {
+    if (closed || source?.readyState === EventSource.OPEN) return;
+    window.clearTimeout(retry);
+    source?.close();
+    open();
+  };
+  const shown = () => {
+    if (document.visibilityState === "visible") again();
+  };
+  window.addEventListener("online", again);
+  document.addEventListener("visibilitychange", shown);
   open();
   return () => {
     closed = true;
+    window.removeEventListener("online", again);
+    document.removeEventListener("visibilitychange", shown);
     window.clearTimeout(retry);
     source?.close();
   };

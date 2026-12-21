@@ -1,5 +1,6 @@
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { useLspRuntimeStore } from "@/modules/lsp/lib/runtimeStore";
+import { hostPtyId } from "@/modules/remote/forward";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { ptyIdForLeaf } from "@/modules/terminal/lib/useTerminalSession";
@@ -31,7 +32,7 @@ export function useUsageModel(tabs: readonly Tab[]): UsageModel | null {
     return buildUsageModel(snapshot, {
       spaces,
       tabs,
-      ptyIdForLeaf,
+      ptyIdForLeaf: __ANBO_REMOTE__ ? hostPtyId : ptyIdForLeaf,
       agents,
       servers: Object.values(lspSessions).map((session) => ({
         root: session.root,

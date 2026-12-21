@@ -1,5 +1,7 @@
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
+import type { SpacePauseWork } from "@/modules/spaces/lib/pauseSpace";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import type { ThreadAgentId } from "@/modules/terminal/lib/leafView";
 import type { WorkspaceEnv } from "@/modules/workspace";
 
 /**
@@ -13,7 +15,7 @@ import type { WorkspaceEnv } from "@/modules/workspace";
 export type RemoteThread = {
   leafId: number;
   tabId: number;
-  agent: "claude" | "codex";
+  agent: ThreadAgentId;
   name: string;
   sessionId: string | null;
   accountDir: string | null;
@@ -28,6 +30,15 @@ export type RemoteSpace = {
   root: string | null;
   tabIds: number[];
   threads: RemoteThread[];
+};
+
+/** What a workspace has open that its Delete would end. */
+export type SpaceOpenWork = {
+  /** Terminals with a program running. */
+  busy: number;
+  unsaved: number;
+  /** Its tabs changed while this was looked up. */
+  changed: boolean;
 };
 
 export type RemoteAppHooks = {
@@ -49,6 +60,14 @@ export type RemoteAppHooks = {
       activate: boolean | "if-empty";
     },
   ) => Promise<unknown>;
+  /** Ends a workspace's processes as its Pause does, unasked. */
+  pauseSpace: (id: string) => void;
+  /** Wakes every terminal of a workspace, as its Resume does. */
+  resumeSpace: (id: string) => void;
+  /** What a pause would stop, for the question before it. */
+  pauseWork: (id: string) => Promise<SpacePauseWork>;
+  /** What a Delete would end, for the question before it. */
+  openWork: (id: string) => Promise<SpaceOpenWork>;
   /** Removes a workspace and its tabs, as its Delete does once agreed. */
   removeSpace: (id: string) => void;
 };

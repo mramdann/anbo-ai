@@ -1,3 +1,4 @@
+import { tabSleeps } from "@/modules/spaces/lib/pauseSpace";
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { leafIds } from "@/modules/terminal/lib/panes";
@@ -204,7 +205,7 @@ export function buildUsageModel(
     if (tab.kind === "terminal") {
       const leaves = leafIds((tab as TerminalTab).paneTree);
       leaves.forEach((leafId, index) => {
-        const ptyId = tab.cold ? null : inputs.ptyIdForLeaf(leafId);
+        const ptyId = tabSleeps(tab) ? null : inputs.ptyIdForLeaf(leafId);
         const terminal = ptyId === null ? undefined : terminals.get(ptyId);
         const pids = terminal?.pids ?? [];
         const totals = sum(pids);
@@ -270,13 +271,13 @@ export function buildUsageModel(
       }
       const pids = browserTabs.get(tab.id)?.pids ?? [];
       const totals = sum(pids, (pid) => 1 / (tabsSharing.get(pid) ?? 1));
-      const running = !tab.cold && pids.length > 0;
+      const running = !tabSleeps(tab) && pids.length > 0;
       push(tab.spaceId, {
         key: `tab:${tab.id}`,
         kind: "browser",
         tabId: tab.id,
         label: tab.title || hostOf(tab.url) || tab.url,
-        detail: tab.cold ? "not loaded" : hostOf(tab.url),
+        detail: tabSleeps(tab) ? "not loaded" : hostOf(tab.url),
         memory: totals.memory,
         cpu: totals.cpu,
         processes: totals.processes,

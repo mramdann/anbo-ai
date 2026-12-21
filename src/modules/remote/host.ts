@@ -38,15 +38,21 @@ import { useThreadMeta } from "@/modules/agents/lib/threadMeta";
 import { useAgentResumeStatus } from "@/modules/agents/store/agentResumeStatus";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { configuredAgentLaunchRequest } from "@/modules/agents/lib/launcher";
+import { shouldWarmAgentTabOnReopen } from "@/modules/agents/lib/resume";
 import { runTask } from "@/modules/schedule/scheduler";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
-import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
+import { leafIds } from "@/modules/terminal";
 import {
   ptyIdForLeaf,
   readPromptGhost,
   readTerminalScreen,
 } from "@/modules/terminal/lib/terminalBridge";
+import { staysAsleep } from "@/modules/spaces/lib/resumeGate";
+import {
+  resumePendingFor,
+  useResumeGate,
+} from "@/modules/spaces/lib/resumeGateStore";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import { DEVICE_IDS_FROM } from "@/modules/tabs/lib/runtimeId";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
@@ -60,14 +66,26 @@ import {
 } from "@/modules/terminal/lib/ptySize";
 import type { PtyWireMessage } from "@/modules/terminal/lib/ptyStream";
 import { captureLeafScreen } from "@/modules/terminal/lib/deviceScreen";
+import { startedShell } from "@/modules/terminal/lib/startedShell";
 import {
   disposeSession,
-  whenSessionReady,
+  getTerminalSessionState,
+  leafIdForPty,
+  noteDeviceInput,
+  prepareTerminalAutomationSession,
+  retryShellStart,
+  terminalHasLiveBuffer,
 } from "@/modules/terminal/lib/useTerminalSession";
+import { decodeWindowsPtyInput } from "@/modules/terminal/lib/windowsPtyInput";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { onRemoteAppChange, type RemoteSpace, remoteApp } from "./appHooks";
+import {
+  onRemoteAppChange,
+  type RemoteAppHooks,
+  type RemoteSpace,
+  remoteApp,
+} from "./appHooks";
 import { privateSessionIds, remoteSpaces } from "./threads";
 import { applyTabOps, type TabOp } from "./tabSync";
 import {
@@ -160,6 +178,9 @@ let nextIdBlock = DEVICE_IDS_FROM;
 const TERMINAL_START_MS = 15_000;
 /** How long a device's new tab may take to arrive before its terminal does. */
 const TAB_ARRIVAL_MS = 5_000;
+/** Another one each time Anbo's window loads: tabs and ids are new then, so a
+ *  page that outlived it starts over (remote/device.ts). */
+const BOOT = crypto.randomUUID();
 /** Per page: the leaves whose screens it shows, and what it was sent. */
 const screens = new Map<string, Map<number, string>>();
 let lastState = "";
@@ -221,20 +242,27 @@ export function snapshot() {
     spaces: list,
     spaceList: useSpaces.getState().spaces,
     tabs: remoteApp()?.tabs() ?? [],
+    boot: BOOT,
+    waiting: [...useResumeGate.getState().pending],
     accountDirs: accountDirs(),
     ptyIds: Object.fromEntries(
-      [...leaves].map((leaf) => [leaf, ptyIdForLeaf(leaf)]),
+      (remoteApp()?.tabs() ?? []).flatMap((tab) =>
+        tab.kind === "terminal"
+          ? leafIds(tab.paneTree).map((leaf) => [leaf, ptyIdForLeaf(leaf)])
+          : [],
+      ),
     ),
     stores: {
-      agent: { sessions: only(useAgentStore.getState().sessions, leaves) },
-      usage: { byLeaf: only(useAgentUsageStore.getState().byLeaf, leaves) },
+      // Every agent of the tabs above, whatever its CLI.
+      agent: { sessions: useAgentStore.getState().sessions },
+      usage: { byLeaf: useAgentUsageStore.getState().byLeaf },
       meta: {
         meta: visibleThreadRecords(meta.meta, hidden, leaves),
         autoTitles: visibleThreadRecords(meta.autoTitles, hidden, leaves),
         hydrated: meta.hydrated,
       },
       worktrees: { byLeaf: only(useAgentWorktrees.getState().byLeaf, leaves) },
-      resume: { status: only(useAgentResumeStatus.getState().status, leaves) },
+      resume: { status: useAgentResumeStatus.getState().status },
       checkpoints: { versions: useCheckpointVersions.getState().versions },
       schedule: {
         tasks: tasks.tasks,
@@ -289,6 +317,7 @@ function startFollowing() {
     useCheckpointVersions.subscribe(publishSoon),
     useScheduledTasks.subscribe(publishSoon),
     useSpaces.subscribe(publishSoon),
+    useResumeGate.subscribe(publishSoon),
     onRemoteAppChange(publishSoon),
   ];
   screenTimer = window.setInterval(sendScreens, SCREEN_EVERY_MS);
@@ -420,6 +449,15 @@ async function runCommand(
     throw new Error(`${cmd} works in Anbo on the computer only`);
   }
   if (typeof bytes === "string") {
+    if (cmd === "pty_write") {
+      const leafId = leafIdForPty(Number(headers?.["x-pty-id"]));
+      if (leafId !== null) {
+        noteDeviceInput(
+          leafId,
+          decodeWindowsPtyInput(new TextDecoder().decode(base64ToBytes(bytes))),
+        );
+      }
+    }
     return invoke(cmd, base64ToBytes(bytes), {
       headers: { ...(headers ?? {}) },
     });
@@ -457,8 +495,7 @@ async function runCommand(
   if (cmd === "pty_resize" && typeof given.id === "number") {
     const size = { cols: Number(given.cols), rows: Number(given.rows) };
     if (size.cols > 0 && size.rows > 0) {
-      holdPtySize(given.id, size);
-      tellSize(given.id, size, clientId);
+      sizedByPage(clientId, given.id, size);
     }
   }
   const result = await invoke(cmd, given);
@@ -547,30 +584,53 @@ function eventAction(clientId: string, name: string, params: unknown) {
   }
 }
 
-/** A workspace a device removed goes here too, with its tabs, unless the
- *  computer still has work open in it: its Delete would ask first. */
-async function removeSpace(id: string): Promise<string | null> {
+function runningApp(): RemoteAppHooks {
   const app = remoteApp();
-  if (!app) return "Anbo is still starting";
-  const tabs = app.tabs().filter((tab) => tab.spaceId === id);
-  const leaves = tabs.flatMap((tab) =>
-    tab.kind === "terminal" ? leafIds(tab.paneTree) : [],
-  );
-  const busy = (await Promise.all(leaves.map(leafHasForegroundProcess))).filter(
-    Boolean,
-  ).length;
-  const unsaved = tabs.filter(
-    (tab) => tab.kind === "editor" && tab.dirty,
-  ).length;
-  if (busy > 0 || unsaved > 0) {
-    return `it has ${busy} running terminal(s) and ${unsaved} unsaved file(s) open; close them on the computer first.`;
-  }
-  app.removeSpace(id);
-  return null;
+  if (!app) throw new Error("Anbo is still starting");
+  return app;
 }
 
-/** The device's list of workspaces, made Anbo's: new ones are made here,
- *  changed ones changed, and one gone is removed if nothing runs in it. */
+/** Delete on a device, which has asked the user already. */
+function removeSpace(id: unknown): boolean {
+  const spaceId = String(id);
+  if (useSpaces.getState().spaces.some((space) => space.id === spaceId)) {
+    runningApp().removeSpace(spaceId);
+  }
+  return true;
+}
+
+/** Resume on a device: the workspace's agents come back here, as they do
+ *  when Resume is pressed on the computer, or every terminal of it (`all`),
+ *  as the Task Manager's Resume does. */
+function resumeSpace(id: unknown, all: unknown): boolean {
+  const spaceId = String(id);
+  if (all === true) {
+    runningApp().resumeSpace(spaceId);
+    return true;
+  }
+  useResumeGate.getState().release(spaceId);
+  const app = remoteApp();
+  for (const tab of app?.tabs() ?? []) {
+    if (tab.kind === "terminal" && shouldWarmAgentTabOnReopen(tab, spaceId)) {
+      app?.warmTab(tab.id);
+    }
+  }
+  return true;
+}
+
+/** Pause on a device, which has asked the user already. */
+function pauseSpace(id: unknown): boolean {
+  const spaceId = String(id);
+  if (useSpaces.getState().activeId === spaceId) {
+    throw new Error("That workspace is open on the computer, so it runs on.");
+  }
+  runningApp().pauseSpace(spaceId);
+  return true;
+}
+
+/** The device's list of workspaces, made Anbo's: new ones are made here and
+ *  changed ones changed. One the device does not list stays, as it may be
+ *  newer than the device's list: a Delete comes as its own (removeSpace). */
 async function setSpaces(list: unknown): Promise<SpaceMeta[]> {
   const wanted = (Array.isArray(list) ? list : []).filter(
     (space): space is SpaceMeta =>
@@ -609,17 +669,7 @@ async function setSpaces(list: unknown): Promise<SpaceMeta[]> {
       store.setLayout(space.id, space.layout ?? "free");
     }
   }
-  const keep = new Set(wanted.map((space) => space.id));
-  const problems: string[] = [];
-  for (const space of store.spaces) {
-    if (keep.has(space.id)) continue;
-    const refusal = await removeSpace(space.id);
-    if (refusal) problems.push(`${space.name}: ${refusal}`);
-  }
   useSpaces.getState().reorder(wanted.map((space) => space.id));
-  if (problems.length > 0) {
-    throw new Error(`Kept on the computer. ${problems.join(" ")}`);
-  }
   return useSpaces.getState().spaces;
 }
 
@@ -711,7 +761,20 @@ function tellSize(ptyId: number, size: PtySize, from?: string): void {
   }
 }
 
-onPtySizeTaken((ptyId, size) => tellSize(ptyId, size));
+/** The page that sized a PTY last, while Anbo's window has not since. */
+const sizers = new Map<number, string>();
+
+onPtySizeTaken((ptyId, size) => {
+  sizers.delete(ptyId);
+  tellSize(ptyId, size);
+});
+
+/** A page sizes a PTY: Anbo's window and the other pages follow it. */
+function sizedByPage(clientId: string, ptyId: number, size: PtySize): void {
+  sizers.set(ptyId, clientId);
+  holdPtySize(ptyId, size);
+  tellSize(ptyId, size, clientId);
+}
 
 /**
  * A device shows a terminal of Anbo's: the tab wakes here if it slept, the
@@ -723,16 +786,38 @@ async function attachTerminal(clientId: string, params: unknown) {
   const leafId = Number((params as { leafId?: unknown } | null)?.leafId);
   if (!Number.isSafeInteger(leafId)) throw new Error("No terminal named");
   let tab = tabOfLeaf(leafId);
-  for (let waited = 0; !tab && waited < TAB_ARRIVAL_MS; waited += 100) {
+  // Showing a terminal wakes it, but not one whose workspace waits for the
+  // user's word: a page's own Resume arrives just after.
+  const asleep = () =>
+    staysAsleep(
+      resumePendingFor(
+        useResumeGate.getState().pending,
+        usePreferencesStore.getState().askBeforeResume,
+      ),
+      tab,
+    );
+  for (
+    let waited = 0;
+    (!tab || asleep()) && waited < TAB_ARRIVAL_MS;
+    waited += 100
+  ) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     tab = tabOfLeaf(leafId);
   }
   if (!tab) throw new Error("That terminal is not open in Anbo");
+  if (asleep()) throw new Error("Resume the workspace first");
   if (tab.cold) remoteApp()?.warmTab(tab.id);
-  await whenSessionReady(leafId, TERMINAL_START_MS);
+  await startedShell({
+    state: () => getTerminalSessionState(leafId),
+    retry: () => retryShellStart(leafId),
+    timeoutMs: TERMINAL_START_MS,
+  });
   const ptyId = ptyIdForLeaf(leafId);
   if (ptyId === null) throw new Error("The terminal has not started in Anbo");
   untap(clientId, ptyId);
+  // Anbo's own look at an agent's screen, and the screen sent now, read a
+  // live buffer: a tab only a device has shown never had one (round 190).
+  if (!terminalHasLiveBuffer(leafId)) prepareTerminalAutomationSession(leafId);
   const tap = (wire: PtyWireMessage) => {
     void push(clientId, { type: "pty", id: ptyId, data: wireMessage(wire) });
   };
@@ -755,6 +840,7 @@ async function attachTerminal(clientId: string, params: unknown) {
     text: screen.text,
     since: bytesToBase64(screen.since),
     offset: screen.offset,
+    yours: sizers.get(ptyId) === clientId,
   };
 }
 
@@ -954,6 +1040,18 @@ async function dispatch(request: RemoteRequest): Promise<unknown> {
     case "spaces":
       if (name === "list") return useSpaces.getState().spaces;
       if (name === "set") return setSpaces(request.params);
+      if (name === "resume") {
+        const [id, all] = argsOf(request.params);
+        return resumeSpace(id, all);
+      }
+      if (name === "pause") return pauseSpace(argsOf(request.params)[0]);
+      if (name === "pauseWork") {
+        return runningApp().pauseWork(String(argsOf(request.params)[0]));
+      }
+      if (name === "openWork") {
+        return runningApp().openWork(String(argsOf(request.params)[0]));
+      }
+      if (name === "remove") return removeSpace(argsOf(request.params)[0]);
       throw new Error(`Unknown workspace action ${name}`);
     case "host":
       if (name !== "info") throw new Error(`Unknown host action ${name}`);
@@ -965,6 +1063,15 @@ async function dispatch(request: RemoteRequest): Promise<unknown> {
       if (name === "attach") return attachTerminal(clientId, request.params);
       if (name === "detach") {
         untap(clientId, Number((request.params as { ptyId?: unknown })?.ptyId));
+        return true;
+      }
+      if (name === "used") {
+        const p = (request.params ?? {}) as Record<string, unknown>;
+        const [ptyId, cols, rows] = [p.ptyId, p.cols, p.rows].map(Number);
+        if (!taps.get(clientId)?.has(ptyId) || !(cols > 0 && rows > 0)) {
+          throw new Error("That terminal is not shown on this page");
+        }
+        sizedByPage(clientId, ptyId, { cols, rows });
         return true;
       }
       throw new Error(`Unknown terminal action ${name}`);

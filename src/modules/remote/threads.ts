@@ -1,6 +1,7 @@
 import { collectAgentResumeLeaves } from "@/modules/agents/lib/resume";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { threadAgent } from "@/modules/terminal/lib/leafView";
 import type { RemoteSpace, RemoteThread } from "./appHooks";
 
 /**
@@ -37,8 +38,8 @@ export function remoteSpaces(
     const threads: RemoteThread[] = own.flatMap((tab) => {
       if (tab.kind !== "terminal" || tab.private) return [];
       return collectAgentResumeLeaves(tab.paneTree).flatMap((leaf) => {
+        if (!threadAgent(leaf.resume)) return [];
         const agent = leaf.resume.agent;
-        if (agent !== "claude" && agent !== "codex") return [];
         return [
           {
             leafId: leaf.id,

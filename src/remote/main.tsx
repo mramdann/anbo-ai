@@ -16,15 +16,21 @@ import { PairScreen } from "./PairScreen";
  * taken on the computer's OS and paths: the app reads them as it loads.
  */
 function DeviceApp({ onUnpaired }: { onUnpaired: () => void }) {
-  const [App, setApp] = useState<ComponentType | null>(null);
+  const [parts, setParts] = useState<{
+    App: ComponentType;
+    LinkNotice: ComponentType;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     void (async () => {
       const { startDevice } = await import("./device");
       await startDevice(onUnpaired);
-      const { default: loaded } = await import("@/app/App");
-      if (live) setApp(() => loaded);
+      const [{ default: App }, { LinkNotice }] = await Promise.all([
+        import("@/app/App"),
+        import("./LinkNotice"),
+      ]);
+      if (live) setParts({ App, LinkNotice });
     })().catch((cause: unknown) => {
       if (live)
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -51,14 +57,19 @@ function DeviceApp({ onUnpaired }: { onUnpaired: () => void }) {
       </ThemeProvider>
     );
   }
-  if (!App) {
+  if (!parts) {
     return (
       <div className="grid h-dvh place-items-center bg-background text-sm text-muted-foreground">
         Connecting to Anbo…
       </div>
     );
   }
-  return <App />;
+  return (
+    <>
+      <parts.App />
+      <parts.LinkNotice />
+    </>
+  );
 }
 
 function Root() {

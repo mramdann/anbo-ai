@@ -22,7 +22,7 @@ const agentLeaf = (id: number, agent: string, sessionId: string | null) => ({
 const tab = (fields: Record<string, unknown>) => fields as unknown as Tab;
 
 describe("remoteSpaces", () => {
-  it("lists only the Claude and Codex panes of terminal tabs that are not private", () => {
+  it("lists the panes with a thread in terminal tabs that are not private", () => {
     const tabs = [
       tab({
         id: 1,
@@ -41,7 +41,14 @@ describe("remoteSpaces", () => {
         id: 2,
         spaceId: "a",
         kind: "terminal",
-        paneTree: agentLeaf(20, "gemini", "g"),
+        paneTree: {
+          kind: "split",
+          children: [
+            agentLeaf(20, "kimi", "g"),
+            agentLeaf(21, "opencode", "ses_1"),
+            agentLeaf(22, "antigravity", "s-2"),
+          ],
+        },
       }),
       tab({
         id: 3,
@@ -69,6 +76,8 @@ describe("remoteSpaces", () => {
     ).toEqual([
       [10, "claude", "Fix the parser", "s-1"],
       [11, "codex", "Fix the parser", null],
+      [21, "opencode", "opencode", "ses_1"],
+      [22, "antigravity", "antigravity", "s-2"],
     ]);
     expect(a.tabIds).toEqual([1, 2, 4]);
     expect(a.root).toBe("D:/work/a");

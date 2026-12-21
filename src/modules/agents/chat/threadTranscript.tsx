@@ -16,6 +16,8 @@ export type ThreadProps = {
   /** A fork with no session of its own yet reads the one it came from. */
   forkedFrom?: string | null;
   accountDir: string | null;
+  /** The tab's name, for an agent that does not run now. */
+  tabName?: string;
   cwd: string | null;
   className?: string;
 };

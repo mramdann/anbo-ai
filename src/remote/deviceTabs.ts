@@ -10,6 +10,11 @@ import {
   mirrorHostTabs,
   type TabOp,
 } from "@/modules/remote/tabSync";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import {
+  resumePendingFor,
+  useResumeGate,
+} from "@/modules/spaces/lib/resumeGateStore";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
 import { toast } from "sonner";
@@ -49,7 +54,11 @@ function take(host: Tab[]): void {
   }
   const activeId = hooks.activeId();
   const was = local.find((tab) => tab.id === activeId);
-  const next = mirrorHostTabs(host, local, activeId);
+  const waits = resumePendingFor(
+    useResumeGate.getState().pending,
+    usePreferencesStore.getState().askBeforeResume,
+  );
+  const next = mirrorHostTabs(host, local, activeId, waits);
   const gone = goneLeaves(local, next);
   base = host;
   settling = next;
@@ -114,6 +123,14 @@ function send(): void {
           .catch(() => {});
       }
     });
+}
+
+/** Resolves once Anbo has what this page changed of its tabs, a change made
+ *  just now included. */
+export async function tabsSent(): Promise<void> {
+  do {
+    await new Promise((resolve) => setTimeout(resolve, SEND_WAIT_MS * 2));
+  } while (sending > 0 || sendTimer !== undefined);
 }
 
 /** The page's tabs changed: a change of the user's goes to Anbo. */

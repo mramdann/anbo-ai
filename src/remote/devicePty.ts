@@ -15,6 +15,7 @@ import { PtyInputQueue } from "@/modules/terminal/lib/ptyInputQueue";
 import {
   heldPtySize,
   holdPtySize,
+  onPtySizeTaken,
   type PtySize,
 } from "@/modules/terminal/lib/ptySize";
 import {
@@ -37,6 +38,8 @@ type Attached = {
   since: string;
   /** How far the PTY's output had come when the screen was taken. */
   offset: number;
+  /** This page sized the PTY last, and no other screen has since. */
+  yours: boolean;
 };
 
 type Stream = {
@@ -44,6 +47,9 @@ type Stream = {
   received: number;
   handlers: PtyHandlers;
   sizeTo: (size: PtySize) => void;
+  take: () => void;
+  /** Anbo knows that this page sizes the PTY. */
+  told: boolean;
   ended: boolean;
 };
 
@@ -99,12 +105,27 @@ export function deliverPty(ptyId: number, wire: unknown): void {
 
 /** Another screen gave the PTY its size: this page follows it. */
 export function deliverPtySize(ptyId: number, size: PtySize): void {
-  if (streams.has(ptyId)) holdPtySize(ptyId, size);
+  const stream = streams.get(ptyId);
+  if (!stream) return;
+  stream.told = false;
+  holdPtySize(ptyId, size);
 }
+
+// Anbo hears a resize, but a page used at the size the PTY already has sends
+// none. Without a word both screens would speak for the terminal's focus.
+onPtySizeTaken((ptyId, size) => {
+  const stream = streams.get(ptyId);
+  if (!stream || stream.told) return;
+  stream.told = true;
+  void call("term.used", { ptyId, ...size }).catch(() => {
+    stream.told = false;
+  });
+});
 
 /** The screen as Anbo has it, then the output that came meanwhile. */
 function show(stream: Stream, answer: Attached, again: boolean): void {
   stream.received = answer.offset;
+  stream.told = false;
   holdPtySize(answer.ptyId, { cols: answer.cols, rows: answer.rows });
   stream.sizeTo({ cols: answer.cols, rows: answer.rows });
   const text = `${again ? RESET : ""}${answer.text}`;
@@ -130,6 +151,8 @@ export function reattachAll(): void {
           return;
         }
         show(stream, answer, true);
+        // The screen used last keeps its say over a short cut.
+        if (answer.yours) stream.take();
       })
       .catch(() => {});
   }
@@ -139,6 +162,7 @@ export async function attachDevicePty(
   leafId: number,
   handlers: PtyHandlers,
   sizeTo: (size: PtySize) => void,
+  take: () => void,
 ): Promise<PtySession> {
   const answer = await call<Attached>("term.attach", { leafId }, 30_000);
   const id = answer.ptyId;
@@ -147,6 +171,8 @@ export async function attachDevicePty(
     received: answer.offset,
     handlers,
     sizeTo,
+    take,
+    told: false,
     ended: false,
   };
   streams.set(id, stream);

@@ -61,6 +61,9 @@ type TabBase = {
   spaceId: string;
   /** Restored from disk, not yet activated: rendered as a placeholder, not mounted. */
   cold?: boolean;
+  /** Only on a paired device's page: whether the tab sleeps on the computer,
+   *  whatever it does on the page (tabSleeps). */
+  asleep?: boolean;
   /** Restored from disk; see tabLayoutKey for tabs opened in this launch. */
   layoutKey?: string;
 };

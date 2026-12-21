@@ -16,7 +16,13 @@ export type TabOp =
   | { op: "patch"; tab: Tab };
 
 /** Each screen's own: never sent, never taken. */
-const SCREEN_FIELDS = ["cold", "activeLeafId", "dirty", "layoutKey"] as const;
+const SCREEN_FIELDS = [
+  "cold",
+  "asleep",
+  "activeLeafId",
+  "dirty",
+  "layoutKey",
+] as const;
 
 /** What a terminal's output tells the window that runs it. */
 const OUTPUT_FIELDS = ["title", "cwd"] as const;
@@ -81,6 +87,7 @@ function withoutScreen(tab: Tab): Tab {
   const copy = { ...tab } as Record<string, unknown>;
   delete copy.layoutKey;
   delete copy.cold;
+  delete copy.asleep;
   if (tab.kind === "editor") copy.dirty = false;
   return copy as Tab;
 }
@@ -157,18 +164,29 @@ export function applyTabOps(
 /**
  * Anbo's tabs as a device shows them: what is each screen's own stays the
  * device's. A tab the device has not opened yet sleeps here until it does,
- * but the one in view.
+ * but the one in view. In a workspace that waits for the user's word before
+ * its tabs come back (`waits`), a tab sleeps here exactly while it sleeps in
+ * Anbo: opening the page starts nothing on the computer (round 190). One that
+ * goes to sleep in Anbo (a pause) does so here too, unless it is in view.
+ * `asleep` says which tabs sleep in Anbo, for what tells a running workspace
+ * from a paused one.
  */
 export function mirrorHostTabs(
   host: readonly Tab[],
   local: readonly Tab[],
   activeId: number,
+  waits: ReadonlySet<string> = new Set(),
 ): Tab[] {
   const mine = new Map(local.map((tab) => [tab.id, tab]));
   return host.map((tab) => {
     const own = mine.get(tab.id);
     const next = { ...tab } as Record<string, unknown>;
-    next.cold = tab.id === activeId ? false : (own?.cold ?? true);
+    next.cold = waits.has(tab.spaceId)
+      ? tab.cold === true
+      : tab.id === activeId
+        ? false
+        : (tab.cold === true && own?.asleep === false) || (own?.cold ?? true);
+    next.asleep = tab.cold === true;
     if (own?.layoutKey !== undefined) next.layoutKey = own.layoutKey;
     else delete next.layoutKey;
     if (tab.kind === "editor") {

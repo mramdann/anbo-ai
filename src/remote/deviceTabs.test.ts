@@ -33,6 +33,13 @@ function editor(id: number): EditorTab {
   };
 }
 
+const settings = vi.hoisted(() => ({ askBeforeResume: true }));
+vi.mock("@/modules/settings/preferences", () => ({
+  usePreferencesStore: Object.assign(() => undefined, {
+    getState: () => settings,
+  }),
+}));
+
 const last = (list: Tab[][]): Tab[] | undefined => list[list.length - 1];
 
 /** The computer's tabs: a terminal, an editor and another terminal. */

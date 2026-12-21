@@ -17,6 +17,12 @@ function runsProcesses(tab: Tab): tab is TerminalTab | BrowserTab {
   return tab.kind === "terminal" || (tab.kind === "browser" && !tab.external);
 }
 
+/** Whether nothing of the tab runs. A device's page opens few of the
+ *  computer's tabs itself; what sleeps on the computer is what counts. */
+export function tabSleeps(tab: Tab): boolean {
+  return tab.asleep ?? tab.cold === true;
+}
+
 export function spaceRunState(
   tabs: readonly Tab[],
   spaceId: string,
@@ -24,7 +30,7 @@ export function spaceRunState(
   let paused = false;
   for (const tab of tabs) {
     if (tab.spaceId !== spaceId || !runsProcesses(tab)) continue;
-    if (!tab.cold) return "running";
+    if (!tabSleeps(tab)) return "running";
     paused = true;
   }
   return paused ? "paused" : "idle";

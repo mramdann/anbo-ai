@@ -14,4 +14,5 @@ export { useSpaces } from "./lib/useSpaces";
 export { useSpacesBoot } from "./lib/useSpacesBoot";
 export { authorizeWorkspaceRoot } from "./lib/workspaceAuthorization";
 export { ResumeGate } from "./ResumeGate";
+export { SleepingTab } from "./SleepingTab";
 export { SpaceSwitcher } from "./SpaceSwitcher";

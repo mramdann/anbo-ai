@@ -718,7 +718,7 @@ pub fn run() {
             modules::remote::remote_revoke,
             modules::remote::remote_push,
             modules::remote::remote_set_roots,
-            modules::remote::remote_clients,
+            modules::remote::remote_window_ready,
             anbo::chat::anbo_export_agent_thread,
             anbo::pull_requests::anbo_list_pull_requests,
             anbo::chat::anbo_chat_file,

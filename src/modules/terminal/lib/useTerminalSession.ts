@@ -41,7 +41,9 @@ import {
   type PtySession,
 } from "./pty-bridge";
 import {
+  focusReportHeldBack,
   heldPtySize,
+  isFocusReport,
   onPtySizeHeld,
   ptySizeTaken,
   releasePtySize,
@@ -530,6 +532,16 @@ export function prepareTerminalAutomationSession(leafId: number): boolean {
   return session.hasSlot;
 }
 
+/** Keys a paired device typed into the terminal (round 190), which reach the
+ *  shell without passing this screen: what watches an agent's input hears
+ *  them, and a command or message sent has a live buffer to be read from. */
+export function noteDeviceInput(leafId: number, data: string): void {
+  if (data.includes("\r") && !terminalHasLiveBuffer(leafId)) {
+    prepareTerminalAutomationSession(leafId);
+  }
+  notifyTerminalInput(leafId, data, "user");
+}
+
 /** Whether a live buffer reads the terminal's output now: one bound to it, or
  *  one it let go of and still holds. Without one the shell's marks wait
  *  unread, and a command's end is not seen. */
@@ -896,11 +908,16 @@ function onLeafCommandState(
   }
 }
 
+// What a terminal answers by itself: device attributes, a status or cursor
+// report, a mode, a colour, a terminal's name.
+const TERMINAL_ANSWER = /^\x1b(?:\[[?>=]?[\d;]*(?:[cnR]|\$y)|\](?:4|1\d);|P)/;
+
 /** A terminal another screen sized is used here: it fits its pane again and
- *  gives the PTY its size, which the other screens then follow (round 186). */
+ *  gives the PTY its size, which the other screens then follow (round 186). A
+ *  pane out of view has no size to give (round 190: 12 columns). */
 function takePtySize(leafId: number, s: Session): void {
   const pty = s.pty;
-  if (!pty) return;
+  if (!pty || !s.visibleNow) return;
   const before = heldPtySize(pty.id);
   if (!before || !releasePtySize(pty.id)) return;
   const slot = getSlotForLeaf(leafId);
@@ -912,6 +929,13 @@ function takePtySize(leafId: number, s: Session): void {
     void pty.resize(s.cols, s.rows);
   }
   ptySizeTaken(pty.id, { cols: s.cols, rows: s.rows });
+  // What this screen kept to itself while it followed (focusReportHeldBack).
+  if (
+    slot.term.modes.sendFocusMode &&
+    slot.term.textarea === document.activeElement
+  ) {
+    sendToPty(leafId, s, "\x1b[I");
+  }
 }
 
 onPtySizeHeld((ptyId) => {
@@ -921,7 +945,14 @@ onPtySizeHeld((ptyId) => {
   if (leafId === null || !size || !s) return;
   s.cols = size.cols;
   s.rows = size.rows;
-  getSlotForLeaf(leafId)?.fitAddon.fit();
+  const slot = getLiveSlotForLeaf(leafId);
+  if (!slot) return;
+  // A terminal out of view keeps parsing output too: at its old width the
+  // agent's prompt on it reads broken, and a message is not sent (round 190).
+  if (slot.currentLeafId === leafId) slot.fitAddon.fit();
+  else if (slot.term.cols !== size.cols || slot.term.rows !== size.rows) {
+    slot.term.resize(size.cols, size.rows);
+  }
 });
 
 /** What a paired device's first screen of a leaf is made of (round 186,
@@ -958,9 +989,12 @@ configureRendererPool({
           if (data.includes("\r")) void respawnSession(leafId);
           return;
         }
+        if (s.pty && focusReportHeldBack(s.pty.id, data)) return;
         // What the terminal itself takes in: the user's keys and pastes.
         notifyTerminalInput(leafId, data, "user");
-        takePtySize(leafId, s);
+        if (!TERMINAL_ANSWER.test(data) && !isFocusReport(data)) {
+          takePtySize(leafId, s);
+        }
         if (s.pty) sendToPty(leafId, s, data);
         else queuePendingInput(s, data);
       },
@@ -1204,17 +1238,22 @@ async function openPtyForSession(
   // the leaf: Anbo's window opens it, the page follows it.
   if (__ANBO_REMOTE__) {
     const { attachDevicePty } = await import("@/remote/devicePty");
-    return attachDevicePty(leafId, handlers, (size) => {
-      s.cols = size.cols;
-      s.rows = size.rows;
-      const slot = getSlotForLeaf(leafId);
-      if (
-        slot &&
-        (slot.term.cols !== size.cols || slot.term.rows !== size.rows)
-      ) {
-        slot.term.resize(size.cols, size.rows);
-      }
-    });
+    return attachDevicePty(
+      leafId,
+      handlers,
+      (size) => {
+        s.cols = size.cols;
+        s.rows = size.rows;
+        const slot = getSlotForLeaf(leafId);
+        if (
+          slot &&
+          (slot.term.cols !== size.cols || slot.term.rows !== size.rows)
+        ) {
+          slot.term.resize(size.cols, size.rows);
+        }
+      },
+      () => takePtySize(leafId, s),
+    );
   }
   const pty = await openPty(
     startCols,
@@ -1896,6 +1935,6 @@ setTerminalBridge({
   readPromptGhost,
   writeToSession,
   ptyIdForLeaf,
-});
   spawnError: (leafId) => sessions.get(leafId)?.spawnError ?? null,
   retryShellStart,
+});
