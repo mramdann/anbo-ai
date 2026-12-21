@@ -46,15 +46,20 @@ export const useFreshSessions = create<{
     }),
 }));
 
-/** The command each CLI starts a fresh session with. */
+/**
+ * The command each CLI starts a fresh session with. Codex takes both, but in a
+ * Git folder its /new asks first where to run (0.179), and the message after
+ * it would meet that question.
+ */
 export function clearCommand(agent: string): string {
-  return agent === "codex" || agent === "opencode" ? "/new" : "/clear";
+  return agent === "opencode" ? "/new" : "/clear";
 }
 
 /** Whether the message is that command, alone. */
 export function isClearCommand(agent: string, message: string): boolean {
   const text = message.trim();
-  return agent === "codex" || agent === "opencode"
-    ? text === "/new"
-    : /^\/(clear|reset|new)$/.test(text);
+  if (agent === "opencode") return text === "/new";
+  return (agent === "codex" ? /^\/(clear|new)$/ : /^\/(clear|reset|new)$/).test(
+    text,
+  );
 }

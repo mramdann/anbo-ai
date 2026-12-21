@@ -369,7 +369,8 @@ export async function runTask(
       await sendThreadMessage(
         space.id,
         leaf,
-        launcher.kind === "codex" ? "/new" : "/clear",
+        // Codex's /new asks where to run in a Git folder; its /clear does not.
+        "/clear",
       );
       threadActions()?.followFreshSession(leaf, since);
       await delay(1_500);

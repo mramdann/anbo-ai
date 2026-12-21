@@ -666,8 +666,12 @@ export function ThreadComposer({
     }
   };
 
+  // A second press while Codex's /model goes in would queue another one, which
+  // opens the list again once the first is answered.
+  const underWay = useRef<string | null>(null);
   /** Types one of the CLI's own commands, such as a model switch. */
   const runCommand = (command: string) => {
+    if (underWay.current === command) return;
     if (waiting) {
       setError(
         `${name} is waiting for an answer in the terminal. Answer it first.`,
@@ -675,9 +679,13 @@ export function ThreadComposer({
       return;
     }
     setError(null);
-    void sendThreadMessage(spaceId, leafId, command).catch((caught) =>
-      setError(caught instanceof Error ? caught.message : String(caught)),
-    );
+    underWay.current = command;
+    void sendThreadMessage(spaceId, leafId, command)
+      .catch((caught) =>
+        setError(caught instanceof Error ? caught.message : String(caught)),
+      )
+      // By then the thread has seen the menu, and a press closes it.
+      .finally(() => setTimeout(() => (underWay.current = null), 800));
   };
 
   /** OpenCode's model, picked in its own /models dialog. */

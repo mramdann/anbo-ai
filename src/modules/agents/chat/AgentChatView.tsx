@@ -144,13 +144,12 @@ function useTerminalScreen(
   footer: { model: string; effort?: string } | null;
 } {
   const claude = agent === "claude";
-  const footerOf =
-    agent === "opencode" || agent === "antigravity" ? agent : null;
+  const footerOf = agent === "claude" ? null : agent;
   const [prompt, setPrompt] = useState<TerminalPrompt | null>(null);
   const [mode, setMode] = useState<ClaudeMode | null>(null);
   const [problem, setProblem] = useState<CliProblem | null>(null);
-  // OpenCode's and Antigravity's footers name the model they run now; their
-  // transcripts do not (Antigravity's) or only from the next message.
+  // Their footers name the model they run now; their transcripts do not
+  // (Antigravity's) or only from the next message.
   const [footer, setFooter] = useState<{
     model: string;
     effort?: string;
@@ -1042,7 +1041,7 @@ export default function AgentChatView(props: Props) {
   // The footer is fresher than the transcript, which notes a mode change only
   // with the next message.
   const mode = screen.mode ?? list.mode;
-  // OpenCode's and Antigravity's footers name the model they run now.
+  // Every other CLI's footer names the model it runs now.
   const model = tapped?.liveModel || screen.footer?.model || list.model;
   const effort =
     tapped?.effort || screen.footer?.effort || list.effort || undefined;

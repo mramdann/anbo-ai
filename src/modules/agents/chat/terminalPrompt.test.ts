@@ -228,6 +228,36 @@ describe("cliFooterModel", () => {
     });
   });
 
+  it("reads Codex's model and effort as soon as they change", () => {
+    // Round 190 (R190-44): the thread named the model from before /model until
+    // the next message.
+    const screen = (row: string) =>
+      [
+        "• Model changed to gpt-6-luna high",
+        "─".repeat(40),
+        "› Ask Codex to do anything",
+        "─".repeat(40),
+        row,
+        "  ← for agents · ? for shortcuts",
+      ].join("\n");
+    const read = (row: string) => cliFooterModel(screen(row), "codex");
+    expect(
+      read("  GPT-6-Luna high · D:\\work\\demo · Context 8% used"),
+    ).toEqual({
+      model: "gpt-6-luna",
+      effort: "high",
+    });
+    expect(read("  GPT-6.1-Sol xhigh fast · ~/demo")).toEqual({
+      model: "gpt-6.1-sol",
+      effort: "xhigh",
+    });
+    expect(read("  GPT-6-Astra default · /home/a/demo…")).toEqual({
+      model: "gpt-6-astra",
+    });
+    // Its own list hides the footer: nothing is made up.
+    expect(read("  enter select · esc back")).toBeNull();
+  });
+
   it("reads OpenCode's model under its input, idle and working", () => {
     const idle = [
       '                       ┃  Ask anything… "Fix broken tests"',

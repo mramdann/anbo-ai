@@ -10,7 +10,7 @@
 //! title, and Codex writes a turn into the rollout it belongs to.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::resume;
@@ -23,6 +23,10 @@ const HEAD_BYTES: u64 = 16 * 1024;
 const MAX_CLEARS: usize = 16;
 /// Transcripts of the folder read for that: those written most recently.
 const MAX_HEADS: usize = 32;
+/// The end of a rollout, where its latest records stand.
+const TAIL_BYTES: u64 = 64 * 1024;
+/// How far a rollout's file time may lie behind its latest record.
+const HELD_OPEN_MS: u64 = 12 * 60 * 60 * 1000;
 
 /// The session the pane's agent is in since `/clear`, when a turn that began
 /// at `since_ts` was not in `current`.
@@ -151,6 +155,27 @@ fn cleared_from(path: &Path) -> Option<String> {
         })
 }
 
+/// When a rollout was last written to. Codex 0.179 holds its file open, and
+/// Windows keeps the time of the first write for as long: only the records
+/// themselves say when the turn was.
+fn codex_written_ms(path: &Path) -> Option<u64> {
+    let on_disk = resume::session_activity_ms(path)?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut tail).ok()?;
+    let recorded = String::from_utf8_lossy(&tail)
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let at = line.strip_prefix("{\"timestamp\":\"")?;
+            resume::rfc3339_utc_ms(at.split('"').next()?)
+        });
+    Some(recorded.map_or(on_disk, |at| at.max(on_disk)))
+}
+
 /// Codex names no origin, so the turn has to be in exactly one other rollout
 /// of the folder, and not in the tab's own.
 fn codex(
@@ -161,9 +186,21 @@ fn codex(
     claimed: &HashSet<String>,
 ) -> Option<String> {
     let expected = resume::normalized_cwd(cwd);
+    let files = resume::codex_session_files(sessions);
+    let own = format!("{current}.jsonl");
+    if files.iter().any(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(&own))
+            && codex_written_ms(path).is_some_and(|at| at >= since_ts)
+    }) {
+        return None;
+    }
     let mut found: Option<String> = None;
-    for path in resume::codex_session_files(sessions) {
-        if resume::session_activity_ms(&path).is_none_or(|at| at < since_ts) {
+    for path in files {
+        if resume::session_activity_ms(&path)
+            .is_none_or(|at| at < since_ts.saturating_sub(HELD_OPEN_MS))
+            || codex_written_ms(&path).is_none_or(|at| at < since_ts)
+        {
             continue;
         }
         let Some((id, session_cwd)) = resume::codex_session_meta(&path) else {
@@ -305,5 +342,49 @@ mod tests {
         );
         rollout(A, &cwd, 1);
         assert_eq!(codex(root.path(), &cwd, A, ago(10), &claimed(&[C])), None);
+    }
+
+    /// Codex 0.179 holds its rollout open: the file keeps the time of its
+    /// first write while records go on.
+    #[cfg(windows)]
+    #[test]
+    fn a_codex_rollout_held_open_counts_by_its_latest_record() {
+        let root = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        // The turn began at 11:10:30 on that day, a second after B was made.
+        let since = resume::rfc3339_utc_ms("2026-12-21T11:10:30.000Z").unwrap();
+        let rollout = |id: &str, last: &str| {
+            let path = root.path().join(format!("2026/12/21/rollout-{id}.jsonl"));
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+            let text = format!("{meta}\n{{\"timestamp\":\"{last}\",\"type\":\"event_msg\"}}\n");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            let first = UNIX_EPOCH + Duration::from_millis(since - 1_000);
+            use std::os::windows::fs::FileTimesExt;
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_modified(first)
+                        .set_created(first),
+                )
+                .unwrap();
+        };
+        let before = "2026-12-21T11:09:00.000Z";
+        let during = "2026-12-21T11:10:34.528Z";
+        rollout(A, before);
+        rollout(B, during);
+        let moved = || codex(root.path(), &cwd, A, since, &claimed(&[]));
+        assert_eq!(moved().as_deref(), Some(B));
+        // The turn was in the tab's own: another run in the folder, such as a
+        // `codex exec`, never takes the tab along.
+        rollout(A, during);
+        assert_eq!(moved(), None);
+        rollout(A, before);
+        rollout(B, before);
+        assert_eq!(moved(), None);
     }
 }
