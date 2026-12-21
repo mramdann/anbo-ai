@@ -1897,3 +1897,5 @@ setTerminalBridge({
   writeToSession,
   ptyIdForLeaf,
 });
+  spawnError: (leafId) => sessions.get(leafId)?.spawnError ?? null,
+  retryShellStart,

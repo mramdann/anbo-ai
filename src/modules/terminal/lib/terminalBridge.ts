@@ -1,7 +1,7 @@
 import type { TerminalInputSource } from "./promptInput";
 
 /**
- * The four terminal reads and writes the Threads view uses (round 180). In
+ * The terminal reads and writes the Threads view uses (round 180). In
  * Anbo's window they are the live sessions' own (useTerminalSession
  * registers them); on the remote page, which has no terminals, they read
  * the screens Anbo mirrors there and send keys back to it. Importing this
@@ -16,6 +16,8 @@ export type TerminalBridge = {
     from: TerminalInputSource,
   ) => boolean;
   ptyIdForLeaf: (leafId: number) => number | null;
+  spawnError: (leafId: number) => string | null;
+  retryShellStart: (leafId: number) => boolean;
 };
 
 let bridge: TerminalBridge | null = null;
@@ -47,4 +49,17 @@ export function writeToSession(
 
 export function ptyIdForLeaf(leafId: number): number | null {
   return bridge?.ptyIdForLeaf(leafId) ?? null;
+}
+
+/** Starts again a shell that could not start; false when it did start. */
+export function retryShell(leafId: number): boolean {
+  return bridge?.retryShellStart(leafId) ?? false;
+}
+
+/** Why a leaf's shell could not start, as a sentence, or null when it did. */
+export function shellStartError(leafId: number): string | null {
+  const error = bridge?.spawnError(leafId);
+  return error
+    ? error.replace(/^(?:Error:\s*|resource_\w+:\s*)+/, "").trim()
+    : null;
 }

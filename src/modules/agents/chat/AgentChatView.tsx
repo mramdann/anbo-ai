@@ -9,7 +9,10 @@ import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
 import { REMOTE_SCREEN_EVENT, remoteForward } from "@/modules/remote/forward";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
-import { readTerminalScreen } from "@/modules/terminal/lib/terminalBridge";
+import {
+  readTerminalScreen,
+  shellStartError,
+} from "@/modules/terminal/lib/terminalBridge";
 import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
   ComputerTerminal01Icon,
@@ -605,25 +608,30 @@ function ThreadHeader({
 
 /** How long a tab may show no agent before the thread says none runs. */
 const START_GRACE_MS = 12_000;
+/** The same for one that ran here a moment ago: it quit. */
 
 function NotRunning({
-/** The same for one that ran here a moment ago: it quit. */
 const QUIT_GRACE_MS = 1_500;
+  leafId,
   name,
   onShowTerminal,
   onResume,
-  leafId,
 }: {
+  leafId: number;
   name: string;
   onShowTerminal: () => void;
   /** Present when the session is known: its CLI's own resume. */
-  leafId: number;
   onResume?: () => void;
+  // The reason stands in the terminal, which a thread does not show.
+  const error = shellStartError(leafId);
 }) {
   return (
     <div className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-chrome text-muted-foreground">
       <span className="min-w-0 flex-1">
-        {name} is not running in this tab. Its conversation stays here;
+        {error
+          ? `${name}'s terminal could not start: ${error}`
+          : `${name} is not running in this tab.`}{" "}
+        Its conversation stays here;
         {onResume
           ? " resume it to go on where it stopped."
           : " start it again from the terminal, or open a new one from Launch."}
@@ -670,7 +678,11 @@ function EmptyState({
     <div className="flex flex-col items-center gap-2 py-16 text-center text-chrome text-muted-foreground">
       <AgentIcon agent={agent} size={22} />
       {offline ? (
-        <span>No messages, and {name} is not running in this tab.</span>
+        <span>
+          {load === "loading"
+            ? `${name}'s conversation shows here once its terminal runs.`
+            : `No messages, and ${name} is not running in this tab.`}
+        </span>
       ) : load === "loading" ? (
         <span>Reading {name}'s conversation…</span>
       ) : quiet ? (
@@ -835,6 +847,7 @@ export default function AgentChatView(props: Props) {
   );
   // A tab whose agent was not started again, or whose agent quit.
   const resuming = useAgentResumeStatus((s) => s.status[leafId] === "resuming");
+  const ran = useRef(false);
   const [graceOver, setGraceOver] = useState(false);
   useEffect(() => {
     if (session) {
@@ -853,7 +866,6 @@ export default function AgentChatView(props: Props) {
     ? "Not running"
     : attention
       ? "Needs you"
-  const ran = useRef(false);
       : working
         ? "Working"
         : session?.status === "waiting"
@@ -1560,6 +1572,7 @@ export default function AgentChatView(props: Props) {
                   name={name}
                   prompt={prompt}
                   pending={pending}
+                  leafId={leafId}
                   mode={mode}
                   onShowTerminal={showTerminal}
                 />

@@ -270,6 +270,8 @@ import {
   captureDomVoiceTarget,
   failedVoiceInsert,
   GlobalVoiceBridge,
+import { threadAgent } from "@/modules/terminal/lib/leafView";
+import { startedShell } from "@/modules/terminal/lib/startedShell";
   successfulVoiceInsert,
   useVoiceVisibility,
   type VoiceTarget,
@@ -1533,8 +1535,15 @@ export default function App() {
           const mcpConfigured = await mcpReady;
           const pauseToast = `agent-resume-${leaf.id}`;
           const admission = await admitAgentResume({
-            admit: () =>
-              invoke("resource_admit_agent", {
+            // The shell first: an agent admitted beside a shell the guard
+            // refused would hold the very memory that shell waits for.
+            admit: async () => {
+              await startedShell({
+                state: () => getTerminalSessionState(leaf.id),
+                retry: () => retryShellStart(leaf.id),
+                timeoutMs: 15_000,
+              });
+              await invoke("resource_admit_agent", {
                 agent: leaf.resume.agent,
                 count: 1,
               });
