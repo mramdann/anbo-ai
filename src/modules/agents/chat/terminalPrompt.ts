@@ -48,7 +48,7 @@ const ROWS_BELOW = 6;
 const MARKER = /^[❯›▶>]\s*/;
 const OPTION = /^(?:[❯›▶>]\s*)?(\d{1,2})[.)]\s+(.+?)\s*$/;
 const TICK = /^\[([ ✔✓xX])\]\s+/;
-const BORDER = /^[─━═╭╮╰╯┌┐└┘├┤┬┴┼\s-]+$/;
+const BORDER = /^[─━═▔▁╭╮╰╯┌┐└┘├┤┬┴┼\s-]+$/;
 /** The rule over a composer. */
 const RULED = /^[─━]{8,}$/;
 /** The dashed line Claude draws around a file it is about to write. */
@@ -174,7 +174,9 @@ function linesAbove(rows: string[], from: number, most: number): string[] {
  * none: options with one of them marked.
  */
 export function parseTerminalPrompt(screen: string): TerminalPrompt | null {
-  const rows = screen.split("\n").slice(-SEARCH_ROWS);
+  // The end of the text: a menu at the top of a tall terminal has empty rows
+  // under it, or rows its CLI filled with spaces.
+  const rows = screen.trimEnd().split("\n").slice(-SEARCH_ROWS);
   return (
     parseButtons(rows) ??
     parseSubmit(rows) ??

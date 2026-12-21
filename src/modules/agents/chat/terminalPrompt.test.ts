@@ -452,14 +452,26 @@ describe("the questions of Claude Code 2.1.353, Antigravity 1.6 and OpenCode 2.6
     expect(prompt?.options).toHaveLength(11);
     expect(prompt?.options[0].label).toBe("✔ auto (400k tokens)");
     expect(prompt?.selected).toBe(10);
-    // The marker on that very value.
-    const back = parseTerminalPrompt(
-      screen
-        .replace("  ❯   1m", "      1m")
-        .replace("    ✔ auto", "  ❯ ✔ auto"),
+    // The marker on that very value, as the list opens.
+    const opened = parseTerminalPrompt(
+      agentScreens.claudeSettingInUse.join("\n"),
     );
-    expect(back?.options).toHaveLength(11);
-    expect(back?.selected).toBe(0);
+    expect(opened?.title).toBe("Auto-compact window");
+    expect(opened?.options).toHaveLength(11);
+    expect(opened?.selected).toBe(0);
+  });
+
+  it("finds a menu at the top of a tall terminal, padded rows under it", () => {
+    const padding = Array.from({ length: 40 }, () => "      ");
+    for (const rows of [
+      agentScreens.claudeSettingInUse,
+      agentScreens.claudeTrust,
+    ]) {
+      const screen = rows.join("\n");
+      const prompt = parseTerminalPrompt([screen, ...padding].join("\n"));
+      expect(prompt).not.toBeNull();
+      expect(prompt).toEqual(parseTerminalPrompt(screen));
+    }
   });
 
   it("leaves composers, offers and lists being typed into alone", () => {

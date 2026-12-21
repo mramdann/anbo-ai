@@ -367,7 +367,8 @@ export function readTerminalScreen(
   for (let index = first; index < buffer.length; index++) {
     rows.push(buffer.getLine(index)?.translateToString(true) ?? "");
   }
-  while (rows.length && rows[rows.length - 1] === "") rows.pop();
+  // Claude fills the empty rows under its dialogs with spaces.
+  while (rows.length && !rows[rows.length - 1].trim()) rows.pop();
   markChoice(
     rows,
     (row, column) => {

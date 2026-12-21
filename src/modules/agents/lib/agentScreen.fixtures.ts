@@ -1681,6 +1681,29 @@ const claudeSettingValues = [
   "  ↑/↓ to navigate · enter to select · esc to go back",
 ];
 
+/** The same list as it opens, the marker on the value in use, under a notice
+ *  of Claude's own and its rule (Dec 22). */
+const claudeSettingInUse = [
+  "  ✉ You've got mail · a letter from the Claude Code team · /letter to open",
+  "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+  "  Auto-compact window",
+  "  Applies to Haiku 5.5. Larger sizes use more tokens, especially when resuming long sessions.",
+  "",
+  "  ❯ ✔ auto (400k tokens)",
+  "      100k tokens",
+  "      200k tokens",
+  "      300k tokens",
+  "      400k tokens",
+  "      500k tokens",
+  "      600k tokens",
+  "      700k tokens",
+  "      800k tokens",
+  "      900k tokens",
+  "      1m tokens",
+  "",
+  "  ↑/↓ to navigate · enter to select · esc to go back",
+];
+
 export const agentScreens = {
   claudeTrust,
   claudeIdleAuto,
@@ -1749,4 +1772,5 @@ export const agentScreens = {
   opencodeQuestionTyping,
   opencodeQuestionSubmit,
   claudeSettingValues,
+  claudeSettingInUse,
 };
