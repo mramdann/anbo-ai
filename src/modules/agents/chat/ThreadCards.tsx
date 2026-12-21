@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { readTerminalScreen } from "@/modules/terminal/lib/terminalBridge";
 import {
   AlertCircleIcon,
   ArrowDown01Icon,
@@ -12,7 +13,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type {
   ChatItem,
   QuestionMeta,
@@ -22,6 +23,7 @@ import type {
 import {
   cancelKey,
   isPermissionPrompt,
+  isStartupPrompt,
   optionKey,
   type TerminalPrompt,
 } from "./terminalPrompt";
@@ -29,6 +31,9 @@ import {
   answerQuestion,
   answerTerminalPrompt,
   cancelTerminalPrompt,
+  NEXT_QUESTION,
+  pressScreenKey,
+  type ScreenKey,
 } from "./threadInput";
 
 export function TodoCard({ todos }: { todos: TodoMeta }) {
@@ -117,12 +122,15 @@ export function QuestionCard({
   name,
   item,
   meta,
+  prompt,
   onShowTerminal,
 }: {
   leafId: number;
   name: string;
   item: ChatItem;
   meta: QuestionMeta;
+  /** The same question as its terminal shows it. */
+  prompt: TerminalPrompt | null;
   onShowTerminal: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -138,16 +146,20 @@ export function QuestionCard({
     !!first &&
     !first.multiSelect &&
     first.options.length > 0;
-  const pick = async (index: number) => {
+  const own = prompt?.options.find((option) => option.own);
+  const pick = async (index: number, text?: string) => {
     if (busy || !first) return;
     setBusy(true);
     setFailed(false);
-    const ok = await answerQuestion(
-      leafId,
-      first.question,
-      first.options.map((choice) => choice.label),
-      index,
-    );
+    const ok =
+      prompt && text !== undefined
+        ? await answerTerminalPrompt(leafId, prompt, index, text)
+        : await answerQuestion(
+            leafId,
+            first.question,
+            first.options.map((choice) => choice.label),
+            index,
+          );
     if (!ok) {
       setBusy(false);
       setFailed(true);
@@ -211,6 +223,12 @@ export function QuestionCard({
                   </span>
                 </button>
               ))}
+              {own ? (
+                <OwnAnswer
+                  disabled={busy}
+                  onSend={(text) => void pick(own.index, text)}
+                />
+              ) : null}
             </div>
           ) : null}
           {failed || !simple ? (
@@ -222,7 +240,7 @@ export function QuestionCard({
               </span>
               <TerminalButton onClick={onShowTerminal} />
             </div>
-          ) : (
+          ) : own ? null : (
             <span className="text-note text-muted-foreground">
               Or type another answer in the terminal.
             </span>
@@ -233,19 +251,51 @@ export function QuestionCard({
   );
 }
 
-/**
- * A menu the agent shows in its terminal (a tool permission, a folder trust
- * question, an update offer, a model picker), with its own options as
- * buttons. For a permission it also names the tool call that waits, as the
- * transcript has it.
- */
+/** The field for an answer that is not among the options. */
+function OwnAnswer({
+  disabled,
+  label = "Your own answer",
+  onSend,
+}: {
+  disabled: boolean;
+  label?: string;
+  onSend: (text: string) => void;
+}) {
+  const [text, setText] = useState("");
+  const send = (event: FormEvent) => {
+    event.preventDefault();
+    if (disabled || !text.trim()) return;
+    onSend(text);
+    setText("");
+  };
+  return (
+    <form onSubmit={send} className="flex min-w-0 flex-1 items-center gap-1">
+      <input
+        value={text}
+        disabled={disabled}
+        aria-label={label}
+        placeholder={label}
+        onChange={(event) => setText(event.target.value)}
+        className="h-8 min-w-0 flex-1 rounded-md border border-border/60 bg-background/60 px-2.5 text-body text-foreground placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none disabled:opacity-60"
+      />
+      <button
+        type="submit"
+        disabled={disabled || !text.trim()}
+        className="h-8 shrink-0 rounded-md border border-border/70 px-2.5 text-chrome text-foreground hover:bg-accent disabled:opacity-40"
+      >
+        Send
+      </button>
+    </form>
+  );
+}
+
 /** What an option lets the agent do from then on, if more than this once. */
 export function optionWarning(label: string, name: string): string | null {
   const text = label.toLowerCase();
   if (/bypass|skip (all )?permissions|dangerously/.test(text))
     return `${name} will run everything without asking.`;
   if (
-    /don.t ask again|always allow|allow all|for (the rest of )?(this|the) session|auto-accept|accept edits/.test(
+    /don.t ask again|always allow|allow always|allow all|for (the rest of )?(this|the) session|auto-accept|accept edits/.test(
       text,
     )
   )
@@ -269,6 +319,12 @@ function whyAsked(mode: string | undefined, name: string): string {
   }
 }
 
+/**
+ * A menu the agent shows in its terminal (a tool permission, a folder trust
+ * question, an update offer, a model picker, a checklist), with its own
+ * options as buttons. For a permission it also names the tool call that
+ * waits, as the transcript has it.
+ */
 export function PromptCard({
   leafId,
   name,
@@ -289,32 +345,51 @@ export function PromptCard({
   const [why, setWhy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const key = `${prompt.title}|${prompt.options.map((option) => option.label).join("|")}`;
+  const settling = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const key = `${prompt.title}|${prompt.across ? "" : prompt.context.join("|")}|${prompt.options.map((option) => option.label).join("|")}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new menu starts clean
   useEffect(() => {
+    clearTimeout(settling.current);
     setBusy(false);
     setFailed(false);
   }, [key]);
   const permission = isPermissionPrompt(prompt);
+  const checklist = prompt.options.some((one) => one.checked !== undefined);
   // A running subagent asks through its parent's terminal: name it.
   const subagent =
     permission && pending?.meta?.kind === "subagent"
       ? (pending.meta as SubagentMeta)
       : null;
   const tool = permission && !subagent ? pending : null;
-  const pick = async (index: number) => {
+  useEffect(() => () => clearTimeout(settling.current), []);
+  /** Lets the card go on, unless its menu has changed by then. */
+  const settle = (after: number, missed: boolean) => {
+    clearTimeout(settling.current);
+    settling.current = setTimeout(() => {
+      setBusy(false);
+      setFailed(missed);
+    }, after);
+  };
+  const pick = async (index: number, own?: string) => {
     if (busy) return;
+    if (prompt.options[index]?.own && own === undefined) return;
     setBusy(true);
     setFailed(false);
-    const ok = await answerTerminalPrompt(leafId, prompt, index);
-    if (!ok) {
-      setBusy(false);
-      setFailed(true);
-    }
+    const done = await answerTerminalPrompt(leafId, prompt, index, own).catch(
+      () => false,
+    );
+    // A checklist stays for the next tick; another menu goes, unless the
+    // next one is just like it. A menu that has changed is read again soon.
+    if (done) settle(checklist ? 0 : ANSWER_SHOWS_MS, false);
+    else settle(MENU_READ_MS, true);
   };
   // A menu whose footer offers Esc (a model list, an update offer) closes
   // from the card too; a permission question is answered, not closed.
-  const closable = !permission && !!prompt.escape;
+  const closable =
+    !permission &&
+    !!prompt.escape &&
+    !isStartupPrompt(prompt) &&
+    !prompt.options.some((option) => option.label === "Cancel");
   const close = async () => {
     if (busy) return;
     setBusy(true);
@@ -343,6 +418,12 @@ export function PromptCard({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [prompt.options.length, closable]);
+  // It still stands there, and the answer did not get in: its own screen and
+  // keys can.
+  if (failed)
+    return (
+      <ScreenCard leafId={leafId} name={name} onShowTerminal={onShowTerminal} />
+    );
   return (
     <div className="rounded-lg border border-primary/40 bg-primary/5 px-3 py-2.5">
       <div className="flex items-start gap-2">
@@ -394,51 +475,84 @@ export function PromptCard({
             ) : null}
           </div>
           <div className="flex flex-col gap-1">
-            {prompt.options.map((option) => (
-              <button
-                key={option.index}
-                type="button"
-                disabled={busy}
-                onClick={() => void pick(option.index)}
-                className={cn(
-                  "flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1.5 text-left disabled:opacity-60",
-                  option.index === prompt.selected
-                    ? "border-primary/50 bg-primary/10 hover:bg-primary/15"
-                    : "border-border/60 bg-background/60 hover:border-primary/50 hover:bg-accent/60",
-                )}
-              >
-                <span className="mt-px font-mono text-note text-muted-foreground">
-                  {option.index + 1}
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-body text-foreground">
-                    {option.label}
+            {prompt.options.map((option) =>
+              option.own ? (
+                <OwnAnswer
+                  key={option.index}
+                  disabled={busy}
+                  onSend={(text) => void pick(option.index, text)}
+                />
+              ) : (
+                <button
+                  key={option.index}
+                  type="button"
+                  aria-pressed={option.checked}
+                  disabled={busy}
+                  onClick={() => void pick(option.index)}
+                  className={cn(
+                    "flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1.5 text-left disabled:opacity-60",
+                    option.index === prompt.selected
+                      ? "border-primary/50 bg-primary/10 hover:bg-primary/15"
+                      : "border-border/60 bg-background/60 hover:border-primary/50 hover:bg-accent/60",
+                  )}
+                >
+                  <span className="mt-px font-mono text-note text-muted-foreground">
+                    {option.index + 1}
                   </span>
-                  {option.detail ? (
-                    <span className="text-chrome text-muted-foreground">
-                      {option.detail}
+                  {option.checked === undefined ? null : (
+                    <span
+                      className={cn(
+                        "mt-1 flex size-3.5 shrink-0 items-center justify-center rounded-sm border",
+                        option.checked
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border",
+                      )}
+                    >
+                      {option.checked ? (
+                        <HugeiconsIcon icon={Tick02Icon} size={11} />
+                      ) : null}
                     </span>
-                  ) : null}
-                  {permission && optionWarning(option.label, name) ? (
-                    <span className="text-note text-amber-500">
-                      {optionWarning(option.label, name)}
+                  )}
+                  <span className="flex min-w-0 flex-col">
+                    <span className="text-body text-foreground">
+                      {option.label}
                     </span>
-                  ) : null}
-                </span>
-              </button>
-            ))}
+                    {option.detail ? (
+                      <span className="text-chrome text-muted-foreground">
+                        {option.detail}
+                      </span>
+                    ) : null}
+                    {permission && optionWarning(option.label, name) ? (
+                      <span className="text-note text-amber-500">
+                        {optionWarning(option.label, name)}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              ),
+            )}
           </div>
           <div className="flex items-center gap-2 text-note text-muted-foreground">
             <span className="min-w-0 flex-1">
-              {failed
-                ? `${name}'s terminal shows something else now. Answer it there.`
+              {checklist
+                ? "Keys 1 to 9 tick. Answered in the terminal."
                 : permission
                   ? "Keys 1 to 9 pick. To say no and what to do instead, type it below."
                   : closable
                     ? `Keys 1 to 9 pick, Esc ${prompt.escape === "skip" ? "skips" : "closes"}. Answered in the terminal.`
                     : "Keys 1 to 9 pick. Answered in the terminal."}
             </span>
-            {closable && !failed ? (
+            {checklist && prompt.tabs ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void pick(NEXT_QUESTION)}
+                className="shrink-0 rounded-md bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                Next
+              </button>
+            ) : null}
+            {closable ? (
               <button
                 type="button"
                 disabled={busy}
@@ -448,23 +562,24 @@ export function PromptCard({
                 {prompt.escape === "skip" ? "Skip" : "Cancel"}
               </button>
             ) : null}
-            {failed ? (
-              <TerminalButton onClick={onShowTerminal} />
-            ) : (
-              <button
-                type="button"
-                onClick={onShowTerminal}
-                className="shrink-0 underline-offset-2 hover:text-foreground hover:underline"
-              >
-                Show terminal
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onShowTerminal}
+              className="shrink-0 underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Show terminal
+            </button>
           </div>
         </div>
       </div>
     </div>
   );
 }
+
+/** How long an answered menu may take to leave the screen. */
+const ANSWER_SHOWS_MS = 3_000;
+/** By when the thread has read a menu that took another's place. */
+const MENU_READ_MS = 900;
 
 function TerminalButton({ onClick }: { onClick: () => void }) {
   return (
@@ -479,26 +594,81 @@ function TerminalButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** The agent waits for something only its terminal shows, such as a
- *  permission prompt. */
-export function AttentionBanner({
+const KEYS: [ScreenKey, string][] = [
+  ["up", "↑"],
+  ["down", "↓"],
+  ["left", "←"],
+  ["right", "→"],
+  ["space", "Space"],
+  ["tab", "Tab"],
+  ["enter", "Enter"],
+  ["esc", "Esc"],
+];
+
+/** The end of a terminal's screen, its runs of empty rows as one. */
+function screenEnd(leafId: number): string {
+  return (readTerminalScreen(leafId, 48) ?? "")
+    .split("\n")
+    .filter((row, at, rows) => row.trim() || rows[at - 1]?.trim())
+    .slice(-24)
+    .join("\n");
+}
+
+/** The agent waits on a screen the thread has no card for: the screen itself,
+ *  with the keys that answer it. */
+export function ScreenCard({
+  leafId,
   name,
   onShowTerminal,
 }: {
+  leafId: number;
   name: string;
   onShowTerminal: () => void;
 }) {
+  const [screen, setScreen] = useState(() => screenEnd(leafId));
+  useEffect(() => {
+    const timer = setInterval(() => setScreen(screenEnd(leafId)), 400);
+    return () => clearInterval(timer);
+  }, [leafId]);
+  const press = (key: ScreenKey | null, text?: string) =>
+    void pressScreenKey(leafId, key, text)
+      .catch(() => false)
+      .then(() => setScreen(screenEnd(leafId)));
   return (
-    <div className="flex items-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-3 py-2 text-chrome">
-      <HugeiconsIcon
-        icon={AlertCircleIcon}
-        size={14}
-        className="shrink-0 text-primary"
+    <div className="flex flex-col gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2.5">
+      <div className="flex items-center gap-2 text-chrome">
+        <HugeiconsIcon
+          icon={AlertCircleIcon}
+          size={14}
+          className="shrink-0 text-primary"
+        />
+        <span className="min-w-0 flex-1">
+          {name} is waiting for you. This is its screen; answer with the keys
+          below.
+        </span>
+        <TerminalButton onClick={onShowTerminal} />
+      </div>
+      <pre className="panel-scrollbar max-h-72 overflow-auto rounded-md border border-border/60 bg-muted/30 px-2 py-1.5 font-mono text-foreground/90 text-note">
+        {screen}
+      </pre>
+      <div className="flex flex-wrap items-center gap-1">
+        {KEYS.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-label={`Press ${key}`}
+            onClick={() => press(key)}
+            className="h-8 min-w-8 rounded-md border border-border/70 bg-background/60 px-2 text-chrome text-foreground hover:bg-accent"
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <OwnAnswer
+        disabled={false}
+        label="Text to type there, then press Enter above"
+        onSend={(text) => press(null, text)}
       />
-      <span className="min-w-0 flex-1">
-        {name} is waiting for you in the terminal.
-      </span>
-      <TerminalButton onClick={onShowTerminal} />
     </div>
   );
 }

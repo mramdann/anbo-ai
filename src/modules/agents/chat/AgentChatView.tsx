@@ -33,6 +33,7 @@ import {
   type ThreadMenuTarget,
 } from "../components/ThreadMenus";
 import { AgentIcon } from "../lib/agentIcon";
+import { readAgentScreen } from "../lib/agentScreenClassifier";
 import {
   type AgentUsage,
   formatTokens,
@@ -59,12 +60,7 @@ import {
 import { useFreshSessions } from "./freshSession";
 import { effortLabel, useModelName } from "./modelChoices";
 import { startSideChat } from "./sideChat";
-import {
-  AttentionBanner,
-  PromptCard,
-  QuestionCard,
-  TodoCard,
-} from "./ThreadCards";
+import { PromptCard, QuestionCard, ScreenCard, TodoCard } from "./ThreadCards";
 import { ThreadComposer } from "./ThreadComposer";
 import { EarlierSessions } from "./ThreadEarlier";
 import { revealItem, ThreadFindBar, ThreadRail } from "./ThreadNav";
@@ -93,7 +89,7 @@ import {
   declineOption,
   isModelPrompt,
   isPermissionPrompt,
-  samePrompt,
+  sameState,
   type TerminalPrompt,
 } from "./terminalPrompt";
 import {
@@ -178,12 +174,7 @@ function useTerminalScreen(
       }
       const next = terminalPromptOf(leafId);
       setPrompt((previous) =>
-        previous &&
-        next &&
-        samePrompt(previous, next) &&
-        previous.selected === next.selected
-          ? previous
-          : next,
+        previous && next && sameState(previous, next) ? previous : next,
       );
       if (claude) {
         const shown = claudeModeOf(leafId);
@@ -195,6 +186,66 @@ function useTerminalScreen(
     return () => clearInterval(timer);
   }, [leafId, active, claude, agent, footerOf]);
   return { prompt, mode, problem, footer };
+}
+
+/** How long a screen nothing here can read stands still before it shows in
+ *  the thread: an agent at work or starting up keeps drawing. */
+const STUCK_MS = 8_000;
+/** The same once the agent has been ready: a command opened that screen. */
+const OPENED_MS = 2_500;
+/** An agent known to wait, whose question has not been read by now. */
+const UNREAD_MS = 1_200;
+
+/** Whether the agent stands on a screen the thread has no card for. */
+function useStuckScreen(
+  leafId: number,
+  agent: ThreadAgent,
+  running: boolean,
+  attention: boolean,
+  working: boolean,
+): boolean {
+  const [stuck, setStuck] = useState(false);
+  const last = useRef({ screen: "", since: 0, known: false, stuck: false });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another run starts over
+  useEffect(() => {
+    last.current = {
+      screen: "",
+      since: Date.now(),
+      known: false,
+      stuck: false,
+    };
+    setStuck(false);
+  }, [leafId, running]);
+  useEffect(() => {
+    if (!running) return;
+    const read = () => {
+      const now = last.current;
+      const screen = readTerminalScreen(leafId, 64) ?? "";
+      const { state } = readAgentScreen(agent, screen);
+      const asks = attention || state === "attention";
+      now.known ||= state !== null;
+      // Before the agent draws, the screen holds the shell's line alone.
+      const drawn = screen.split("\n").filter((row) => row.trim()).length > 3;
+      const readable = asks
+        ? !!terminalPromptOf(leafId)
+        : state !== null || !(drawn || now.known);
+      if (readable || (!now.stuck && !asks && screen !== now.screen))
+        now.since = Date.now();
+      now.screen = screen;
+      const wait = asks
+        ? UNREAD_MS
+        : now.known && !working
+          ? OPENED_MS
+          : STUCK_MS;
+      // Once it shows, it stays while keys are pressed there.
+      now.stuck = !readable && (now.stuck || Date.now() - now.since >= wait);
+      setStuck(now.stuck);
+    };
+    read();
+    const timer = setInterval(read, 600);
+    return () => clearInterval(timer);
+  }, [leafId, agent, running, attention, working]);
+  return stuck;
 }
 
 /** How often the terminal is read for the work in progress. */
@@ -1034,7 +1085,12 @@ export default function AgentChatView(props: Props) {
         : Math.max(0, Math.min(prompts.length - 1, at + by));
     reveal(prompts[next].id);
   };
-  const screen = useTerminalScreen(leafId, attention || !working, agent);
+  const stuck = useStuckScreen(leafId, agent, !!session, attention, working);
+  const screen = useTerminalScreen(
+    leafId,
+    attention || !working || stuck,
+    agent,
+  );
   const liveTail = useLiveTail(leafId, working);
   const problem = screen.problem;
   const prompt = screen.prompt;
@@ -1060,7 +1116,7 @@ export default function AgentChatView(props: Props) {
     question.meta.questions.length === 1 &&
     !question.meta.questions[0]?.multiSelect &&
     (question.meta.questions[0]?.options.length ?? 0) > 0;
-  const showQuestion = !!question && (simpleQuestion || !prompt);
+  const showQuestion = !!question && (simpleQuestion || (!prompt && !stuck));
   const no =
     prompt && isPermissionPrompt(prompt) ? declineOption(prompt) : null;
   // Saying no with a message, as T3 does: the "No, and tell Claude" option,
@@ -1134,7 +1190,7 @@ export default function AgentChatView(props: Props) {
     [list.items],
   );
   const queuedTexts = list.info?.queued ?? [];
-  const waiting = attention || !!question || !!prompt;
+  const waiting = attention || !!question || !!prompt || stuck;
 
   // An MCP tool that failed for want of a sign-in since the last message.
   const mcpSignIn = useMemo(() => {
@@ -1555,6 +1611,7 @@ export default function AgentChatView(props: Props) {
                   name={name}
                   item={question.item}
                   meta={question.meta}
+                  prompt={prompt}
                   onShowTerminal={showTerminal}
                 />
               ) : prompt ? (
@@ -1566,8 +1623,12 @@ export default function AgentChatView(props: Props) {
                   mode={mode}
                   onShowTerminal={showTerminal}
                 />
-              ) : attention ? (
-                <AttentionBanner name={name} onShowTerminal={showTerminal} />
+              ) : stuck ? (
+                <ScreenCard
+                  leafId={leafId}
+                  name={name}
+                  onShowTerminal={showTerminal}
+                />
               ) : offline ? (
                 <NotRunning
                   name={name}

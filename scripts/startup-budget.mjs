@@ -16,7 +16,11 @@ export const STARTUP_BUDGETS = [
     // landing page now load lazily, which took 2.3 KiB back, and the rest
     // is real. The provider-SDK guard below is what keeps startup honest;
     // this number is the tripwire for everything else.
-    gzipLimitBytes: 680 * KIB,
+    // 682 since round 192: it stood at 679.7 with 0.46.0, and reading which
+    // answer of OpenCode's questions is chosen took it to 680.3 (it runs with
+    // the terminal, so it cannot load later). Measure with CI's
+    // TAURI_ENV_PLATFORM=windows: without it the styles weigh 1.9 KiB more.
+    gzipLimitBytes: 682 * KIB,
   },
   {
     name: "settings window",

@@ -97,7 +97,7 @@ const CLAUDE_TURN_END =
 const CLAUDE_THINKING_TAIL = /^\s*[∴✻]?\s*Thought for \d+s\b/;
 // The key legend a dialog draws on its last rows; no composer footer says it.
 const CLAUDE_DIALOG_KEYS =
-  /Esc to cancel|Enter to confirm|Enter to select|↑\/↓ to navigate|Tab to amend|ctrl\+g to edit/i;
+  /Esc to cancel|Enter to confirm|Enter to select|↑\/↓ to navigate|Tab to amend|ctrl\+g to edit|space to (?:select|toggle)\b|esc to (?:reject|disable)\b/i;
 const CLAUDE_DIALOG =
   /ready to execute\. Would you like to proceed\?|Do you want to (?:proceed|make|create|overwrite|allow|continue)\b/i;
 const CLAUDE_OPTION_CURSOR = /^\s*│?\s*❯\s*\d+\.\s/;
@@ -314,7 +314,8 @@ const KIMI_DIALOG =
 // The trust chooser's own option rows. A folder with project MCP targets lists
 // them in the chooser, and in a narrow pane its title and key legend end up
 // above the rows read here.
-const KIMI_TRUST_OPTION = /^\s*(?:❯\s+)?(?:Trust this folder|Don't trust)\s*$/;
+const KIMI_TRUST_OPTION =
+  /^\s*(?:❯\s+)?(?:Trust this folder|Trust and continue|Don't trust)\s*$/;
 const KIMI_BARE_PROMPT = /^\s*>(?:\s|$)/;
 
 function readKimi(rows: Rows): AgentScreenReading {
@@ -424,18 +425,29 @@ function readAntigravity(rows: Rows): AgentScreenReading {
 const OPENCODE_LIVE = /esc (?:again to )?interrup/;
 // The prompt's own option row and key legend, not its title, which an answer
 // in the transcript above can quote.
+// 2.6 puts "Always allow" second, and its question tool says "⇆ tab  ↑↓ select
+// enter toggle  esc dismiss", "enter done  esc close" while an answer is typed.
 const OPENCODE_DIALOG =
-  /Allow once\s{2,}Allow always|⇆\s*select\s+enter confirm|select\s+enter submit\s+esc dismiss/i;
+  /Allow once\s{2,}(?:Allow always|Always allow)|⇆\s*select\s+enter confirm|\benter (?:submit|confirm|toggle|edit|done)\s+esc (?:dismiss|close)/i;
 const OPENCODE_COMPOSER = /^\s*╹▀{8,}|ctrl\+p(?:\s|$)|tab agents/;
 // The start screen centres the input box, so a tall terminal puts it twenty
 // rows or more above the footer. Its bottom border is drawn nowhere else.
 const OPENCODE_BOX_END = /^\s*╹▀{8,}/;
+// The box's last row, "┃  Build · DeepSeek V4.1 Flash Free OpenCode". It comes
+// once the model is loaded; an Enter before it is thrown away, and the message
+// waits in the box for the next one's.
+const OPENCODE_MODEL = /^\s*┃\s+\S.* · \S/;
 
 function readOpenCode(rows: Rows): AgentScreenReading {
   if (any(last(rows, 24), OPENCODE_DIALOG)) return reading("attention");
   if (any(last(rows, 6), OPENCODE_LIVE)) return reading("working");
-  if (any(last(rows, 12), OPENCODE_COMPOSER) || any(rows, OPENCODE_BOX_END)) {
-    return idle();
+  const end = lastIndex(rows, OPENCODE_BOX_END);
+  if (end >= 0 || any(last(rows, 12), OPENCODE_COMPOSER)) {
+    return reading(
+      "ready",
+      null,
+      end > 0 && !any(rows.slice(Math.max(0, end - 2), end), OPENCODE_MODEL),
+    );
   }
   return reading(null);
 }

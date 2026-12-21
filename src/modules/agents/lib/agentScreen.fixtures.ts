@@ -1467,7 +1467,220 @@ const opencodePermission: readonly string[] = [
   "  ┃",
 ];
 
+// Questions, captured 2026-12-22 the same way. Claude Code 2.1.353, Kimi Code
+// 2.10.1, Antigravity 1.6.1, OpenCode 2.6.6.
+
+/** trust prompt of 2.1.353, without numbers */
+const claudeTrustPlain: readonly string[] = [
+  "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  " Trust this folder?",
+  "",
+  " D:\\work\\demo",
+  "",
+  " Files here can run code without asking. Learn more",
+  "",
+  " ❯ No, exit",
+  "   Yes, I trust this folder",
+  "",
+  " enter to confirm · esc to cancel",
+];
+
+/** a project's MCP servers, a checklist */
+const claudeMcpServers: readonly string[] = [
+  "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  "  2 new MCP servers found in this project",
+  "  Select any you wish to enable.",
+  "",
+  "  MCP servers may execute code or access system resources. All tool calls require approval. Learn more in the MCP",
+  "  documentation.",
+  "",
+  "  ❯ [✔] uji-satu",
+  "    [✔] uji-dua",
+  "       Enable selected",
+  "",
+  "  space to select · esc to reject all",
+];
+
+/** the same, on the row that goes on */
+const claudeMcpEnable: readonly string[] = [
+  "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  "  2 new MCP servers found in this project",
+  "  Select any you wish to enable.",
+  "",
+  "  MCP servers may execute code or access system resources. All tool calls require approval. Learn more in the MCP",
+  "  documentation.",
+  "",
+  "    [✔] uji-satu",
+  "    [✔] uji-dua",
+  "  ❯    Enable selected",
+  "",
+  "  space to select · esc to reject all",
+];
+
+/** a CLAUDE.md that imports files from outside */
+const claudeImports: readonly string[] = [
+  "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  "  Allow external CLAUDE.md file imports?",
+  "",
+  "  This project's CLAUDE.md or .claude/rules imports files outside the current working directory. Never allow this for",
+  "  third-party repositories.",
+  "",
+  "  External imports:",
+  "    D:\\work\\luar.md",
+  "",
+  "  Important: Only use Claude Code with files you trust. Accessing untrusted files may pose security risks",
+  "  https://code.claude.com/docs/en/security",
+  "",
+  "  ❯ No, disable external imports",
+  "    Yes, allow external imports",
+  "",
+  "  enter to confirm · esc to disable",
+];
+
+/** a question with several answers */
+const claudeQuestionMulti: readonly string[] = [
+  "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  "  Ask · Buah",
+  "",
+  "  Buah apa yang ingin Anda pilih?",
+  "  ❯ 1. [ ] Apel",
+  "           Pilih apel",
+  "    2. [ ] Jeruk",
+  "           Pilih jeruk",
+  "    3. [ ] Type something else",
+  "       Submit",
+  "",
+  "  ↑/↓ to navigate · space to toggle · esc to cancel",
+];
+
+/** trust prompt of 1.6.1 */
+const agyTrustPlain: readonly string[] = [
+  "Accessing workspace:",
+  "",
+  "D:\\work\\demo",
+  "",
+  "Do you trust the contents of this project?",
+  "",
+  "Antigravity CLI requires permission to read, edit, and execute files here.",
+  "",
+  "> Yes, I trust this folder",
+  "  No, exit",
+  "",
+  "  ↑/↓ Navigate · enter Confirm",
+  "                                                                                                      Gemini Neon · high",
+];
+
+/** trust prompt of 2.10.1 */
+const kimiTrustContinue: readonly string[] = [
+  " ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+  "  Trust this project?",
+  "  ↑↓ navigate · Enter select · Esc exit",
+  "",
+  "  D:/work/demo",
+  "",
+  "  No project integrations or instructions to activate.",
+  "",
+  "  Trust is remembered for this project, including future project config changes.",
+  "  Tool approvals follow your permission settings.",
+  "",
+  "   ❯ Trust and continue",
+  "     Exit",
+  " ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+];
+
+/** permission of 2.6.6, its chosen button marked by the reader */
+const opencodePermission26: readonly string[] = [
+  "  ┃",
+  "  ┃  △ Permission required",
+  "  ┃",
+  "  ┃  $ echo halo",
+  "  ┃",
+  "  ┃",
+  "  ┃  ❯Allow once   Always allow   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm",
+  "  ┃",
+  "",
+];
+
+/** a question with several answers, marked by the reader */
+const opencodeQuestionMulti: readonly string[] = [
+  "  ┃",
+  "  ┃  Questions",
+  "  ┃",
+  "  ┃  Buah  Warna  Submit",
+  "  ┃",
+  "  ┃  Buah apa saja yang kamu pilih?",
+  "  ┃",
+  "  ┃ ❯1. [ ] Apel",
+  "  ┃         Buah apel",
+  "  ┃  2. [ ] Jeruk",
+  "  ┃         Buah jeruk",
+  "  ┃  3. [ ] Type your own answer",
+  "  ┃",
+  "  ┃  ⇆ tab  ↑↓ select  enter toggle  esc dismiss",
+  "  ┃",
+  "",
+];
+
+/** an answer being typed in it */
+const opencodeQuestionTyping: readonly string[] = [
+  "  ┃",
+  "  ┃  Questions",
+  "  ┃",
+  "  ┃  Buah  Warna  Submit",
+  "  ┃",
+  "  ┃  Buah apa saja yang kamu pilih?",
+  "  ┃",
+  "  ┃  1. [✓] Apel",
+  "  ┃         Buah apel",
+  "  ┃  2. [ ] Jeruk",
+  "  ┃         Buah jeruk",
+  "  ┃  3. [✓] hijau",
+  "  ┃",
+  "  ┃  ⇆ tab  enter done  esc close",
+  "  ┃",
+  "",
+];
+
+/** the last step of its questions */
+const opencodeQuestionSubmit: readonly string[] = [
+  "  ┃",
+  "  ┃  Questions",
+  "  ┃",
+  "  ┃  Buah  Warna  Submit",
+  "  ┃",
+  "  ┃  Buah: Apel",
+  "  ┃  Warna: Merah",
+  "  ┃",
+  "  ┃  ⇆ tab  enter submit  esc dismiss",
+  "  ┃",
+  "",
+];
+
 /** Every screen above, by name. */
+/** Claude Code 2.1.353, one setting of /config (Dec 22): a check before the
+ *  value in use, which stands outside the column of the others. */
+const claudeSettingValues = [
+  "❯ /config",
+  "",
+  "────────────────────────────────────────────────────────────────────────",
+  "  Auto-compact window",
+  "  Applies to Haiku 5.5. Larger sizes use more tokens, especially when resuming long sessions.",
+  "",
+  "    ✔ auto (400k tokens)",
+  "      100k tokens",
+  "      200k tokens",
+  "      300k tokens",
+  "      400k tokens",
+  "      500k tokens",
+  "      600k tokens",
+  "      700k tokens",
+  "      800k tokens",
+  "      900k tokens",
+  "  ❯   1m tokens",
+  "",
+  "  ↑/↓ to navigate · enter to select · esc to go back",
+];
+
 export const agentScreens = {
   claudeTrust,
   claudeIdleAuto,
@@ -1524,4 +1737,16 @@ export const agentScreens = {
   opencodeFinished,
   opencodeInterrupted,
   opencodePermission,
+  claudeTrustPlain,
+  claudeMcpServers,
+  claudeMcpEnable,
+  claudeImports,
+  claudeQuestionMulti,
+  agyTrustPlain,
+  kimiTrustContinue,
+  opencodePermission26,
+  opencodeQuestionMulti,
+  opencodeQuestionTyping,
+  opencodeQuestionSubmit,
+  claudeSettingValues,
 };

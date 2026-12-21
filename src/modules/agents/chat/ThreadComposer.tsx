@@ -133,6 +133,9 @@ function tokenAtCaret(
   return null;
 }
 
+/** A message or a command pressed while the agent asks something. */
+const ANSWER_FIRST = "is waiting for your answer. Answer it first";
+
 export function ThreadComposer({
   agent,
   name,
@@ -350,6 +353,9 @@ export function ThreadComposer({
     const timer = setTimeout(() => setAfterCompact(null), 20_000);
     return () => clearTimeout(timer);
   }, [afterCompact, working]);
+  useEffect(() => {
+    if (!waiting) setError((now) => (now?.includes(ANSWER_FIRST) ? null : now));
+  }, [waiting]);
   useEffect(() => {
     if (!compactHint) setCompactFirst(false);
   }, [compactHint]);
@@ -620,9 +626,7 @@ export function ThreadComposer({
       return true;
     }
     if (waiting && !onDecline) {
-      setError(
-        `${name} is waiting for an answer in the terminal. Answer it first; your message stays here.`,
-      );
+      setError(`${name} ${ANSWER_FIRST}; your message stays here.`);
       return false;
     }
     setSending(true);
@@ -673,9 +677,7 @@ export function ThreadComposer({
   const runCommand = (command: string) => {
     if (underWay.current === command) return;
     if (waiting) {
-      setError(
-        `${name} is waiting for an answer in the terminal. Answer it first.`,
-      );
+      setError(`${name} ${ANSWER_FIRST}.`);
       return;
     }
     setError(null);

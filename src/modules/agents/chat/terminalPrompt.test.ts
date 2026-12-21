@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { agentScreens } from "../lib/agentScreen.fixtures";
 import {
   cancelKey,
   claudeScreenMode,
   cliFooterModel,
   declineOption,
   isModelPrompt,
+  isPermissionPrompt,
+  isStartupPrompt,
   parseTerminalPrompt,
+  sameAsk,
   samePrompt,
+  sameState,
 } from "./terminalPrompt";
 
 const claudePermission = [
@@ -302,5 +307,176 @@ describe("cliFooterModel", () => {
   it("finds nothing on a plain shell", () => {
     expect(cliFooterModel("PS D:\\work> ", "opencode")).toBeNull();
     expect(cliFooterModel("PS D:\\work> ", "antigravity")).toBeNull();
+  });
+});
+
+/** The menu of a recorded screen, its options as one line each. */
+function read(name: keyof typeof agentScreens) {
+  const prompt = parseTerminalPrompt(agentScreens[name].join("\n"));
+  if (!prompt) throw new Error(`${name} has no menu`);
+  const options = prompt.options.map(
+    (option) =>
+      `${option.index === prompt.selected ? "❯" : ""}${option.checked === undefined ? "" : option.checked ? "[x]" : "[ ]"}${option.own ? "…" : ""}${option.label}`,
+  );
+  return { prompt, options };
+}
+
+describe("the questions of Claude Code 2.1.353, Antigravity 1.6 and OpenCode 2.6", () => {
+  it("reads a trust question without numbers, which no message answers", () => {
+    const claude = read("claudeTrustPlain");
+    expect(claude.prompt.title).toBe("Trust this folder?");
+    expect(claude.options).toEqual(["❯No, exit", "Yes, I trust this folder"]);
+    expect(claude.prompt.context).toEqual([
+      "D:\\work\\demo",
+      "Files here can run code without asking. Learn more",
+    ]);
+    const agy = read("agyTrustPlain");
+    expect(agy.prompt.title).toBe("Do you trust the contents of this project?");
+    expect(agy.options).toEqual(["❯Yes, I trust this folder", "No, exit"]);
+    const imports = read("claudeImports");
+    expect(imports.options).toEqual([
+      "❯No, disable external imports",
+      "Yes, allow external imports",
+    ]);
+    // Its words are about permissions; a message must not answer "No, exit".
+    for (const { prompt } of [claude, agy, imports]) {
+      expect(isStartupPrompt(prompt)).toBe(true);
+      expect(isPermissionPrompt(prompt)).toBe(false);
+    }
+  });
+
+  it("reads a checklist, and the row that goes on", () => {
+    const servers = read("claudeMcpServers");
+    expect(servers.prompt.title).toBe(
+      "2 new MCP servers found in this project",
+    );
+    expect(servers.options).toEqual([
+      "❯[x]uji-satu",
+      "[x]uji-dua",
+      "Enable selected",
+    ]);
+    expect(servers.prompt.tick).toBe(" ");
+    expect(isStartupPrompt(servers.prompt)).toBe(true);
+    const enable = read("claudeMcpEnable");
+    expect(enable.options[2]).toBe("❯Enable selected");
+    expect(samePrompt(servers.prompt, enable.prompt)).toBe(true);
+    expect(sameState(servers.prompt, enable.prompt)).toBe(false);
+    const question = read("claudeQuestionMulti");
+    expect(question.prompt.title).toBe("Buah apa yang ingin Anda pilih?");
+    expect(question.options).toEqual([
+      "❯[ ]Apel",
+      "[ ]Jeruk",
+      "[ ]…Type something else",
+      "Submit",
+    ]);
+    expect(question.prompt.options[0]?.detail).toBe("Pilih apel");
+  });
+
+  it("reads OpenCode's buttons, its checklist and its last step", () => {
+    const permission = read("opencodePermission26");
+    expect(permission.prompt).toMatchObject({
+      title: "Permission required",
+      context: ["$ echo halo"],
+      across: true,
+    });
+    expect(permission.options).toEqual([
+      "❯Allow once",
+      "Always allow",
+      "Reject",
+    ]);
+    expect(isPermissionPrompt(permission.prompt)).toBe(true);
+    expect(declineOption(permission.prompt)?.label).toBe("Reject");
+    const question = read("opencodeQuestionMulti");
+    expect(question.prompt).toMatchObject({
+      title: "Buah apa saja yang kamu pilih?",
+      context: [],
+      tick: "\r",
+      tabs: true,
+    });
+    expect(question.options).toEqual([
+      "❯[ ]Apel",
+      "[ ]Jeruk",
+      "[ ]…Type your own answer",
+    ]);
+    const submit = read("opencodeQuestionSubmit");
+    expect(submit.prompt.context).toEqual(["Buah: Apel", "Warna: Merah"]);
+    expect(submit.options).toEqual(["❯Submit"]);
+  });
+
+  it("asks what Codex asks, over the command it wants to run", () => {
+    const { prompt } = read("codexApproval");
+    expect(prompt.title).toBe("Would you like to run the following command?");
+    expect(prompt.context[prompt.context.length - 1]).toMatch(
+      /^\$ Set-Content/,
+    );
+    expect(isPermissionPrompt(prompt)).toBe(true);
+    expect(declineOption(prompt)?.index).toBe(2);
+  });
+
+  it("tells two permissions with the same question and options apart", () => {
+    const ask = (command: string) =>
+      parseTerminalPrompt(
+        claudePermission.replace("npm test  ", `${command}  `),
+      );
+    const [test, remove] = [ask("npm test"), ask("rm -r out")];
+    if (!test || !remove) throw new Error("no menu");
+    expect(samePrompt(test, remove)).toBe(true);
+    expect(sameAsk(test, remove)).toBe(false);
+    expect(sameState(test, remove)).toBe(false);
+  });
+
+  it("joins a question that wrapped", () => {
+    const rule = "─".repeat(60);
+    const prompt = parseTerminalPrompt(
+      [
+        rule,
+        "  Which of the two folders should the new exporter write its",
+        "  files to?",
+        "",
+        "  ❯ 1. out",
+        "    2. dist",
+        "",
+        "  enter to select · esc to cancel",
+      ].join("\n"),
+    );
+    expect(prompt?.title).toBe(
+      "Which of the two folders should the new exporter write its files to?",
+    );
+    expect(prompt?.context).toEqual([]);
+  });
+
+  it("offers the value in use too, a check before it", () => {
+    const screen = agentScreens.claudeSettingValues.join("\n");
+    const prompt = parseTerminalPrompt(screen);
+    expect(prompt?.title).toBe("Auto-compact window");
+    expect(prompt?.options).toHaveLength(11);
+    expect(prompt?.options[0].label).toBe("✔ auto (400k tokens)");
+    expect(prompt?.selected).toBe(10);
+    // The marker on that very value.
+    const back = parseTerminalPrompt(
+      screen
+        .replace("  ❯   1m", "      1m")
+        .replace("    ✔ auto", "  ❯ ✔ auto"),
+    );
+    expect(back?.options).toHaveLength(11);
+    expect(back?.selected).toBe(0);
+  });
+
+  it("leaves composers, offers and lists being typed into alone", () => {
+    for (const [name, rows] of Object.entries(agentScreens)) {
+      const prompt = parseTerminalPrompt(rows.join("\n"));
+      if (/Idle|Finished|Offer|Working|Generating|Autocomplete/.test(name))
+        expect([name, prompt]).toEqual([name, null]);
+    }
+    const rule = "─".repeat(60);
+    for (const draft of [
+      ["❯ fix the header"],
+      ["❯ 1. fix the header", "  2. run the tests"],
+    ])
+      expect(
+        parseTerminalPrompt(
+          [rule, ...draft, rule, "  enter to send"].join("\n"),
+        ),
+      ).toBeNull();
   });
 });

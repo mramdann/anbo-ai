@@ -302,6 +302,36 @@ describe("agent messages", () => {
     expect(await wait(() => asking, 19_000)).toBeNull();
   });
 
+  it("waits for a fresh OpenCode to load its model", async () => {
+    vi.useFakeTimers();
+    let model = "";
+    const screen = () =>
+      [
+        '  ┃  Ask anything… "Fix broken tests"',
+        "  ┃",
+        `  ┃${model}`,
+        "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+        "  D:\\work\\demo      ctrl+p commands",
+      ].join("\n");
+    let ready: boolean | null = null;
+    void waitForAgentTuiReady(screen, "opencode", 20_000).then((now) => {
+      ready = now;
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(ready).toBeNull();
+    model = "  Build · DeepSeek V4.1 Flash OpenCode";
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ready).toBe(true);
+    // One that never names a model still gets its message.
+    model = "";
+    ready = null;
+    void waitForAgentTuiReady(screen, "opencode", 20_000).then((now) => {
+      ready = now;
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(ready).toBe(true);
+  });
+
   it("takes a fresh Codex whose screen starts with a notice", () => {
     // Round 70 (R70-2): agent_send to a just-spawned Codex timed out after
     // 30 s because its "• You have 1 usage limit reset available." read as

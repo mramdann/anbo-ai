@@ -27,6 +27,9 @@ import {
   forceStopAgent,
   interruptAgent,
   pickOpencodeModel,
+  pressScreenKey,
+  SCREEN_KEYS,
+  type ScreenKey,
   sendThreadMessage,
   setClaudeMode,
 } from "@/modules/agents/chat/threadInput";
@@ -870,6 +873,15 @@ async function thread(name: string, args: unknown[]): Promise<unknown> {
         leafArg(args[0], leaves),
         args[1] as Parameters<typeof answerTerminalPrompt>[1],
         Number(args[2]),
+        ...(args[3] === undefined ? [] : [plainText(args[3])]),
+      );
+    case "screenKey":
+      return pressScreenKey(
+        leafArg(args[0], leaves),
+        Object.keys(SCREEN_KEYS).includes(String(args[1]))
+          ? (args[1] as ScreenKey)
+          : null,
+        plainText(args[2]),
       );
     case "cancelPrompt":
       return cancelTerminalPrompt(

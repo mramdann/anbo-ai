@@ -3101,9 +3101,11 @@ export default function App() {
           continue;
         }
         void (async () => {
-          const readyBy = Date.now() + 90_000;
+          let readyBy = Date.now() + 90_000;
           while (Date.now() < readyBy) {
             const session = useAgentStore.getState().sessions[newLeaf];
+            // A new worktree is a folder Claude may ask to trust first.
+            if (session?.phase === "attention") readyBy = Date.now() + 90_000;
             if (
               session &&
               session.status !== "working" &&

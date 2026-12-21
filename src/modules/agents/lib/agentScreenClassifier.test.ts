@@ -73,6 +73,22 @@ describe("real screens, captured 2026-09-28", () => {
     expect(classifyAgentScreen(agent, screens[name])).toBe(state);
   });
 
+  it.each<[string, Screen]>([
+    ["claude", "claudeTrustPlain"],
+    ["claude", "claudeMcpServers"],
+    ["claude", "claudeMcpEnable"],
+    ["claude", "claudeImports"],
+    ["claude", "claudeQuestionMulti"],
+    ["antigravity", "agyTrustPlain"],
+    ["kimi", "kimiTrustContinue"],
+    ["opencode", "opencodePermission26"],
+    ["opencode", "opencodeQuestionMulti"],
+    ["opencode", "opencodeQuestionTyping"],
+    ["opencode", "opencodeQuestionSubmit"],
+  ])("%s waits at %s", (agent, name) => {
+    expect(classifyAgentScreen(agent, screens[name])).toBe("attention");
+  });
+
   it("does not take a menu or an autocomplete list the user opened for a prompt", () => {
     expect(classifyAgentScreen("codex", text("codexPermissionsMenu"))).not.toBe(
       "attention",
@@ -558,6 +574,25 @@ describe("antigravity", () => {
 });
 
 describe("opencode", () => {
+  // Measured with 2.6.6: an Enter before the model's row is thrown away.
+  it("holds a message until its model is loaded", () => {
+    const box = (model: string) => [
+      "  ┃",
+      '  ┃  Ask anything… "Fix broken tests"',
+      "  ┃",
+      `  ┃${model}`,
+      "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+      "  D:\\work\\demo            ctrl+p commands",
+    ];
+    expect(readAgentScreen("opencode", box("")).settling).toBe(true);
+    expect(
+      readAgentScreen(
+        "opencode",
+        box("  Build · DeepSeek V4.1 Flash OpenCode"),
+      ),
+    ).toEqual({ state: "ready", background: null, settling: false });
+  });
+
   it("reads the interrupt hint when a narrow footer cuts it short", () => {
     expect(
       classifyAgentScreen(

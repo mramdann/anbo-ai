@@ -12,6 +12,7 @@ import {
   claudeScreenMode,
   cliFooterModel,
   parseTerminalPrompt,
+  sameAsk,
   samePrompt,
   type TerminalPrompt,
 } from "./terminalPrompt";
@@ -130,8 +131,12 @@ export async function sendThreadMessage(
     return;
   }
   // A shell would take the paste for commands once the agent has quit.
-  if (!useAgentStore.getState().sessions[leafId])
-    throw new Error("The agent is not running in this tab");
+  const session = useAgentStore.getState().sessions[leafId];
+  if (!session) throw new Error("The agent is not running in this tab");
+  // OpenCode shows its input before it takes an Enter (agent_send waits for
+  // the same row).
+  if (!steer && session.agent === "opencode")
+    await screenUntil(leafId, (s) => !!cliFooterModel(s, "opencode"), 10_000);
   const text = message.replace(/\r\n?/g, "\n");
   if (!writeToSession(leafId, `\x1b[200~${text}\x1b[201~`, "user")) {
     throw new Error("The agent's terminal is closed");
@@ -209,29 +214,43 @@ export function terminalPromptOf(leafId: number): TerminalPrompt | null {
   return parseTerminalPrompt(readTerminalScreen(leafId, 64) ?? "");
 }
 
+/** In place of an option: go on to the next of several questions. */
+export const NEXT_QUESTION = -1;
+
 /**
  * Picks option `index` of a menu the agent shows in its terminal, such as a
  * permission prompt: only while the terminal still shows that menu, and Enter
  * only once the marker stands on that option, so a key never lands in
- * another screen.
+ * another screen. In a checklist it ticks the option; `own` is the answer for
+ * an option that takes one.
  */
 export async function answerTerminalPrompt(
   leafId: number,
   prompt: TerminalPrompt,
   index: number,
+  own?: string,
 ): Promise<boolean> {
   const remote = remoteForward();
   if (remote) {
+    const args = own === undefined ? [] : [own];
     return (
-      (await remote("thread.answerPrompt", [leafId, prompt, index])) === true
+      (await remote("thread.answerPrompt", [
+        leafId,
+        prompt,
+        index,
+        ...args,
+      ])) === true
     );
   }
   const now = terminalPromptOf(leafId);
-  if (!now || !samePrompt(now, prompt) || !now.options[index]) return false;
+  if (!now || !sameAsk(now, prompt)) return false;
+  if (index === NEXT_QUESTION)
+    return !!now.tabs && writeToSession(leafId, "\t", "user");
+  if (!now.options[index]) return false;
   const steps = index - now.selected;
-  const key = steps > 0 ? "\x1b[B" : "\x1b[A";
+  const [back, on] = now.across ? ["\x1b[D", "\x1b[C"] : ["\x1b[A", "\x1b[B"];
   for (let step = 0; step < Math.abs(steps); step += 1) {
-    if (!writeToSession(leafId, key, "user")) return false;
+    if (!writeToSession(leafId, steps > 0 ? on : back, "user")) return false;
     await delay(40);
   }
   // The CLI redraws the menu after each key; wait until it shows the marker
@@ -239,10 +258,74 @@ export async function answerTerminalPrompt(
   for (let wait = 0; wait < 15; wait += 1) {
     const moved = terminalPromptOf(leafId);
     if (!moved || !samePrompt(moved, prompt)) return false;
-    if (moved.selected === index) return writeToSession(leafId, "\r", "user");
+    if (moved.selected === index) {
+      if (own !== undefined) return typeOwnAnswer(leafId, moved, own);
+      const ticks = moved.options[index].checked !== undefined && moved.tick;
+      return writeToSession(leafId, ticks || "\r", "user");
+    }
     await delay(60);
   }
   return false;
+}
+
+/** Types an answer of the user's own on the marked option, and presses Enter
+ *  once the terminal shows it. */
+async function typeOwnAnswer(
+  leafId: number,
+  prompt: TerminalPrompt,
+  own: string,
+): Promise<boolean> {
+  const text = plainLine(own);
+  if (!text || !prompt.options[prompt.selected]?.own) return false;
+  if (prompt.opens) {
+    // Its field opens with Enter; until then a letter could be a key.
+    if (!writeToSession(leafId, "\r", "user")) return false;
+    if (!(await screenUntil(leafId, () => !opensOf(leafId), 2_000)))
+      return false;
+  }
+  if (!writeToSession(leafId, text, "user")) return false;
+  // A long answer wraps in its field, under a box edge.
+  const bare = (value: string) => value.replace(/[\s│┃║|]+/g, "");
+  const typed = bare(text).slice(-40);
+  if (!(await screenUntil(leafId, (s) => bare(s).includes(typed), 3_000)))
+    return false;
+  await delay(120);
+  return writeToSession(leafId, "\r", "user");
+}
+
+const opensOf = (leafId: number) => !!terminalPromptOf(leafId)?.opens;
+
+/** One line without control characters: what a field of a menu takes. */
+const plainLine = (text: string) =>
+  text.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+
+/** The keys a screen the thread cannot read is answered with. */
+export const SCREEN_KEYS = {
+  up: "\x1b[A",
+  down: "\x1b[B",
+  left: "\x1b[D",
+  right: "\x1b[C",
+  tab: "\t",
+  space: " ",
+  enter: "\r",
+  esc: "\x1b",
+} as const;
+
+export type ScreenKey = keyof typeof SCREEN_KEYS;
+
+/** Presses one key in the agent's terminal, or types `text` there. */
+export async function pressScreenKey(
+  leafId: number,
+  key: ScreenKey | null,
+  text = "",
+): Promise<boolean> {
+  const remote = remoteForward();
+  if (remote)
+    return (await remote("thread.screenKey", [leafId, key, text])) === true;
+  // A shell would run the text once the agent has quit.
+  if (!useAgentStore.getState().sessions[leafId]) return false;
+  const data = key ? SCREEN_KEYS[key] : plainLine(text);
+  return !!data && writeToSession(leafId, data, "user");
 }
 
 /**
@@ -258,7 +341,7 @@ export async function cancelTerminalPrompt(
     return (await remote("thread.cancelPrompt", [leafId, prompt])) === true;
   }
   const now = terminalPromptOf(leafId);
-  if (!now || !samePrompt(now, prompt) || !now.escape) return false;
+  if (!now || !sameAsk(now, prompt) || !now.escape) return false;
   if (!writeToSession(leafId, "\x1b", "user")) return false;
   for (let wait = 0; wait < 15; wait += 1) {
     await delay(60);

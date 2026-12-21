@@ -90,6 +90,7 @@ import {
   setSlotFocused,
   writeSlot,
 } from "./rendererPool";
+import { markChoice } from "./markChoice";
 import { setTerminalBridge } from "./terminalBridge";
 import { useTerminalFont } from "./useTerminalFont";
 
@@ -362,14 +363,20 @@ export function readTerminalScreen(
   if (!slot) return readTerminalBuffer(leafId, maxRows);
   const buffer = slot.term.buffer.active;
   const rows: string[] = [];
-  for (
-    let index = Math.max(0, buffer.length - maxRows);
-    index < buffer.length;
-    index++
-  ) {
+  const first = Math.max(0, buffer.length - maxRows);
+  for (let index = first; index < buffer.length; index++) {
     rows.push(buffer.getLine(index)?.translateToString(true) ?? "");
   }
   while (rows.length && rows[rows.length - 1] === "") rows.pop();
+  markChoice(
+    rows,
+    (row, column) => {
+      const cell = buffer.getLine(first + row)?.getCell(column);
+      return cell ? { fg: cell.getFgColor(), bg: cell.getBgColor() } : null;
+    },
+    (row, columns) =>
+      buffer.getLine(first + row)?.translateToString(true, 0, columns) ?? "",
+  );
   return rows.join("\n");
 }
 

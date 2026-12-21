@@ -377,7 +377,10 @@ export async function waitForAgentTuiReady(
   leafId?: number,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  const codex = cli.replace(/^custom:/, "").toLowerCase() === "codex";
+  const kind = cli.replace(/^custom:/, "").toLowerCase();
+  // Both can settle for longer than a message should wait: Codex mid-turn in
+  // its transcript, OpenCode while it loads its model.
+  const settles = kind === "codex" || kind === "opencode";
   let stablePolls = 0;
   let seen: string | null = null;
   let seenAt = Date.now();
@@ -389,10 +392,10 @@ export async function waitForAgentTuiReady(
     }
     if (
       isAgentTuiReady(cli, screen, leafId) ||
-      (codex &&
+      (settles &&
         Date.now() - seenAt >= CODEX_STILL_MS &&
-        readAgentScreen("codex", screen, codexTurnEvidence.state(leafId))
-          .state === "ready")
+        readAgentScreen(kind, screen, codexTurnEvidence.state(leafId)).state ===
+          "ready")
     ) {
       stablePolls += 1;
       if (stablePolls >= TUI_READY_STABLE_POLLS) return true;
@@ -421,6 +424,11 @@ export async function waitForAgentTuiReady(
 function needsEchoedInput(cli: string): boolean {
   return cli === "codex" || cli === "kimi" || cli === "claude";
 }
+
+/** OpenCode takes an Enter once its model is loaded; busy, it never holds
+ *  still, and takes a message as it comes. */
+const needsReadyInput = (cli: string, waitForReady: boolean) =>
+  needsEchoedInput(cli) || (cli === "opencode" && waitForReady);
 
 /**
  * Hold until the screen stops moving, or the deadline passes.
@@ -1194,7 +1202,7 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
     if (
       waitForReady &&
       (acceptsInitialSpawnMessage ||
-        needsEchoedInput(normalizedCli) ||
+        needsReadyInput(normalizedCli, waitForReady) ||
         (!isAntigravity && message.message.length > INPUT_CHUNK_CHARS)) &&
       !(await waitForAgentTuiReady(
         () => readPreparedScreen(current.leafId),
@@ -1250,7 +1258,7 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
         verifyInput:
           !isAntigravity &&
           (acceptsInitialSpawnMessage ||
-            needsEchoedInput(normalizedCli) ||
+            needsReadyInput(normalizedCli, waitForReady) ||
             message.message.length > INPUT_CHUNK_CHARS),
         submitDelayMs: isAntigravity
           ? ANTIGRAVITY_SUBMIT_DELAY_MS
