@@ -219,9 +219,11 @@ fn codex(
     found
 }
 
-#[cfg(test)]
+// Decided by when files were made too, which a test can set on Windows only.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use std::os::windows::fs::FileTimesExt;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     const A: &str = "11111111-2222-4333-8444-555555555555";
@@ -234,14 +236,7 @@ mod tests {
         std::fs::write(path, text).unwrap();
         let at = SystemTime::now() - Duration::from_secs(ago);
         let file = std::fs::File::options().write(true).open(path).unwrap();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileTimesExt;
-            file.set_times(std::fs::FileTimes::new().set_modified(at).set_created(at))
-                .unwrap();
-        }
-        #[cfg(not(windows))]
-        file.set_times(std::fs::FileTimes::new().set_modified(at))
+        file.set_times(std::fs::FileTimes::new().set_modified(at).set_created(at))
             .unwrap();
     }
 
@@ -269,7 +264,6 @@ mod tests {
         ids.iter().map(|id| id.to_string()).collect()
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_claude_cleared_in_its_terminal_is_followed_to_where_its_turn_was() {
         let dir = tempfile::tempdir().unwrap();
@@ -290,7 +284,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_claude_whose_turn_was_in_its_own_session_stays() {
         let dir = tempfile::tempdir().unwrap();
@@ -308,7 +301,6 @@ mod tests {
         assert_eq!(claude(dir.path(), A, ago(10), &claimed(&[])), None);
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_codex_turn_moves_the_tab_only_to_the_one_rollout_it_can_be_in() {
         let root = tempfile::tempdir().unwrap();
@@ -346,7 +338,6 @@ mod tests {
 
     /// Codex 0.179 holds its rollout open: the file keeps the time of its
     /// first write while records go on.
-    #[cfg(windows)]
     #[test]
     fn a_codex_rollout_held_open_counts_by_its_latest_record() {
         let root = tempfile::tempdir().unwrap();
@@ -361,7 +352,6 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, text).unwrap();
             let first = UNIX_EPOCH + Duration::from_millis(since - 1_000);
-            use std::os::windows::fs::FileTimesExt;
             std::fs::File::options()
                 .write(true)
                 .open(&path)

@@ -536,6 +536,7 @@ mod tests {
             master: Mutex::new(pair.master),
             exited: Arc::new(AtomicBool::new(false)),
             output: quiet_output(),
+            title: Arc::default(),
         });
 
         assert!(
@@ -586,6 +587,7 @@ mod tests {
             master: Mutex::new(pair.master),
             exited: Arc::new(AtomicBool::new(false)),
             output: quiet_output(),
+            title: Arc::default(),
         });
 
         drop_session(session);
