@@ -1,14 +1,8 @@
-//! The devices that may use Anbo remotely, and the one-time codes that let a
-//! new one in.
-//!
-//! A code is twelve characters from an alphabet without look-alikes, good for
-//! ten minutes and one device. Redeeming it gives the device its own token;
-//! only the token's SHA-256 is kept, in `remote-devices.json`, so a copy of
-//! that file lets nobody in. Wrong codes are counted: after a few in a minute
-//! every code is refused for a minute, which leaves a guesser about 60 bits
-//! to search at a handful of tries a minute.
+//! The devices that may use Anbo remotely. A one-time code (`codes`) lets a
+//! new one in and gives it its own token; only the token's SHA-256 is kept, in
+//! `remote-devices.json`, so a copy of that file lets nobody in.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,16 +11,10 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
+use super::codes::Codes;
+pub use super::codes::RedeemError;
+
 const FILE: &str = "remote-devices.json";
-const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-const CODE_LEN: usize = 12;
-pub const CODE_TTL_MS: u64 = 10 * 60 * 1000;
-const OPEN_OFFERS: usize = 5;
-/// Wrong codes one address may try in a minute; all addresses together get
-/// more, so one device guessing does not lock the others out.
-const FAILURES_ALLOWED: usize = 5;
-const FAILURES_ALLOWED_ALL: usize = 30;
-const FAILURE_WINDOW_MS: u64 = 60 * 1000;
 /// How often a device's last use is written down: every request would write
 /// the file all the time.
 const SEEN_WRITE_MS: u64 = 60 * 1000;
@@ -79,19 +67,6 @@ pub struct PairOffer {
     pub expires_ms: u64,
 }
 
-struct Offer {
-    expires_ms: u64,
-    label: Option<String>,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum RedeemError {
-    /// Too many wrong codes lately: nothing is checked for a while.
-    Locked,
-    /// No such code, or it ran out.
-    Refused,
-}
-
 struct Book {
     devices: Vec<Device>,
     loaded: bool,
@@ -105,9 +80,8 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
         seen_written: HashMap::new(),
     })
 });
-static OFFERS: LazyLock<Mutex<HashMap<String, Offer>>> = LazyLock::new(Default::default);
-/// Wrong codes in the last minute: when, and from which address.
-static FAILURES: LazyLock<Mutex<VecDeque<(u64, String)>>> = LazyLock::new(Default::default);
+/// The codes open now, each with the name the device was given beforehand.
+static CODES: LazyLock<Mutex<Codes<Option<String>>>> = LazyLock::new(Default::default);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -152,24 +126,16 @@ fn save(devices: &[Device]) {
     }
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
     Ok(bytes)
 }
 
-fn hash(token: &str) -> String {
+pub(crate) fn hash(token: &str) -> String {
     sha2::Sha256::digest(token.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// The code as typed: case, spaces and dashes do not matter.
-pub fn normalize_code(code: &str) -> String {
-    code.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_uppercase())
         .collect()
 }
 
@@ -183,42 +149,14 @@ fn clean_label(label: Option<&str>) -> Option<String> {
     (!label.is_empty()).then(|| label.to_string())
 }
 
-/// A new one-time code. Older ones stay good until they run out, up to a few.
+/// A new one-time code.
 pub fn offer(label: Option<&str>) -> Result<PairOffer, String> {
-    let now = now_ms();
-    let mut offers = lock(&OFFERS);
-    offers.retain(|_, offer| offer.expires_ms > now);
-    if offers.len() >= OPEN_OFFERS {
-        // The oldest gives way: a user pressing "Pair" again wants a new one.
-        if let Some(oldest) = offers
-            .iter()
-            .min_by_key(|(_, offer)| offer.expires_ms)
-            .map(|(code, _)| code.clone())
-        {
-            offers.remove(&oldest);
-        }
-    }
-    let bytes = random_bytes::<CODE_LEN>()?;
-    let code: String = bytes
-        .iter()
-        .map(|byte| CODE_ALPHABET[usize::from(*byte) % CODE_ALPHABET.len()] as char)
-        .collect();
-    let expires_ms = now + CODE_TTL_MS;
-    offers.insert(
-        code.clone(),
-        Offer {
-            expires_ms,
-            label: clean_label(label),
-        },
-    );
-    Ok(PairOffer {
-        code: format!("{}-{}-{}", &code[0..4], &code[4..8], &code[8..12]),
-        expires_ms,
-    })
+    let (code, expires_ms) = lock(&CODES).offer(clean_label(label), now_ms())?;
+    Ok(PairOffer { code, expires_ms })
 }
 
 pub fn cancel(code: &str) {
-    lock(&OFFERS).remove(&normalize_code(code));
+    lock(&CODES).cancel(code);
 }
 
 /// Lets a device in with a code: its view and the token only it will hold.
@@ -229,29 +167,7 @@ pub fn redeem(
     address: Option<String>,
 ) -> Result<(DeviceView, String), RedeemError> {
     let now = now_ms();
-    let from = address.clone().unwrap_or_default();
-    {
-        let mut failures = lock(&FAILURES);
-        while failures
-            .front()
-            .is_some_and(|(at, _)| now.saturating_sub(*at) > FAILURE_WINDOW_MS)
-        {
-            failures.pop_front();
-        }
-        let own = failures.iter().filter(|(_, by)| *by == from).count();
-        if own >= FAILURES_ALLOWED || failures.len() >= FAILURES_ALLOWED_ALL {
-            return Err(RedeemError::Locked);
-        }
-    }
-    let offer = {
-        let mut offers = lock(&OFFERS);
-        offers.retain(|_, offer| offer.expires_ms > now);
-        offers.remove(&normalize_code(code))
-    };
-    let Some(offer) = offer else {
-        lock(&FAILURES).push_back((now, from));
-        return Err(RedeemError::Refused);
-    };
+    let offered = lock(&CODES).redeem(code, address.as_deref().unwrap_or_default(), now)?;
     let token = random_bytes::<32>()
         .map(|bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
         .map_err(|_| RedeemError::Refused)?;
@@ -260,8 +176,7 @@ pub fn redeem(
         .map_err(|_| RedeemError::Refused)?;
     let device = Device {
         id,
-        label: offer
-            .label
+        label: offered
             .or_else(|| clean_label(label))
             .unwrap_or_else(|| "Device".into()),
         token_hash: hash(&token),
@@ -336,8 +251,7 @@ pub(crate) fn reset_for_test() {
     book.devices.clear();
     book.loaded = true;
     book.seen_written.clear();
-    lock(&OFFERS).clear();
-    lock(&FAILURES).clear();
+    lock(&CODES).clear();
 }
 
 #[cfg(test)]
@@ -349,11 +263,6 @@ mod tests {
     fn codes_let_one_device_in_once_and_wrong_codes_lock() {
         reset_for_test();
         let offer = offer(Some("Phone")).unwrap();
-        assert_eq!(offer.code.len(), 14);
-        assert!(offer
-            .code
-            .chars()
-            .all(|c| c == '-' || CODE_ALPHABET.contains(&(c as u8))));
 
         // Typed loosely: lower case and spaces.
         let typed = offer.code.to_lowercase().replace('-', " ");
@@ -399,6 +308,5 @@ mod tests {
             clean_label(Some(&"x".repeat(200))).unwrap().len(),
             LABEL_MAX
         );
-        assert_eq!(normalize_code(" k7qm-4xwd tp9h "), "K7QM4XWDTP9H");
     }
 }

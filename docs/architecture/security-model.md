@@ -13,6 +13,7 @@ The main trust boundaries are:
 3. **Network boundary** - AI HTTP proxy in `src-tauri/src/modules/net.rs` with SSRF and DNS-rebinding defenses.
 4. **Secret-storage boundary** - keys live in the OS keychain, never on disk or in `localStorage`.
 5. **Terminal escape-sequence boundary** - OSC sequences are parsed and acted on, but never blindly trusted to mutate state.
+6. **MCP boundary** - the MCP endpoint listens on loopback and trusts agents on this computer. What a tunnel passes on is refused until the user turns outside access on, and then needs a revocable token with a fixed access level (`src-tauri/src/modules/browser_automation/outside/`).
 
 ## Secret-path deny-list
 

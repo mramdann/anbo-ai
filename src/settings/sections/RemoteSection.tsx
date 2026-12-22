@@ -1,19 +1,16 @@
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { qrMatrix, qrPath } from "@/lib/qr";
-import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  Copy01Icon,
-  Delete02Icon,
-  QrCodeIcon,
-  SmartPhone01Icon,
-} from "@hugeicons/core-free-icons";
+import { QrCodeIcon, SmartPhone01Icon } from "@hugeicons/core-free-icons";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { OutsideAgents } from "./OutsideAgents";
+import { AllowedRow, Choice, CopyIcon, OneTimeCode } from "./remoteParts";
+import { ago, countdown } from "./remoteShared";
 
 type RemoteSettings = { enabled: boolean; lan: boolean; tailscale: boolean };
 type RemoteUrl = { kind: "tailscale" | "lan" | "local"; url: string };
@@ -79,16 +76,6 @@ export function describeAgent(agent: string | null): string {
   return os ? `${browser} on ${os}` : browser;
 }
 
-function ago(ms: number, now: number): string {
-  const s = Math.max(0, Math.round((now - ms) / 1000));
-  if (s < 60) return "just now";
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min ago`;
-  const h = Math.round(m / 60);
-  if (h < 48) return `${h} h ago`;
-  return new Date(ms).toLocaleDateString();
-}
-
 function Qr({ text }: { text: string }) {
   const { size, d } = useMemo(() => qrPath(qrMatrix(text, "M")), [text]);
   return (
@@ -102,10 +89,6 @@ function Qr({ text }: { text: string }) {
       <path d={d} fill="#000" />
     </svg>
   );
-}
-
-function copy(text: string) {
-  void navigator.clipboard?.writeText(text).catch(() => {});
 }
 
 export function RemoteSection() {
@@ -213,7 +196,7 @@ export function RemoteSection() {
     <div className="flex flex-col gap-6">
       <SectionHeader
         title="Remote access"
-        description="Use your threads from a phone or another computer, in its browser."
+        description="Use Anbo from a phone or another computer, and let agents elsewhere use its tools."
       />
 
       <div className="flex flex-col gap-2">
@@ -295,14 +278,7 @@ export function RemoteSection() {
                 <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
                   {u.url}
                 </span>
-                <button
-                  type="button"
-                  aria-label={`Copy ${u.url}`}
-                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                  onClick={() => copy(u.url)}
-                >
-                  <HugeiconsIcon icon={Copy01Icon} size={13} />
-                </button>
+                <CopyIcon text={u.url} />
               </div>
             ))}
           </div>
@@ -326,51 +302,28 @@ export function RemoteSection() {
           {pairing && link && (
             <div className="flex gap-4 rounded-lg border border-border/60 bg-card/60 p-3">
               <Qr text={link.url} />
-              <div className="flex min-w-0 flex-1 flex-col gap-2">
-                <p className="text-[12px]">
-                  Scan the code with the device's camera, or open the address
-                  there and type this code:
-                </p>
-                <p className="font-mono text-[20px] font-semibold tracking-[0.12em]">
-                  {pairing.code}
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  Good for one device, for {Math.floor(left / 60000)}:
-                  {String(Math.floor(left / 1000) % 60).padStart(2, "0")} more.
-                </p>
+              <OneTimeCode
+                lead="Scan the code with the device's camera, or open the address there and type this code:"
+                code={pairing.code}
+                note={`Good for one device, for ${countdown(left)} more.`}
+                copies={link.url}
+                copyLabel="Copy link"
+                onCancel={cancelPairing}
+              >
                 {pairing.links.length > 1 && (
                   <div className="flex flex-wrap gap-1">
                     {pairing.links.map((l) => (
-                      <button
+                      <Choice
                         key={l.url}
-                        type="button"
-                        onClick={() => setLinkKind(l.kind)}
-                        className={cn(
-                          "rounded-md border px-2 py-0.5 text-[11px]",
-                          l === link
-                            ? "border-foreground/50 bg-accent"
-                            : "border-border/60 text-muted-foreground hover:text-foreground",
-                        )}
+                        chosen={l === link}
+                        onChoose={() => setLinkKind(l.kind)}
                       >
                         {KIND_LABEL[l.kind]}
-                      </button>
+                      </Choice>
                     ))}
                   </div>
                 )}
-                <div className="mt-auto flex gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => copy(link.url)}
-                  >
-                    <HugeiconsIcon icon={Copy01Icon} size={13} />
-                    Copy link
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={cancelPairing}>
-                    Cancel
-                  </Button>
-                </div>
-              </div>
+              </OneTimeCode>
             </div>
           )}
 
@@ -380,43 +333,27 @@ export function RemoteSection() {
             </p>
           )}
           {status.devices.map((d) => (
-            <div
+            <AllowedRow
               key={d.id}
-              className="flex items-center gap-3 rounded-md border border-border/60 bg-card/60 px-3 py-2"
-            >
-              <HugeiconsIcon
-                icon={SmartPhone01Icon}
-                size={16}
-                className="shrink-0 text-muted-foreground"
-              />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="flex items-center gap-1.5 text-[12px] font-medium">
+              icon={SmartPhone01Icon}
+              label={
+                <>
                   {d.label}
                   {connected.has(d.id) && (
                     <span className="rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-normal text-emerald-600 dark:text-emerald-400">
                       connected
                     </span>
                   )}
-                </span>
-                <span className="truncate text-[10.5px] text-muted-foreground">
-                  {describeAgent(d.userAgent)}
-                  {d.address ? ` · ${d.address}` : ""} · last used{" "}
-                  {ago(d.lastSeenMs, now)}
-                </span>
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                onClick={() => void revoke(d.id)}
-              >
-                <HugeiconsIcon icon={Delete02Icon} size={13} />
-                Revoke
-              </Button>
-            </div>
+                </>
+              }
+              detail={`${describeAgent(d.userAgent)}${d.address ? ` · ${d.address}` : ""} · last used ${ago(d.lastSeenMs, now)}`}
+              onRevoke={() => void revoke(d.id)}
+            />
           ))}
         </div>
       )}
+
+      <OutsideAgents now={now} />
     </div>
   );
 }

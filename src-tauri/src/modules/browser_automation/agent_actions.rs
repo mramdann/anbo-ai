@@ -126,6 +126,9 @@ fn validate_params(method: &str, params: &mut Value) -> Result<u64, (String, Str
             "agent and terminal tool arguments must be an object".to_string(),
         ));
     }
+    if method == "agent_workspaces" {
+        return Ok(10_000);
+    }
     required_bounded_string(params, "workspace", MAX_WORKSPACE_BYTES)?;
     if method == "terminal_open" {
         let title = required_bounded_string(params, "title", MAX_TERMINAL_TITLE_BYTES)?;

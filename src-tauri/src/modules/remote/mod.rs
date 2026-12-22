@@ -9,6 +9,7 @@
 //! tailnet's connections to it without a firewall rule, and with "this
 //! network" on it listens on the LAN as well.
 
+pub mod codes;
 pub mod devices;
 pub mod server;
 pub mod tailscale;

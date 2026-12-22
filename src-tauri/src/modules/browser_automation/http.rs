@@ -6,6 +6,8 @@
 //! may be answered with a plain `application/json` object (no SSE needed for our
 //! non-streaming tools). Bounded sessions retain display-only client identity;
 //! legacy sessionless calls remain supported. Bound to loopback with Origin validation.
+//! What a tunnel on this computer passes on is not local, whatever its address
+//! says: `outside` decides about it before anything else here.
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -21,6 +23,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::net::TcpListener;
 
 use super::caller::{self, Caller};
+use super::outside::{self, oauth::Admitted};
 use crate::modules::browser_automation::actions::handle_action_as;
 use crate::modules::browser_automation::mcp::{self, PROTOCOL_VERSION, SERVER_NAME};
 use crate::modules::browser_automation::protocol::MAX_REQUEST_SIZE;
@@ -459,13 +462,22 @@ async fn handle(
     local: Option<std::net::SocketAddr>,
     owner: std::sync::Arc<tokio::sync::OnceCell<Option<u32>>>,
 ) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
-    let path = req.uri().path();
-    if path != "/mcp" {
+    let (req, visitor) = if outside::came_from_outside(req.headers()) {
+        let changed = || {
+            let _ = app.emit(outside::EVENT, ());
+        };
+        match outside::oauth::admit(req, changed).await {
+            Admitted::Client(req, client) => (req, Some(client)),
+            Admitted::Answered(answer) => return Ok(answer),
+        }
+    } else if req.uri().path() != "/mcp" {
         return Ok(empty(404));
-    }
-    if !origin_ok(req.headers()) {
+    } else if !origin_ok(req.headers()) {
         return Ok(empty(403));
-    }
+    } else {
+        (req, None)
+    };
+    let from = visitor.as_ref().map(|client| client.id.as_str());
     let session_id = req
         .headers()
         .get("mcp-session-id")
@@ -473,7 +485,7 @@ async fn handle(
         .map(str::to_owned);
     if req.method() == hyper::Method::DELETE {
         if let Some(id) = session_id {
-            if let Some(caller) = caller::remove_session(&id) {
+            if let Some(caller) = caller::remove_session(&id, from) {
                 super::activity::end_owner(&app, &caller);
             }
         }
@@ -525,18 +537,23 @@ async fn handle(
         let pty_id = owner
             .get_or_init(|| async {
                 match local {
-                    Some(local) => super::peer::http_owner(app.clone(), peer, local).await,
-                    None => None,
+                    // What connects for an app outside is the tunnel. Started
+                    // in one of Anbo's terminals, it would lend it that name.
+                    Some(local) if from.is_none() => {
+                        super::peer::http_owner(app.clone(), peer, local).await
+                    }
+                    _ => None,
                 }
             })
             .await;
-        match caller::create_session(&params["clientInfo"], *pty_id) {
+        let pty_id = if from.is_none() { *pty_id } else { None };
+        match caller::create_session(&params["clientInfo"], pty_id, from) {
             Ok(id) => new_session = Some(id),
             Err(_) => return Ok(empty(503)),
         }
         Caller::default()
     } else if let Some(id) = session_id {
-        match caller::session_caller(&id) {
+        match caller::session_caller(&id, from) {
             Some(actor) => actor,
             None => return Ok(empty(404)),
         }
@@ -554,7 +571,8 @@ async fn handle(
     } else {
         Caller::default()
     };
-    let outcome = dispatch(&app, method, &params, actor).await;
+    let access = visitor.as_ref().map(|client| client.access);
+    let outcome = dispatch(&app, method, &params, actor, access).await;
     let resp = match outcome {
         Ok(result) => rpc_success(id, result),
         Err((code, msg)) => rpc_error(id, code, &msg),
@@ -575,6 +593,8 @@ async fn dispatch(
     method: &str,
     params: &Value,
     caller: Caller,
+    // What an app outside this computer may do; None for one on it.
+    outside: Option<outside::Access>,
 ) -> Result<Value, (i32, String)> {
     match method {
         "initialize" => Ok(json!({
@@ -585,18 +605,43 @@ async fn dispatch(
             // CLI it is. Without it the skills sit there unread: a tool nothing
             // points at is a tool nobody calls. Kept short, because it is
             // prepended to a context window that has work to do.
-            "instructions": format!("{} {}", mcp::SERVER_INSTRUCTIONS, mcp::BROWSER_SESSION_INSTRUCTIONS)
+            "instructions": match outside {
+                None => format!("{} {}", mcp::SERVER_INSTRUCTIONS, mcp::BROWSER_SESSION_INSTRUCTIONS),
+                Some(access) => format!(
+                    "{} {} {}",
+                    outside::instructions(access),
+                    mcp::SERVER_INSTRUCTIONS,
+                    mcp::BROWSER_SESSION_INSTRUCTIONS
+                ),
+            }
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": mcp::tool_definitions() })),
+        "tools/list" => {
+            let tools = mcp::tool_definitions();
+            Ok(json!({ "tools": match outside {
+                None => tools,
+                Some(access) => outside::tools(tools, access),
+            } }))
+        }
         "tools/call" => {
             let name = params
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or((-32602, "tools/call requires a 'name'".to_string()))?;
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-            let action_method = mcp::tool_name_to_method(name)
-                .ok_or_else(|| (-32601, format!("unknown tool '{name}'")))?;
+            let action_method = match outside {
+                Some(_) if name == "workspace_list" => "agent_workspaces",
+                _ => mcp::tool_name_to_method(name)
+                    .ok_or_else(|| (-32601, format!("unknown tool '{name}'")))?,
+            };
+            if let Some(access) = outside {
+                if let Err(why) = outside::check(name, access) {
+                    return Ok(json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Error: [access_denied] {why}") }]
+                    }));
+                }
+            }
             match handle_action_as(app, action_method, arguments, caller).await {
                 Ok(val) => Ok(tool_result(val)),
                 Err((code, msg)) => Ok(json!({

@@ -73,6 +73,31 @@ afterEach(() => {
 });
 
 describe("agent workspace scoping", () => {
+  it("lists the open workspaces for an agent that was told of none", async () => {
+    const service = createAgentAutomationService({
+      getTabs: () => [],
+      getSpaces: () => [space(), { ...space(), id: "empty", root: null }],
+      getSessions: () => ({}),
+      getActiveTabId: () => null,
+      getBuffer: () => null,
+      write: () => true,
+      spawn: async () => null,
+      subscribeSessions: () => () => {},
+    });
+    const { name, root, id } = space();
+    // One without a folder is no workspace a tool could work in.
+    await expect(
+      service.handle({
+        requestId: "outside",
+        method: "agent_workspaces",
+        params: {},
+      }),
+    ).resolves.toEqual({
+      result: { workspaces: [{ name, root, spaceId: id }] },
+    });
+    service.dispose();
+  });
+
   it("returns a memory admission failure without typing or waiting for spawn", async () => {
     const write = vi.fn(() => true);
     const service = createAgentAutomationService({

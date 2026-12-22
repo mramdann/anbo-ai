@@ -1326,6 +1326,17 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
       request: AgentAutomationRequest,
     ): Promise<AgentAutomationResponse> {
       const params = request.params ?? {};
+      if (request.method === "agent_workspaces") {
+        return {
+          result: {
+            workspaces: deps
+              .getSpaces()
+              .flatMap(({ id, name, root }) =>
+                root ? [{ name, root, spaceId: id }] : [],
+              ),
+          },
+        };
+      }
       if (request.method === "agent_spawn") {
         const resolved = resolveWorkspace(params);
         if (!resolved.ok) return resolved.response;

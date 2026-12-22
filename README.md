@@ -170,6 +170,8 @@ Enable **Settings -> Browser automation** and connect an MCP client to Anbo's lo
 
 The server exposes `browser_*` automation, `agent_*` orchestration, `terminal_*` shared terminals, and `skills_*` tools; the built-in `anbo` skill (`skills_read`) tells an agent how to use them. Agent operations require an explicit workspace path or space id and never switch the user's active workspace. Automatic project-local MCP setup is available for Claude, Codex, OpenCode, and Antigravity from Settings. The HTTP endpoint accepts loopback connections only and does not require a token in project configuration.
 
+To let an agent elsewhere use these tools, such as Claude on the web or the Gemini app, turn on **Settings -> Remote access -> Agents outside this computer**, point an https tunnel of your own (Cloudflare Tunnel, Tailscale Funnel) at `http://127.0.0.1:7331`, and add `https://<your address>/mcp` to the app as a custom connector. It opens a page of Anbo's; type the one-time code that Settings made there. The code decides what the app may do: read only, the browser, or everything. In the Gemini app, reload once after adding it (View -> Reload), or Gemini says it has no access to Anbo. Until you turn it on, Anbo refuses whatever comes through a tunnel.
+
 If another program holds port 7331 when Anbo starts, the endpoint listens on 17331 instead, or on 27331 if that is taken too, and a notice names the port in use. Agents started from Anbo are set up for that port at every launch; a client configured by hand has to be pointed at it, or the other program closed and Anbo restarted.
 
 ## Build from source

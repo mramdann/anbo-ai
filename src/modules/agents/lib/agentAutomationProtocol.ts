@@ -12,6 +12,8 @@ export type TerminalAutomationMethod =
   | "terminal_interrupt";
 
 export type AgentAutomationMethod =
+  /** The open workspaces, for an agent outside this computer (round 200). */
+  | "agent_workspaces"
   | "agent_spawn"
   | "agent_list"
   | "agent_status"

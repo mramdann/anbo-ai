@@ -30,6 +30,9 @@ pub struct Caller {
     pub label: &'static str,
     owner: Option<String>,
     pub(super) pty_id: Option<u32>,
+    /// The signed-in app this is, when it reaches Anbo from outside this
+    /// computer (`outside`).
+    outside: Option<String>,
 }
 
 impl Serialize for Caller {
@@ -79,6 +82,7 @@ impl Default for Caller {
             label: "Remote agent",
             owner: None,
             pty_id: None,
+            outside: None,
         }
     }
 }
@@ -90,6 +94,7 @@ impl Caller {
             label: "Anbo",
             owner: Some("internal".into()),
             pty_id: None,
+            outside: None,
         }
     }
 
@@ -129,6 +134,7 @@ impl Caller {
             label,
             owner: None,
             pty_id: None,
+            outside: None,
         }
     }
 
@@ -146,6 +152,11 @@ impl Caller {
 
     pub(super) fn with_pty(mut self, pty_id: Option<u32>) -> Self {
         self.pty_id = pty_id;
+        self
+    }
+
+    fn with_outside(mut self, client: Option<&str>) -> Self {
+        self.outside = client.map(str::to_owned);
         self
     }
 }
@@ -184,18 +195,28 @@ impl Sessions {
         self.0.insert(id, (caller, now));
     }
 
-    fn caller(&mut self, id: &str, now: Instant) -> Option<Caller> {
+    /// The caller of a session, for whoever opened it: an app outside gets no
+    /// session of another one or of an agent on this computer, nor the other
+    /// way round.
+    fn caller(&mut self, id: &str, outside: Option<&str>, now: Instant) -> Option<Caller> {
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
         self.prune(now);
         let (caller, touched) = self.0.get_mut(id)?;
+        if caller.outside.as_deref() != outside {
+            return None;
+        }
         *touched = now;
         Some(caller.clone())
     }
 }
 
-pub fn create_session(info: &Value, pty_id: Option<u32>) -> Result<String, String> {
+pub fn create_session(
+    info: &Value,
+    pty_id: Option<u32>,
+    outside: Option<&str>,
+) -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
     let id = bytes
@@ -207,25 +228,47 @@ pub fn create_session(info: &Value, pty_id: Option<u32>) -> Result<String, Strin
         .map_err(|_| "session registry unavailable")?;
     guard.get_or_insert_with(Sessions::default).insert(
         id.clone(),
-        Caller::from_client_info(info).with_pty(pty_id),
+        Caller::from_client_info(info)
+            .with_pty(pty_id)
+            .with_outside(outside),
         Instant::now(),
     );
     Ok(id)
 }
 
-pub fn session_caller(id: &str) -> Option<Caller> {
+pub fn session_caller(id: &str, outside: Option<&str>) -> Option<Caller> {
     let mut guard = SESSIONS.lock().ok()?;
-    guard.as_mut()?.caller(id, Instant::now())
+    guard.as_mut()?.caller(id, outside, Instant::now())
 }
 
-pub fn remove_session(id: &str) -> Option<Caller> {
-    SESSIONS
-        .lock()
-        .ok()?
-        .as_mut()?
-        .0
-        .remove(id)
-        .map(|(caller, _)| caller)
+pub fn remove_session(id: &str, outside: Option<&str>) -> Option<Caller> {
+    let mut guard = SESSIONS.lock().ok()?;
+    let sessions = guard.as_mut()?;
+    let caller = sessions.caller(id, outside, Instant::now())?;
+    sessions.0.remove(id);
+    Some(caller)
+}
+
+/// Ends the sessions of one app outside this computer, or of all of them.
+pub fn remove_outside_sessions(client: Option<&str>) -> Vec<Caller> {
+    let Ok(mut guard) = SESSIONS.lock() else {
+        return Vec::new();
+    };
+    let Some(sessions) = guard.as_mut() else {
+        return Vec::new();
+    };
+    let mut ended = Vec::new();
+    sessions.0.retain(|_, (caller, _)| {
+        let goes = match client {
+            Some(client) => caller.outside.as_deref() == Some(client),
+            None => caller.outside.is_some(),
+        };
+        if goes {
+            ended.push(caller.clone());
+        }
+        !goes
+    });
+    ended
 }
 
 pub fn clear_sessions() {
@@ -315,6 +358,23 @@ mod tests {
     }
 
     #[test]
+    fn a_session_answers_only_whoever_opened_it() {
+        let mut sessions = Sessions::default();
+        let now = Instant::now();
+        let (here, app) = ("a".repeat(64), "b".repeat(64));
+        let claude = Caller::from_client_info(&json!({"name": "claude-ai"}));
+        sessions.insert(here.clone(), claude.clone(), now);
+        sessions.insert(app.clone(), claude.with_outside(Some("app-1")), now);
+
+        assert!(sessions.caller(&here, None, now).is_some());
+        assert!(sessions.caller(&app, Some("app-1"), now).is_some());
+        // Knowing another caller's session id is not being it.
+        assert!(sessions.caller(&here, Some("app-1"), now).is_none());
+        assert!(sessions.caller(&app, None, now).is_none());
+        assert!(sessions.caller(&app, Some("app-2"), now).is_none());
+    }
+
+    #[test]
     fn private_connection_ids_are_stable_but_never_serialized() {
         let info = json!({"name":"codex", "instance":"a".repeat(64)});
         let caller = Caller::from_pipe_info(&info).with_pty(Some(123));
@@ -370,12 +430,12 @@ mod tests {
             Caller::from_client_info(&json!({"name":"codex_cli_rs"})),
             now,
         );
-        assert_eq!(sessions.caller(&first, now).unwrap().brand, "claude");
-        assert_eq!(sessions.caller(&second, now).unwrap().brand, "codex");
+        assert_eq!(sessions.caller(&first, None, now).unwrap().brand, "claude");
+        assert_eq!(sessions.caller(&second, None, now).unwrap().brand, "codex");
         sessions.0.remove(&first);
-        assert!(sessions.caller(&first, now).is_none());
-        assert_eq!(sessions.caller(&second, now).unwrap().brand, "codex");
-        assert!(sessions.caller("invalid", now).is_none());
+        assert!(sessions.caller(&first, None, now).is_none());
+        assert_eq!(sessions.caller(&second, None, now).unwrap().brand, "codex");
+        assert!(sessions.caller("invalid", None, now).is_none());
     }
 
     #[test]
@@ -396,13 +456,13 @@ mod tests {
         // The client after the cap is served; the session touched longest ago goes.
         sessions.insert("e".repeat(64), Caller::default(), later);
         assert_eq!(sessions.0.len(), MAX_SESSIONS);
-        assert!(sessions.caller(&stalest, later).is_none());
-        assert!(sessions.caller(&newest, later).is_some());
-        assert!(sessions.caller(&"e".repeat(64), later).is_some());
+        assert!(sessions.caller(&stalest, None, later).is_none());
+        assert!(sessions.caller(&newest, None, later).is_some());
+        assert!(sessions.caller(&"e".repeat(64), None, later).is_some());
         // A session that is still being used is not the one to go.
         let second = format!("{:064x}", 1);
         assert!(sessions
-            .caller(&second, later + Duration::from_secs(1))
+            .caller(&second, None, later + Duration::from_secs(1))
             .is_some());
         sessions.insert(
             "f".repeat(64),
@@ -410,8 +470,10 @@ mod tests {
             later + Duration::from_secs(2),
         );
         let after = later + Duration::from_secs(3);
-        assert!(sessions.caller(&second, after).is_some());
-        assert!(sessions.caller(&format!("{:064x}", 2), after).is_none());
+        assert!(sessions.caller(&second, None, after).is_some());
+        assert!(sessions
+            .caller(&format!("{:064x}", 2), None, after)
+            .is_none());
     }
 
     #[test]
@@ -420,10 +482,14 @@ mod tests {
         let now = Instant::now();
         let live = "0".repeat(64);
         sessions.insert(live.clone(), Caller::default(), now);
-        assert!(sessions.caller(&live, now + SESSION_TTL / 2).is_some());
+        assert!(sessions
+            .caller(&live, None, now + SESSION_TTL / 2)
+            .is_some());
         sessions.insert("e".repeat(64), Caller::default(), now + SESSION_TTL);
         // The half-day touch kept it; a full day after that touch it is gone.
         assert_eq!(sessions.0.len(), 2);
-        assert!(sessions.caller(&live, now + SESSION_TTL * 2).is_none());
+        assert!(sessions
+            .caller(&live, None, now + SESSION_TTL * 2)
+            .is_none());
     }
 }
