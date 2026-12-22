@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.48.1](https://github.com/mramdann/anbo-ai/compare/v0.48.0...v0.48.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **deps:** take the Dependabot updates of Dec 22, with Tauri 2.13.1 ([6aba42f](https://github.com/mramdann/anbo-ai/commit/6aba42f6d99bf42bb57c7d494b1f720bd88402da))
+* **markdown:** "Open link" opens the link again ([09e4349](https://github.com/mramdann/anbo-ai/commit/09e4349988d81aecd1493aa38f3d8c2b07a027db))
+
 ## [0.48.0](https://github.com/mramdann/anbo-ai/compare/v0.47.0...v0.48.0) (2026-12-22)
 
 
