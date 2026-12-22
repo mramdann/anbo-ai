@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.48.0](https://github.com/mramdann/anbo-ai/compare/v0.47.0...v0.48.0) (2026-12-22)
+
+
+### Features
+
+* **agents:** usage of OpenCode and Antigravity sessions ([c3693b8](https://github.com/mramdann/anbo-ai/commit/c3693b8517fd39978004629144ecc56caa98135e))
+* **sidebar:** plan usage at the sidebar's foot ([0fb528f](https://github.com/mramdann/anbo-ai/commit/0fb528f1e2399606e066f9ca5ca0fe9390dee04f))
+
+
+### Bug Fixes
+
+* **agents:** threads show the agent's live work and the images it names ([d72665f](https://github.com/mramdann/anbo-ai/commit/d72665f704768b456ebdfe3c7bee986c5aee58d1))
+* **agents:** usage shows for agents of a workspace resumed minutes later ([7a2f053](https://github.com/mramdann/anbo-ai/commit/7a2f053c2c40f406b9b06cf995f9dc814780ca93))
+* **deps:** read raw HTML in replies with parse5 8.1 ([b58dabc](https://github.com/mramdann/anbo-ai/commit/b58dabc5d449c7fff967527ade8d7bd766bb7cdb))
+* **threads:** an OpenCode reply that failed says why ([eb2c133](https://github.com/mramdann/anbo-ai/commit/eb2c133e08bd056c9a9e2870bf70778ff606ed6d))
+
 ## [0.47.0](https://github.com/mramdann/anbo-ai/compare/v0.46.0...v0.47.0) (2026-12-21)
 
 
