@@ -9,7 +9,7 @@ import {
   type AgentUsage,
   formatTokens,
   formatUsd,
-  limitWindowLabel,
+  limitLabel,
   type PlanLimit,
   type PlanUsage,
   planUsageByAgent,
@@ -61,9 +61,8 @@ function Details({ usage }: { usage: AgentUsage }) {
         </div>
       ) : null}
       {usage.limits.map((limit) => (
-        <div key={limit.windowMinutes}>
-          {limitWindowLabel(limit.windowMinutes)} limit:{" "}
-          {Math.round(limit.usedPercent)}% used
+        <div key={limit.label ?? limit.windowMinutes}>
+          {limitLabel(limit)} limit: {Math.round(limit.usedPercent)}% used
           {resetIn(limit, now) ? `, ${resetIn(limit, now)}` : ""}
           {usage.plan ? ` · ${usage.plan}` : ""}
         </div>
@@ -77,7 +76,7 @@ function LimitBar({ limit }: { limit: PlanLimit }) {
   const left = Math.max(0, Math.min(100, 100 - limit.usedPercent));
   return (
     <span className="flex min-w-0 flex-1 items-center gap-1.5">
-      <span className="shrink-0">{limitWindowLabel(limit.windowMinutes)}</span>
+      <span className="shrink-0">{limitLabel(limit)}</span>
       <span className="h-1 min-w-5 flex-1 overflow-hidden rounded-full bg-foreground/10">
         <span
           className={cn(
@@ -106,9 +105,11 @@ function PlanDetails({ plan, now }: { plan: PlanUsage; now: number }) {
         {plan.plan ? ` · ${plan.plan}` : ""}
       </div>
       {plan.limits.map((limit) => (
-        <div key={limit.windowMinutes} className="text-muted-foreground">
-          {limitWindowLabel(limit.windowMinutes)} limit:{" "}
-          {Math.round(100 - limit.usedPercent)}% left
+        <div
+          key={limit.label ?? limit.windowMinutes}
+          className="text-muted-foreground"
+        >
+          {limitLabel(limit)} limit: {Math.round(100 - limit.usedPercent)}% left
           {resetIn(limit, now) ? `, ${resetIn(limit, now)}` : ""}
         </div>
       ))}
@@ -162,7 +163,10 @@ export function SidebarUsage({
             <span key={plan.agent} className="flex items-center gap-2">
               <AgentIcon agent={plan.agent} size={12} className="shrink-0" />
               {plan.limits.map((limit) => (
-                <LimitBar key={limit.windowMinutes} limit={limit} />
+                <LimitBar
+                  key={limit.label ?? limit.windowMinutes}
+                  limit={limit}
+                />
               ))}
             </span>
           ))}

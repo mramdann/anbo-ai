@@ -4,8 +4,9 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { type AgentUsage, useAgentUsageStore } from "./agentUsage";
 import { collectAgentResumeLeaves } from "./resume";
 
-/** CLIs whose transcript the usage reader understands. */
-const READABLE = new Set(["claude", "codex"]);
+/** CLIs whose usage Anbo reads: from the transcript (Claude, Codex) or from
+ *  the session's database (OpenCode, Antigravity). */
+const READABLE = new Set(["claude", "codex", "opencode", "antigravity"]);
 
 /** How long to wait before looking again at a leaf that could not be watched. */
 const RETRY_MS = 3000;

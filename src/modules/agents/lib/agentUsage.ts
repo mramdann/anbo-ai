@@ -23,6 +23,9 @@ export type PlanLimit = {
   usedPercent: number;
   /** Unix seconds. */
   resetsAt: number | null;
+  /** What the limit is of when it is no window of time: Antigravity keeps
+   *  a quota per family of models ("Gemini", "Claude"). */
+  label?: string;
 };
 
 /** What one agent session used so far, read from its CLI's transcript. */
@@ -39,6 +42,8 @@ export type AgentUsage = {
   effort?: string | null;
   /** The model Claude's status line names now (newer than `model`). */
   liveModel?: string | null;
+  /** What the CLI itself says the session cost, in USD (OpenCode). */
+  costUsd?: number | null;
   /** The CLI it is of, which Anbo's watch adds. */
   agent?: string;
 };
@@ -92,10 +97,13 @@ function priceFor(model: string): Price | null {
  * What the tokens would cost at API prices: not the user's bill on a plan.
  * Anthropic bills cache writes at 1.25 times input, or twice for an hour.
  */
-export function usageCost(usage: Pick<AgentUsage, "models">): {
+export function usageCost(usage: Pick<AgentUsage, "models" | "costUsd">): {
   usd: number;
   complete: boolean;
 } {
+  // A CLI that reckons the cost itself knows the provider's real price.
+  if (typeof usage.costUsd === "number")
+    return { usd: usage.costUsd, complete: true };
   let usd = 0;
   let complete = true;
   for (const entry of usage.models) {
@@ -137,6 +145,11 @@ export function limitWindowLabel(minutes: number): string {
   if (minutes > 0 && minutes % 1440 === 0) return `${minutes / 1440}d`;
   if (minutes > 0 && minutes % 60 === 0) return `${minutes / 60}h`;
   return minutes > 0 ? `${minutes}m` : "limit";
+}
+
+/** A limit's name: what it is of, or its window. */
+export function limitLabel(limit: PlanLimit): string {
+  return limit.label || limitWindowLabel(limit.windowMinutes);
 }
 
 /** One CLI's plan limits, as the session that read them last has them. */
@@ -199,7 +212,7 @@ export function usageSummary(usage: AgentUsage): string[] {
     usage.contextTokens > 0 ? `${formatTokens(usage.contextTokens)} ctx` : null,
     cost.usd > 0 ? `${cost.complete ? "" : "≥"}${formatUsd(cost.usd)}` : null,
     tightest
-      ? `${limitWindowLabel(tightest.windowMinutes)} ${Math.round(tightest.usedPercent)}%`
+      ? `${limitLabel(tightest)} ${Math.round(tightest.usedPercent)}%`
       : null,
   ].filter((part): part is string => part !== null);
 }

@@ -37,7 +37,7 @@ import { readAgentScreen } from "../lib/agentScreenClassifier";
 import {
   type AgentUsage,
   formatTokens,
-  limitWindowLabel,
+  limitLabel,
   usageSummary,
   useAgentUsageStore,
 } from "../lib/agentUsage";
@@ -295,7 +295,7 @@ const resumePlans = new Map<
 /** A limit's window, what it used and when it resets, as a sentence. */
 function limitLine(limit: AgentUsage["limits"][number], now: number): string {
   const parts = [
-    `${limitWindowLabel(limit.windowMinutes)}: ${Math.round(limit.usedPercent)}% used`,
+    `${limitLabel(limit)}: ${Math.round(limit.usedPercent)}% used`,
   ];
   if (limit.resetsAt) {
     const left = limit.resetsAt * 1000 - now;

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -236,6 +236,10 @@ pub struct PlanLimit {
     used_percent: f64,
     /// Unix seconds.
     resets_at: Option<i64>,
+    /// What the limit is of, when it is no window of time: Antigravity
+    /// keeps one quota per family of models ("Gemini", "Claude").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
 }
 
 /// What one session used so far.
@@ -258,6 +262,9 @@ pub struct AgentUsage {
     /// The model Claude's status line names now: after a switch or a resume
     /// it is right before the next request names it.
     live_model: Option<String>,
+    /// What the CLI itself says the session cost, in USD (OpenCode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_usd: Option<f64>,
 }
 
 pub(crate) fn count(value: &Value) -> u64 {
@@ -476,6 +483,7 @@ fn codex_limit(value: &Value) -> Option<PlanLimit> {
         window_minutes: value["window_minutes"].as_u64().unwrap_or(0),
         used_percent,
         resets_at: value["resets_at"].as_i64(),
+        label: None,
     })
 }
 
@@ -503,6 +511,7 @@ impl CodexUsage {
             // Codex names its effort in the transcript; the thread reads it there.
             effort: None,
             live_model: None,
+            cost_usd: None,
         }
     }
 }
@@ -566,6 +575,154 @@ impl LineSink for CodexUsage {
     }
 }
 
+/// A count OpenCode or Antigravity wrote, as a number or as a string.
+fn loose_count(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or(0)
+}
+
+/// What an OpenCode session used, from `opencode export`: tokens and the
+/// cost OpenCode reckons per model, and how full the last request was.
+/// OpenCode 2 writes a message's fields on it, 1.x under `info`.
+pub(crate) fn opencode_usage(export: &Value) -> AgentUsage {
+    let mut by_model: BTreeMap<String, ModelUsage> = BTreeMap::new();
+    let mut usage = AgentUsage::default();
+    let mut cost = 0.0;
+    for message in export["messages"].as_array().into_iter().flatten() {
+        let info = if message["info"].is_object() {
+            &message["info"]
+        } else {
+            message
+        };
+        if info["role"] != "assistant" && info["type"] != "assistant" {
+            continue;
+        }
+        let tokens = &info["tokens"];
+        let used = Tokens {
+            input: loose_count(&tokens["input"]),
+            cache_read: loose_count(&tokens["cache"]["read"]),
+            cache_write: loose_count(&tokens["cache"]["write"]),
+            cache_write_long: 0,
+            // Reasoning is billed as output, as Claude's thinking is.
+            output: loose_count(&tokens["output"]) + loose_count(&tokens["reasoning"]),
+        };
+        if used == Tokens::default() {
+            continue;
+        }
+        let model = info["model"]["id"]
+            .as_str()
+            .or_else(|| info["modelID"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let entry = by_model.entry(model.clone()).or_insert_with(|| ModelUsage {
+            model: model.clone(),
+            ..ModelUsage::default()
+        });
+        entry.tokens.add(used);
+        entry.requests += 1;
+        cost += info["cost"].as_f64().unwrap_or(0.0);
+        usage.context_tokens = used.input + used.cache_read + used.cache_write;
+        usage.model = (!model.is_empty()).then_some(model);
+    }
+    usage.models = by_model.into_values().collect();
+    // The session's own total also counts what made its title.
+    let total = export["info"]["cost"].as_f64().unwrap_or(cost);
+    usage.cost_usd = (!usage.models.is_empty()).then_some(total);
+    usage
+}
+
+/// What an Antigravity conversation used, from its steps, and the plan's
+/// quotas from the server's user status, when asked (`status`, read at
+/// `now_ms`). Its models go by code names; the status names them.
+pub(crate) fn antigravity_usage(steps: &Value, status: Option<&Value>, now_ms: u64) -> AgentUsage {
+    let configs = status
+        .and_then(|status| status.pointer("/userStatus/cascadeModelConfigData/clientModelConfigs"))
+        .and_then(Value::as_array);
+    let label_of = |code: &str| -> String {
+        configs
+            .into_iter()
+            .flatten()
+            .find(|config| {
+                config
+                    .pointer("/modelOrAlias/model")
+                    .and_then(Value::as_str)
+                    == Some(code)
+            })
+            .and_then(|config| config["label"].as_str())
+            .unwrap_or(code)
+            .to_string()
+    };
+    let mut by_model: BTreeMap<String, ModelUsage> = BTreeMap::new();
+    let mut usage = AgentUsage::default();
+    for step in steps["steps"].as_array().into_iter().flatten() {
+        let Some(counted) = step.pointer("/metadata/modelUsage") else {
+            continue;
+        };
+        let cached =
+            loose_count(&counted["cacheReadTokens"]) + loose_count(&counted["cachedInputTokens"]);
+        let used = Tokens {
+            input: loose_count(&counted["inputTokens"]).saturating_sub(cached),
+            cache_read: cached,
+            cache_write: 0,
+            cache_write_long: 0,
+            output: loose_count(&counted["outputTokens"]),
+        };
+        if used == Tokens::default() {
+            continue;
+        }
+        let model = label_of(counted["model"].as_str().unwrap_or(""));
+        let entry = by_model.entry(model.clone()).or_insert_with(|| ModelUsage {
+            model: model.clone(),
+            ..ModelUsage::default()
+        });
+        entry.tokens.add(used);
+        entry.requests += 1;
+        usage.context_tokens = used.input + used.cache_read;
+        usage.model = (!model.is_empty()).then_some(model);
+    }
+    usage.models = by_model.into_values().collect();
+    if let Some(status) = status {
+        // Models share a quota: one bar per pool, named by its family.
+        let mut pools: Vec<(String, PlanLimit)> = Vec::new();
+        for config in configs.into_iter().flatten() {
+            let quota = &config["quotaInfo"];
+            let Some(reset) = quota["resetTime"].as_str() else {
+                continue;
+            };
+            // A field at zero is left out of the answer: none left.
+            let left = quota["remainingFraction"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let key = format!("{left}@{reset}");
+            if pools.iter().any(|(seen, _)| *seen == key) {
+                continue;
+            }
+            let label = config["label"].as_str().unwrap_or("");
+            let family = label.split_whitespace().next().unwrap_or(label);
+            pools.push((
+                key,
+                PlanLimit {
+                    window_minutes: 0,
+                    used_percent: (1.0 - left) * 100.0,
+                    resets_at: super::resume::rfc3339_utc_ms(reset).map(|ms| (ms / 1000) as i64),
+                    label: Some(family.chars().take(24).collect()),
+                },
+            ));
+        }
+        usage.limits = pools.into_iter().map(|(_, limit)| limit).collect();
+        usage.plan = status
+            .pointer("/userStatus/userTier/name")
+            .and_then(Value::as_str)
+            .filter(|name| name.len() <= 40)
+            .map(str::to_string);
+        usage.limits_at = (!usage.limits.is_empty()).then_some(now_ms);
+    }
+    usage
+}
+
 pub(crate) enum UsageReader {
     Claude(ClaudeUsage),
     Codex(CodexUsage),
@@ -627,7 +784,18 @@ impl UsageWatch {
 
 struct Subscription {
     pty_id: u32,
-    _watcher: RecommendedWatcher,
+    _watcher: Option<RecommendedWatcher>,
+    /// Ends a database-kept session's worker with the subscription.
+    _stop: Option<StopFlag>,
+}
+
+/// Set when its subscription goes: the worker it was given to then ends.
+struct StopFlag(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopFlag {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 static WATCHES: LazyLock<Mutex<HashMap<String, Subscription>>> =
@@ -661,6 +829,9 @@ pub async fn anbo_watch_agent_usage(
 ) -> Result<(), String> {
     if key.is_empty() || key.len() > 128 {
         return Err("invalid subscription key".into());
+    }
+    if matches!(agent.as_str(), "opencode" | "antigravity") {
+        return watch_database_usage(app, key, pty_id, cwd, agent, session_id, on_change).await;
     }
     let reader = UsageReader::for_agent(&agent).ok_or("no usage reader for this agent")?;
     let account = super::resume::resolve_account_dir(account_dir.as_deref())?;
@@ -769,7 +940,8 @@ pub async fn anbo_watch_agent_usage(
             key,
             Subscription {
                 pty_id,
-                _watcher: watcher,
+                _watcher: Some(watcher),
+                _stop: None,
             },
         );
         Ok(())
@@ -779,6 +951,117 @@ pub async fn anbo_watch_agent_usage(
 }
 
 /// Where the statusline tap writes Claude's plan limits, one file per session.
+/// How often a database-kept session's files are looked at for a change.
+const DATABASE_POLL: Duration = Duration::from_secs(2);
+/// The least time between two reads of one: an OpenCode export starts a
+/// whole program, and usage need not be as fresh as the thread.
+const DATABASE_GAP: Duration = Duration::from_secs(6);
+/// How often Antigravity's server is asked for the plan's quotas.
+const QUOTA_GAP: Duration = Duration::from_secs(60);
+
+/// Usage of an OpenCode or Antigravity session, which keep it in a database:
+/// read again whenever the session's files change, at most every few
+/// seconds, by a worker that ends with the subscription.
+async fn watch_database_usage(
+    app: tauri::AppHandle,
+    key: String,
+    pty_id: u32,
+    cwd: String,
+    agent: String,
+    session_id: String,
+    on_change: Channel<AgentUsage>,
+) -> Result<(), String> {
+    use super::chat::snapshot::Source;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cwd = authorize_existing_path(
+        &app.state::<WorkspaceRegistry>(),
+        &cwd,
+        &WorkspaceEnv::Local,
+    )?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !app.state::<PtyState>().is_live(pty_id) {
+            return Err("PTY is closed".into());
+        }
+        let source = Source::of(&agent, pty_id, &cwd, &session_id)
+            .ok_or("no usage reader for this agent")??;
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut watches = WATCHES.lock().unwrap();
+            if watches.len() >= MAX_WATCHES || watches.contains_key(&key) {
+                return Err("subscription unavailable".into());
+            }
+            watches.insert(
+                key,
+                Subscription {
+                    pty_id,
+                    _watcher: None,
+                    _stop: Some(StopFlag(Arc::clone(&stop))),
+                },
+            );
+        }
+        let worker = move || {
+            let mut stamp = None;
+            let mut last_sent: Option<AgentUsage> = None;
+            let mut status: Option<(Value, Instant)> = None;
+            let mut last_read: Option<Instant> = None;
+            while !stop.load(Ordering::Relaxed) {
+                let now = source.usage_stamp();
+                let due = last_read.is_none_or(|at| at.elapsed() >= DATABASE_GAP);
+                if (now != stamp || last_read.is_none()) && due {
+                    let raw = source.usage_raw(&app);
+                    last_read = Some(Instant::now());
+                    // Unread, the session is read again at its next change.
+                    if let Ok(raw) = raw {
+                        stamp = now;
+                        let usage = if agent == "antigravity" {
+                            if status
+                                .as_ref()
+                                .is_none_or(|(_, at)| at.elapsed() >= QUOTA_GAP)
+                            {
+                                if let Some(answer) = source.quota_status(&app) {
+                                    status = Some((answer, Instant::now()));
+                                }
+                            }
+                            let at = status.as_ref().map(|(_, at)| {
+                                let age = at.elapsed().as_millis() as u64;
+                                now_ms().saturating_sub(age)
+                            });
+                            antigravity_usage(
+                                &raw,
+                                status.as_ref().map(|(value, _)| value),
+                                at.unwrap_or(0),
+                            )
+                        } else {
+                            opencode_usage(&raw)
+                        };
+                        if last_sent.as_ref() != Some(&usage) {
+                            if on_change.send(usage.clone()).is_err() {
+                                return;
+                            }
+                            last_sent = Some(usage);
+                        }
+                    }
+                }
+                std::thread::sleep(DATABASE_POLL);
+            }
+        };
+        std::thread::Builder::new()
+            .name("anbo-usage-db".into())
+            .spawn(worker)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub(crate) fn claude_limits_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     let dir = app
         .path()
@@ -1270,5 +1553,92 @@ mod tests {
         let mut usage = CodexUsage::default();
         usage.line(br#"{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"{\"type\":\"token_count\"}"}}"#);
         assert_eq!(usage.snapshot(), AgentUsage::default());
+    }
+
+    #[test]
+    fn opencode_usage_counts_its_messages_and_takes_its_own_cost() {
+        // OpenCode 2.6's export, cut down; the second reply's tokens are the
+        // context now.
+        let export: Value = serde_json::json!({
+            "info": { "cost": 0.0123, "tokens": { "input": 99 } },
+            "messages": [
+                { "type": "user", "content": "hi" },
+                { "type": "assistant", "model": { "id": "deepseek-v4.1-flash-free" }, "cost": 0.004,
+                  "tokens": { "input": 900, "output": 40, "reasoning": 10, "cache": { "read": 100, "write": 0 } } },
+                { "type": "idle" },
+                { "type": "assistant", "model": { "id": "deepseek-v4.1-flash-free" }, "cost": 0.006,
+                  "tokens": { "input": 1045, "output": 63, "reasoning": 0, "cache": { "read": 19456, "write": 5 } } },
+                { "type": "assistant", "model": { "id": "empty" }, "tokens": {} }
+            ]
+        });
+        let usage = opencode_usage(&export);
+        assert_eq!(usage.models.len(), 1);
+        assert_eq!(usage.models[0].model, "deepseek-v4.1-flash-free");
+        assert_eq!(usage.models[0].requests, 2);
+        assert_eq!(usage.models[0].tokens.input, 1945);
+        assert_eq!(usage.models[0].tokens.output, 113);
+        assert_eq!(usage.models[0].tokens.cache_read, 19556);
+        assert_eq!(usage.context_tokens, 1045 + 19456 + 5);
+        assert_eq!(usage.model.as_deref(), Some("deepseek-v4.1-flash-free"));
+        assert_eq!(usage.cost_usd, Some(0.0123));
+        assert!(usage.limits.is_empty());
+
+        // OpenCode 1.x: a message's fields under `info`, the model as modelID.
+        let old: Value = serde_json::json!({ "messages": [
+            { "info": { "role": "assistant", "modelID": "kimi-k3", "cost": 0.5,
+                        "tokens": { "input": 10, "output": 2, "cache": { "read": 0, "write": 0 } } } }
+        ]});
+        let usage = opencode_usage(&old);
+        assert_eq!(usage.models[0].model, "kimi-k3");
+        assert_eq!(usage.cost_usd, Some(0.5));
+        assert_eq!(
+            opencode_usage(&serde_json::json!({ "messages": [] })),
+            AgentUsage::default()
+        );
+    }
+
+    #[test]
+    fn antigravity_usage_reads_steps_and_one_bar_per_quota_pool() {
+        // Antigravity 1.x writes counts as strings and names models by code.
+        let steps: Value = serde_json::json!({ "steps": [
+            { "type": "CORTEX_STEP_TYPE_USER_INPUT", "metadata": {} },
+            { "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "metadata": { "modelUsage": {
+                "model": "MODEL_PLACEHOLDER_M532", "inputTokens": "30196", "outputTokens": "35" } } },
+            { "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "metadata": { "modelUsage": {
+                "model": "MODEL_PLACEHOLDER_M532", "inputTokens": "31000", "cacheReadTokens": "30000", "outputTokens": "12" } } }
+        ]});
+        let status: Value = serde_json::json!({ "userStatus": {
+            "userTier": { "name": "Google AI Pro" },
+            "cascadeModelConfigData": { "clientModelConfigs": [
+                { "label": "Gemini Neon (High)", "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M532" },
+                  "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2026-12-22T07:23:47Z" } },
+                { "label": "Gemini Carbon (Low)", "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M438" },
+                  "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2026-12-22T07:23:47Z" } },
+                { "label": "Claude Opus 5.5 (High)", "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M402" },
+                  "quotaInfo": { "resetTime": "2026-12-22T08:54:36Z" } },
+                { "label": "No quota", "modelOrAlias": { "model": "X" } }
+            ]}
+        }});
+        let usage = antigravity_usage(&steps, Some(&status), 1_000);
+        assert_eq!(usage.models.len(), 1);
+        assert_eq!(usage.models[0].model, "Gemini Neon (High)");
+        assert_eq!(usage.models[0].requests, 2);
+        assert_eq!(usage.models[0].tokens.input, 30196 + 1000);
+        assert_eq!(usage.models[0].tokens.cache_read, 30000);
+        assert_eq!(usage.context_tokens, 31000);
+        assert_eq!(usage.plan.as_deref(), Some("Google AI Pro"));
+        assert_eq!(usage.limits_at, Some(1_000));
+        assert_eq!(usage.limits.len(), 2);
+        assert_eq!(usage.limits[0].label.as_deref(), Some("Gemini"));
+        assert!((usage.limits[0].used_percent - 25.0).abs() < 1e-9);
+        assert_eq!(usage.limits[0].resets_at, Some(1_797_924_227));
+        // A pool with no fraction left has none left.
+        assert_eq!(usage.limits[1].label.as_deref(), Some("Claude"));
+        assert!((usage.limits[1].used_percent - 100.0).abs() < 1e-9);
+
+        // Unasked, the steps alone: no limits, no plan.
+        let alone = antigravity_usage(&steps, None, 1_000);
+        assert!(alone.limits.is_empty() && alone.plan.is_none() && alone.limits_at.is_none());
+        assert_eq!(alone.models[0].model, "MODEL_PLACEHOLDER_M532");
     }
 }

@@ -22,9 +22,11 @@ vi.mock("@/modules/terminal", () => ({ ptyIdForLeaf: () => 4 }));
 import {
   type AgentUsage,
   formatTokens,
+  limitLabel,
   limitWindowLabel,
   planUsageByAgent,
   usageCost,
+  usageSummary,
   useAgentUsageStore,
 } from "./agentUsage";
 import { AgentUsageWatch } from "./agentUsageWatch";
@@ -103,6 +105,38 @@ describe("agent usage cost", () => {
     expect(limitWindowLabel(300)).toBe("5h");
     expect(limitWindowLabel(10080)).toBe("7d");
   });
+
+  it("takes the cost a CLI reckons itself, even for a model it does not know", () => {
+    const own = {
+      ...usage("deepseek-v4.1-flash-free", { input: 900 }),
+      costUsd: 0.0123,
+    };
+    expect(usageCost(own)).toEqual({ usd: 0.0123, complete: true });
+    expect(usageCost({ ...own, costUsd: 0 })).toEqual({
+      usd: 0,
+      complete: true,
+    });
+  });
+
+  it("names a quota by what it is of, a window by its length", () => {
+    const pool = {
+      windowMinutes: 0,
+      usedPercent: 25,
+      resetsAt: null,
+      label: "Gemini",
+    };
+    expect(limitLabel(pool)).toBe("Gemini");
+    expect(limitLabel({ ...pool, label: undefined })).toBe("limit");
+    expect(limitLabel({ ...pool, windowMinutes: 300, label: undefined })).toBe(
+      "5h",
+    );
+    expect(
+      usageSummary({
+        ...usage("x", { output: 1 }),
+        limits: [pool, { ...pool, label: "Claude", usedPercent: 5 }],
+      }),
+    ).toContain("Gemini 25%");
+  });
 });
 
 describe("agent usage watch", () => {
@@ -123,6 +157,17 @@ describe("agent usage watch", () => {
     expect(state.calls.some((c) => c.name === "anbo_unwatch_agent_usage")).toBe(
       true,
     );
+  });
+
+  it("watches OpenCode and Antigravity sessions too", () => {
+    const watch = new AgentUsageWatch();
+    watch.sync(tab("opencode", "ses_a"));
+    watch.sync(tab("antigravity", "c1"));
+    const agents = state.calls
+      .filter((c) => c.name === "anbo_watch_agent_usage")
+      .map((c) => (c.args as { agent: string }).agent);
+    expect(agents).toEqual(["opencode", "antigravity"]);
+    watch.dispose();
   });
 
   it("waits for a session id and skips CLIs it cannot read", () => {

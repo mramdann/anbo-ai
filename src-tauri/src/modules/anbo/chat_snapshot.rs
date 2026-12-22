@@ -34,7 +34,9 @@ const OPENCODE_POLL: Duration = Duration::from_millis(1_500);
 /// At most this much of an export is read.
 const EXPORT_LIMIT: u64 = 64 * 1024 * 1024;
 
-pub(super) enum Source {
+pub(crate) type Stamp = Vec<(u64, Option<std::time::SystemTime>)>;
+
+pub(crate) enum Source {
     OpenCode {
         program: PathBuf,
         cwd: PathBuf,
@@ -49,7 +51,7 @@ pub(super) enum Source {
 impl Source {
     /// The source for an agent whose thread lives in a database, if `agent`
     /// is one.
-    pub(super) fn of(
+    pub(crate) fn of(
         agent: &str,
         pty_id: u32,
         cwd: &Path,
@@ -104,21 +106,11 @@ impl Source {
 
     /// The size and change time of the files `watched` names, for a source
     /// whose files change without a watcher event (OpenCode).
-    fn stamp(&self) -> Option<Vec<(u64, Option<std::time::SystemTime>)>> {
+    fn stamp(&self) -> Option<Stamp> {
         if !matches!(self, Source::OpenCode { .. }) {
             return None;
         }
-        let (dir, prefix) = self.watched()?;
-        Some(
-            ["", "-wal"]
-                .iter()
-                .map(|tail| {
-                    std::fs::metadata(dir.join(format!("{prefix}{tail}")))
-                        .map(|meta| (meta.len(), meta.modified().ok()))
-                        .unwrap_or((0, None))
-                })
-                .collect(),
-        )
+        self.usage_stamp()
     }
 
     /// The least time between two reads: an export starts a whole program.
@@ -127,6 +119,51 @@ impl Source {
             Source::OpenCode { .. } => Duration::from_secs(2),
             Source::Antigravity { .. } => Duration::from_millis(400),
         }
+    }
+
+    /// The size and change time of the session's own files: the database
+    /// for OpenCode, the conversation's files for Antigravity.
+    pub(crate) fn usage_stamp(&self) -> Option<Stamp> {
+        let (dir, prefix) = self.watched()?;
+        let name = match self {
+            Source::OpenCode { .. } => prefix,
+            Source::Antigravity { .. } => format!("{prefix}.db"),
+        };
+        Some(
+            ["", "-wal"]
+                .iter()
+                .map(|tail| {
+                    std::fs::metadata(dir.join(format!("{name}{tail}")))
+                        .map(|meta| (meta.len(), meta.modified().ok()))
+                        .unwrap_or((0, None))
+                })
+                .collect(),
+        )
+    }
+
+    /// What usage is read from: OpenCode's export, Antigravity's steps.
+    pub(crate) fn usage_raw(&self, app: &tauri::AppHandle) -> Result<Arc<Value>, String> {
+        match self {
+            Source::OpenCode {
+                program,
+                cwd,
+                session,
+            } => export_opencode(program, cwd, session),
+            Source::Antigravity { pty_id, cascade } => {
+                antigravity_steps(app, *pty_id, cascade).map(Arc::new)
+            }
+        }
+    }
+
+    /// Antigravity's user status, which holds the plan and its quotas; none
+    /// for OpenCode, which reports no plan.
+    pub(crate) fn quota_status(&self, app: &tauri::AppHandle) -> Option<Value> {
+        let Source::Antigravity { pty_id, .. } = self else {
+            return None;
+        };
+        agy_servers(app, *pty_id)
+            .iter()
+            .find_map(|server| ask_agy_method(server, "GetUserStatus", agy_status_body()).ok())
     }
 
     fn read(&self, app: &tauri::AppHandle) -> Result<Snapshot, String> {
@@ -433,11 +470,52 @@ pub(crate) fn opencode_program() -> Option<PathBuf> {
     None
 }
 
-/// OpenCode 2.x exports with `session export`; older ones with `export`.
-fn export_opencode(program: &Path, cwd: &Path, session: &str) -> Result<Value, String> {
-    export_opencode_with(program, cwd, &["session", "export", session]).or_else(|first| {
-        export_opencode_with(program, cwd, &["export", session]).map_err(|_| first)
-    })
+/// The last export of each session, with the database's stamp when it was
+/// taken: the thread and the usage meter read the same session, and an
+/// export starts a whole program.
+static EXPORTS: std::sync::LazyLock<Mutex<Vec<Export>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// A session's id, its database's stamp, when it was exported, the export.
+type Export = (String, Stamp, Instant, Arc<Value>);
+/// How long an export stands for an unchanged database.
+const EXPORT_FRESH: Duration = Duration::from_secs(30);
+const EXPORTS_KEPT: usize = 8;
+
+/// OpenCode 2.x exports with `session export`; older ones with `export`. An
+/// export taken moments ago of an unchanged database is used again.
+fn export_opencode(program: &Path, cwd: &Path, session: &str) -> Result<Arc<Value>, String> {
+    let stamp = Source::OpenCode {
+        program: program.to_path_buf(),
+        cwd: cwd.to_path_buf(),
+        session: session.to_string(),
+    }
+    .usage_stamp()
+    .unwrap_or_default();
+    if let Some((_, _, _, value)) =
+        EXPORTS.lock().unwrap().iter().find(|(id, seen, at, _)| {
+            id == session && *seen == stamp && at.elapsed() < EXPORT_FRESH
+        })
+    {
+        return Ok(Arc::clone(value));
+    }
+    let value = Arc::new(
+        export_opencode_with(program, cwd, &["session", "export", session]).or_else(|first| {
+            export_opencode_with(program, cwd, &["export", session]).map_err(|_| first)
+        })?,
+    );
+    let mut exports = EXPORTS.lock().unwrap();
+    exports.retain(|(id, ..)| id != session);
+    if exports.len() >= EXPORTS_KEPT {
+        exports.remove(0);
+    }
+    exports.push((
+        session.to_string(),
+        stamp,
+        Instant::now(),
+        Arc::clone(&value),
+    ));
+    Ok(value)
 }
 
 fn export_opencode_with(program: &Path, cwd: &Path, args: &[&str]) -> Result<Value, String> {
@@ -778,11 +856,26 @@ fn antigravity_steps(app: &tauri::AppHandle, pty_id: u32, cascade: &str) -> Resu
 }
 
 fn ask_agy(server: &AgyServer, cascade: &str) -> Result<Value, String> {
+    ask_agy_method(
+        server,
+        "GetCascadeTrajectorySteps",
+        serde_json::json!({ "cascadeId": cascade }),
+    )
+}
+
+/// What the user status is asked with, as Antigravity's own editor asks it.
+fn agy_status_body() -> Value {
+    serde_json::json!({
+        "metadata": { "ideName": "antigravity", "extensionName": "antigravity", "locale": "en" }
+    })
+}
+
+fn ask_agy_method(server: &AgyServer, method: &str, body: Value) -> Result<Value, String> {
     let url = format!(
-        "http://127.0.0.1:{}/exa.language_server_pb.LanguageServerService/GetCascadeTrajectorySteps",
+        "http://127.0.0.1:{}/exa.language_server_pb.LanguageServerService/{method}",
         server.port
     );
-    let body = serde_json::json!({ "cascadeId": cascade }).to_string();
+    let body = body.to_string();
     let token = server.token.clone();
     tauri::async_runtime::block_on(async move {
         let client = crate::modules::net::client_builder()
