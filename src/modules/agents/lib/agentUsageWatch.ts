@@ -12,6 +12,13 @@ const READABLE = new Set(["claude", "codex", "opencode", "antigravity"]);
 const RETRY_MS = 3000;
 /** Retries per leaf before giving up until the tabs change again. */
 const MAX_RETRIES = 40;
+/**
+ * How often a leaf whose process has not started is looked at once the quick
+ * tries are spent. It starts when its workspace is resumed or first opened,
+ * which may be long after its tab came back: the pause before a workspace's
+ * saved tabs return waits for the user.
+ */
+const IDLE_RETRY_MS = 10_000;
 
 /**
  * Keeps one transcript watch per agent leaf whose session is known, and drops
@@ -29,16 +36,26 @@ export class AgentUsageWatch {
   >();
   private lastTabs: Tab[] = [];
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryAt = 0;
   private readonly retries = new Map<number, number>();
 
-  private scheduleRetry(leaf: number) {
+  /** `waiting`: the leaf has no process yet, which is no failure: it is
+   *  looked at again, more slowly, until it starts. */
+  private scheduleRetry(leaf: number, waiting = false) {
     const tries = (this.retries.get(leaf) ?? 0) + 1;
     this.retries.set(leaf, tries);
-    if (tries > MAX_RETRIES || this.retryTimer) return;
+    if (tries > MAX_RETRIES && !waiting) return;
+    const delay = tries > MAX_RETRIES ? IDLE_RETRY_MS : RETRY_MS;
+    const at = Date.now() + delay;
+    if (this.retryTimer) {
+      if (this.retryAt <= at) return;
+      clearTimeout(this.retryTimer);
+    }
+    this.retryAt = at;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.sync(this.lastTabs, true);
-    }, RETRY_MS);
+    }, delay);
   }
 
   sync(tabs: Tab[], retry = false) {
@@ -54,7 +71,7 @@ export class AgentUsageWatch {
         const cwd = leaf.cwd ?? tab.cwd;
         if (!READABLE.has(agent) || !sessionId || !cwd) continue;
         if (ptyId === null) {
-          this.scheduleRetry(leaf.id);
+          this.scheduleRetry(leaf.id, true);
           continue;
         }
         retained.add(leaf.id);

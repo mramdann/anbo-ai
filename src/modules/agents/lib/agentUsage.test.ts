@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   calls: [] as { name: string; args: Record<string, unknown> }[],
   channels: [] as { onmessage: (v: unknown) => void }[],
+  pty: 4 as number | null,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -17,7 +18,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     return Promise.resolve();
   },
 }));
-vi.mock("@/modules/terminal", () => ({ ptyIdForLeaf: () => 4 }));
+vi.mock("@/modules/terminal", () => ({ ptyIdForLeaf: () => state.pty }));
 
 import {
   type AgentUsage,
@@ -75,6 +76,7 @@ const tab = (agent: string, sessionId?: string) =>
 beforeEach(() => {
   state.calls.length = 0;
   state.channels.length = 0;
+  state.pty = 4;
   useAgentUsageStore.setState({ byLeaf: {} });
 });
 
@@ -168,6 +170,26 @@ describe("agent usage watch", () => {
       .map((c) => (c.args as { agent: string }).agent);
     expect(agents).toEqual(["opencode", "antigravity"]);
     watch.dispose();
+  });
+
+  it("watches a leaf whose process starts minutes after its tab came back", () => {
+    // A workspace's saved tabs wait for the user to resume them.
+    vi.useFakeTimers();
+    try {
+      state.pty = null;
+      const watch = new AgentUsageWatch();
+      watch.sync(tab("claude", "s1"));
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(state.calls).toHaveLength(0);
+      state.pty = 4;
+      vi.advanceTimersByTime(10_000);
+      expect(
+        state.calls.filter((c) => c.name === "anbo_watch_agent_usage"),
+      ).toHaveLength(1);
+      watch.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("waits for a session id and skips CLIs it cannot read", () => {
