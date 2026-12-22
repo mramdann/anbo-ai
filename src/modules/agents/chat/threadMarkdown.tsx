@@ -1,6 +1,7 @@
 import { ChatCodeBlock } from "@/components/ai-elements/chat-code";
 import {
   MarkdownCode,
+  MarkdownPre,
   markdownCodeText,
 } from "@/components/ai-elements/markdown-code";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -320,6 +321,7 @@ export const threadComponents = {
   a: ThreadLink,
   img: ThreadImage,
   code: ThreadCode,
+  pre: MarkdownPre,
   table: ThreadTable,
   [FILE_LINK]: ThreadLink,
   [FILE_MEDIA]: ThreadImage,

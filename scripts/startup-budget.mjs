@@ -20,7 +20,9 @@ export const STARTUP_BUDGETS = [
     // answer of OpenCode's questions is chosen took it to 680.3 (it runs with
     // the terminal, so it cannot load later). Measure with CI's
     // TAURI_ENV_PLATFORM=windows: without it the styles weigh 1.9 KiB more.
-    gzipLimitBytes: 682 * KIB,
+    // 685 since round 196: radix-ui 1.9 and @tanstack/react-virtual 3.15, both
+    // needed for the first view, took it from 681.2 to 683.0 (raw it shrank).
+    gzipLimitBytes: 685 * KIB,
   },
   {
     name: "settings window",

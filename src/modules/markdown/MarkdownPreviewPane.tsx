@@ -1,4 +1,7 @@
-import { MarkdownCode } from "@/components/ai-elements/markdown-code";
+import {
+  MarkdownCode,
+  MarkdownPre,
+} from "@/components/ai-elements/markdown-code";
 import { cn } from "@/lib/utils";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
@@ -28,7 +31,7 @@ type Props = {
   onSetView: (mode: "rendered" | "raw") => void;
 };
 
-const components = { code: MarkdownCode };
+const components = { code: MarkdownCode, pre: MarkdownPre };
 const linkSafety = { enabled: true } as const;
 
 export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {

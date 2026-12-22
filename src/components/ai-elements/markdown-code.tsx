@@ -1,6 +1,11 @@
 "use client";
 
-import { isValidElement, type ReactNode } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
 import { ChatCodeBlock } from "./chat-code";
 
@@ -50,4 +55,23 @@ export function MarkdownCode({
 
   const code = markdownCodeText(children).replace(/\n$/, "");
   return <ChatCodeBlock code={code} lang={match?.[1] ?? null} />;
+}
+
+/**
+ * Streamdown `components.pre` override: marks the fence for MarkdownCode, as
+ * Streamdown's own does, without the div that one puts around it since 2.8.3.
+ * The block's margins count against its neighbours', which needs it to be the
+ * message's direct child.
+ */
+export function MarkdownPre({
+  children,
+}: {
+  children?: ReactNode;
+  node?: unknown;
+}) {
+  return isValidElement(children)
+    ? cloneElement(children as ReactElement<{ "data-block"?: string }>, {
+        "data-block": "true",
+      })
+    : children;
 }

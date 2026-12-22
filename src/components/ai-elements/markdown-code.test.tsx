@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { Streamdown } from "streamdown";
 import { describe, expect, it } from "vitest";
 
-import { MarkdownCode, markdownCodeText } from "./markdown-code";
+import { MarkdownCode, MarkdownPre, markdownCodeText } from "./markdown-code";
+import { MessageResponse } from "./message";
 
 describe("markdownCodeText", () => {
   it("preserves text nested inside React children for HTML-wrapped code blocks", async () => {
@@ -41,5 +43,33 @@ describe("MarkdownCode", () => {
       <MarkdownCode node={{ type: "element" }}>npm test</MarkdownCode>,
     );
     expect(markup).toMatch(/^<code class="rounded[^"]*">npm test<\/code>$/);
+  });
+});
+
+describe("MarkdownPre", () => {
+  const FENCE = "```\nabc123 first\n```";
+  const direct = /^<div class="[^"]*"><div class="not-prose /;
+
+  // Streamdown 2.8.3 puts a div of its own around a fence: the first-child
+  // and last-child margins of a message then reach that div, not the block.
+  it("keeps a fence the direct child of its message", () => {
+    expect(
+      renderToStaticMarkup(<MessageResponse>{FENCE}</MessageResponse>),
+    ).toMatch(direct);
+    expect(
+      renderToStaticMarkup(
+        <Streamdown components={{ code: MarkdownCode, pre: MarkdownPre }}>
+          {FENCE}
+        </Streamdown>,
+      ),
+    ).toMatch(direct);
+  });
+
+  it("still tells a fence without a language from inline code", () => {
+    const markup = renderToStaticMarkup(
+      <MessageResponse>{`${FENCE}\n\ndan \`npm test\``}</MessageResponse>,
+    );
+    expect(markup).toContain("<pre");
+    expect(markup).toMatch(/<code class="rounded[^"]*">npm test<\/code>/);
   });
 });
