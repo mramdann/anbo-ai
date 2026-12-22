@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.48.1](https://github.com/mramdann/anbo-ai/compare/v0.48.0...v0.48.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **links:** "Open link" opens the page again, in threads, the AI chat and the Markdown preview. Before, the button did nothing ([09e4349](https://github.com/mramdann/anbo-ai/commit/09e4349988d81aecd1493aa38f3d8c2b07a027db))
+* **links:** a link to another file in a Markdown preview or the AI chat opens that file in the editor. Before, it read "[blocked]" ([09e4349](https://github.com/mramdann/anbo-ai/commit/09e4349988d81aecd1493aa38f3d8c2b07a027db))
+* **deps:** Tauri 2.13.1 and the other library updates of December 22. A link with a password in its address is blocked in replies and previews ([6aba42f](https://github.com/mramdann/anbo-ai/commit/6aba42f6d99bf42bb57c7d494b1f720bd88402da))
+
 ## [0.48.0](https://github.com/mramdann/anbo-ai/compare/v0.47.0...v0.48.0) (2026-12-22)
 
 
