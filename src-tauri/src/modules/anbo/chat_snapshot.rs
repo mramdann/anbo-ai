@@ -643,8 +643,34 @@ fn opencode_snapshot(value: &Value) -> Snapshot {
                 _ => {}
             }
         }
+        if !user {
+            let id = info["id"].as_str().unwrap_or("");
+            opencode_error(&info["error"], id, at, &mut snapshot);
+        }
     }
     snapshot
+}
+
+/// An OpenCode reply that ended in an error (a usage limit, a provider that
+/// refused), as a note: OpenCode shows it under the message, and without it
+/// the thread shows the user's message with no answer. 2.x writes
+/// `{type, message}`, 1.x `{name, data: {message}}`.
+fn opencode_error(error: &Value, id: &str, at: Option<u64>, snapshot: &mut Snapshot) {
+    let Some(text) = error["message"]
+        .as_str()
+        .or_else(|| error.pointer("/data/message").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    else {
+        return;
+    };
+    let mut item = ChatItem::new(format!("error-{id}"), ChatKind::Note, clip(text, 600), at);
+    item.meta = Some(serde_json::json!({
+        "kind": "error",
+        "error": error["type"].as_str().or_else(|| error["name"].as_str()).unwrap_or(""),
+        "status": error["status"].as_u64(),
+    }));
+    snapshot.items.push(item);
 }
 
 /// One message of an OpenCode 2.x export.
@@ -748,6 +774,7 @@ fn opencode_2_message(message: &Value, snapshot: &mut Snapshot) {
                     _ => {}
                 }
             }
+            opencode_error(&message["error"], id, at, snapshot);
         }
         _ => {}
     }
@@ -1138,6 +1165,46 @@ mod tests {
         assert!(snapshot.running());
         assert_eq!(snapshot.model.as_deref(), Some("big-model"));
         assert_eq!(snapshot.info.title.as_deref(), Some("Count the files"));
+    }
+
+    #[test]
+    fn an_opencode_reply_that_failed_reads_as_a_note() {
+        // OpenCode 2.6 out of free messages, as its export wrote it.
+        let export = json!({ "messages": [
+            { "id": "m1", "type": "user", "text": "Write about cats.", "time": { "created": 10 } },
+            { "id": "m2", "type": "assistant", "model": { "id": "deepseek-v4.1-flash-free" },
+              "content": [], "finish": "error", "time": { "created": 11 },
+              "error": { "type": "provider.free-limit", "status": 429,
+                         "message": "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models." } },
+            { "id": "m3", "type": "idle", "time": { "created": 12 } }
+        ]});
+        let snapshot = opencode_snapshot(&export);
+        assert_eq!(snapshot.items.len(), 2);
+        let note = &snapshot.items[1];
+        assert_eq!(note.kind, ChatKind::Note);
+        assert_eq!(note.id, "error-m2");
+        assert!(note.text.starts_with("Free usage limit reached."));
+        let meta = note.meta.as_ref().unwrap();
+        assert_eq!(meta["kind"], "error");
+        assert_eq!(meta["error"], "provider.free-limit");
+        assert_eq!(meta["status"], 429);
+
+        // OpenCode 1.x: the error under the message's info.
+        let old = json!({ "messages": [
+            { "info": { "id": "a1", "role": "assistant", "time": { "created": 5 },
+                        "error": { "name": "APIError", "data": { "message": "Rate limited" } } },
+              "parts": [] }
+        ]});
+        let snapshot = opencode_snapshot(&old);
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(snapshot.items[0].text, "Rate limited");
+        assert_eq!(
+            snapshot.items[0].meta.as_ref().unwrap()["error"],
+            "APIError"
+        );
+        // A reply with no error adds no note.
+        let fine = json!({ "messages": [ { "id": "m", "type": "assistant", "content": [ { "type": "text", "text": "ok" } ] } ] });
+        assert_eq!(opencode_snapshot(&fine).items.len(), 1);
     }
 
     #[test]
