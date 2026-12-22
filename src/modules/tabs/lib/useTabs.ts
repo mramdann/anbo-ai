@@ -48,6 +48,7 @@ import {
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { noteTabClosed } from "./closedTabs";
+import { nextInPanel } from "./panelFronts";
 import {
   type RuntimeIdAllocator,
   reserveRuntimeIds,
@@ -368,6 +369,12 @@ export function nextActiveInSpace(
   return (sameSpace[idx - 1] ?? sameSpace[idx + 1]).id;
 }
 
+// The tab in use once `closingId` is gone: one of its own panel where the
+// workspace is shown, else the next of the space.
+function tabAfterClose(tabs: Tab[], closingId: number): number | null {
+  return nextInPanel(tabs, closingId) ?? nextActiveInSpace(tabs, closingId);
+}
+
 // Gap index is relative to the space's own strip, including the dragged tab.
 export function reorderTabsByGap(
   tabs: Tab[],
@@ -600,9 +607,7 @@ export function planAiDiffClose(
     tabs: tabs.filter((t) => t.id !== target.id),
     closedId: target.id,
     fallback:
-      stands && back !== null
-        ? back
-        : (nextActiveInSpace(tabs, target.id) ?? -1),
+      stands && back !== null ? back : (tabAfterClose(tabs, target.id) ?? -1),
   };
 }
 
@@ -1059,7 +1064,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         ),
       );
       if (activeIdRef.current !== tabId) return false;
-      const fallback = nextActiveInSpace(curr, tabId);
+      const fallback = tabAfterClose(curr, tabId);
       if (fallback !== null) {
         setActiveId(fallback);
         return false;
@@ -1092,7 +1097,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         return without;
       });
       if (!crossSpace || activeIdRef.current !== tabId) return false;
-      const fallback = nextActiveInSpace(curr, tabId);
+      const fallback = tabAfterClose(curr, tabId);
       if (fallback !== null) {
         setActiveId(fallback);
         return false;
@@ -1659,7 +1664,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     let toDispose: number[] = [];
     noteTabClosed(id);
     setTabs((curr) => {
-      const fallback = nextActiveInSpace(curr, id);
+      const fallback = tabAfterClose(curr, id);
       const target = curr.find((t) => t.id === id);
       if (target?.kind === "terminal") {
         toDispose = leafIds(target.paneTree);
@@ -1780,7 +1785,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       if (tab?.kind !== "terminal") return curr;
       const newTree = removeLeaf(tab.paneTree, leafId);
       if (newTree === null) {
-        const fallback = nextActiveInSpace(curr, tab.id);
+        const fallback = tabAfterClose(curr, tab.id);
         if (fallback === null) return curr;
         const next = curr.filter((x) => x.id !== tab.id);
         setActiveId((active) => (active === tab.id ? fallback : active));

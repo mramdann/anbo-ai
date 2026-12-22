@@ -3,32 +3,29 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
+  bringBrowserTabForward,
   noteUserInPage,
   noteUserLeftPage,
-  noteUserUsedBrowserTab,
   planBrowserTabShow,
   registerBrowserTabShow,
   registerPageKeyboard,
   returnKeyboardToPage,
-  showBrowserTabForInput,
   subscribeBrowserTabShown,
   subscribeUserInPage,
   subscribeUserLeftPage,
-  subscribeUserUsedBrowserTab,
-  usersPageAfterUse,
 } from "./browserTabShow";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-describe("showBrowserTabForInput", () => {
+describe("bringBrowserTabForward", () => {
   it("asks the shown workspace's dock and tells the tab when it came forward", () => {
     const show = vi.fn((tabId: number) => (tabId === 7 ? "shown" : "in-use"));
     const unregister = registerBrowserTabShow("space-a", show);
     const shown = vi.fn();
     const unsubscribe = subscribeBrowserTabShown(shown);
 
-    expect(showBrowserTabForInput("space-a", 7)).toBe("shown");
-    expect(showBrowserTabForInput("space-a", 8)).toBe("in-use");
+    expect(bringBrowserTabForward("space-a", 7)).toBe("shown");
+    expect(bringBrowserTabForward("space-a", 8)).toBe("in-use");
     expect(shown.mock.calls).toEqual([[7]]);
 
     unsubscribe();
@@ -41,9 +38,9 @@ describe("showBrowserTabForInput", () => {
     const shown = vi.fn();
     const unsubscribe = subscribeBrowserTabShown(shown);
 
-    expect(showBrowserTabForInput("space-b", 7)).toBe("missing");
+    expect(bringBrowserTabForward("space-b", 7)).toBe("missing");
     unregister();
-    expect(showBrowserTabForInput("space-a", 7)).toBe("missing");
+    expect(bringBrowserTabForward("space-a", 7)).toBe("missing");
     expect(show).not.toHaveBeenCalled();
     expect(shown).not.toHaveBeenCalled();
 
@@ -54,7 +51,7 @@ describe("showBrowserTabForInput", () => {
     const older = registerBrowserTabShow("space-a", () => "in-use");
     const newer = registerBrowserTabShow("space-a", () => "shown");
     older();
-    expect(showBrowserTabForInput("space-a", 7)).toBe("shown");
+    expect(bringBrowserTabForward("space-a", 7)).toBe("shown");
     newer();
   });
 });
@@ -64,50 +61,34 @@ describe("planBrowserTabShow", () => {
     found: true,
     front: false,
     groupInUse: false,
-    inFront: "other" as const,
+    pageInFront: true,
   };
 
-  it("reveals the tab in a group the user is not in", () => {
-    expect(planBrowserTabShow(panel)).toEqual({
-      outcome: "shown",
-      step: "reveal",
-    });
+  it("reveals the tab in a panel the user is not in, whatever it shows", () => {
+    for (const pageInFront of [true, false]) {
+      expect(planBrowserTabShow({ ...panel, pageInFront })).toEqual({
+        outcome: "shown",
+        step: "reveal",
+      });
+    }
   });
 
   it("leaves a tab already in front where it is", () => {
-    expect(planBrowserTabShow({ ...panel, front: true })).toEqual({
-      outcome: "shown",
-      step: "none",
-    });
-    expect(
-      planBrowserTabShow({ ...panel, front: true, groupInUse: true }),
-    ).toEqual({ outcome: "shown", step: "none" });
-  });
-
-  it("changes the group in use only from another page", () => {
-    expect(
-      planBrowserTabShow({ ...panel, groupInUse: true, inFront: "page" }),
-    ).toEqual({ outcome: "shown", step: "select" });
-    expect(planBrowserTabShow({ ...panel, groupInUse: true })).toEqual({
-      outcome: "in-use",
-      step: "none",
-    });
-  });
-
-  it("leaves the page the user chose in front, wherever the user is", () => {
-    // Round 102: the user had left a page of their own in front of the
-    // browser panel and came back to the workspace, where Anbo puts the
-    // caret into a terminal; a real agent's tab then took the panel.
     for (const groupInUse of [true, false]) {
-      expect(
-        planBrowserTabShow({ ...panel, groupInUse, inFront: "users-page" }),
-      ).toEqual({ outcome: "in-use-page", step: "none" });
+      expect(planBrowserTabShow({ ...panel, front: true, groupInUse })).toEqual(
+        { outcome: "shown", step: "none" },
+      );
     }
-    // Any other page still gives way in a group the user is not in.
-    expect(planBrowserTabShow({ ...panel, inFront: "page" })).toEqual({
+  });
+
+  it("changes the panel in use only from another page", () => {
+    expect(planBrowserTabShow({ ...panel, groupInUse: true })).toEqual({
       outcome: "shown",
-      step: "reveal",
+      step: "select",
     });
+    expect(
+      planBrowserTabShow({ ...panel, groupInUse: true, pageInFront: false }),
+    ).toEqual({ outcome: "in-use", step: "none" });
   });
 
   it("reports a tab the layout does not hold", () => {
@@ -115,24 +96,6 @@ describe("planBrowserTabShow", () => {
       outcome: "missing",
       step: "none",
     });
-  });
-});
-
-describe("the page the user chose in a browser panel", () => {
-  it("is the tab they used themselves, unless an agent ever drove it", () => {
-    expect(usersPageAfterUse({ id: 7, everDriven: false })).toBe(7);
-    // The user looks at an agent's tab to watch it: agents' tabs come
-    // forward by themselves again, also once that agent's session is over.
-    expect(usersPageAfterUse({ id: 8, everDriven: true })).toBeNull();
-  });
-
-  it("is told to whoever listens, and no longer after they stop", () => {
-    const used = vi.fn();
-    const stop = subscribeUserUsedBrowserTab(used);
-    noteUserUsedBrowserTab(7);
-    stop();
-    noteUserUsedBrowserTab(8);
-    expect(used.mock.calls).toEqual([[7]]);
   });
 });
 
@@ -160,30 +123,29 @@ describe("the user going into a web page", () => {
 
   // WebView2's word for it is the embedded page taking the focus, which the
   // pane passes on while it is shown. A press on a page's tab head or in its
-  // address bar is the user's choice of page, not the keyboard in the page.
+  // address bar is not the keyboard in the page.
   it("is said by the page's pane when WebView2 says so", () => {
     const pane = read("../../browser/BrowserPane.tsx");
     expect(pane.match(/noteUserInPage\(/g)).toHaveLength(1);
     expect(pane).toMatch(
-      /isOwnBrowserFocusEvent\(payload, id, ownerIdRef\.current\)\) return;\s+noteUserUsedBrowserTab\(id\);\s+noteUserInPage\(id\);/,
+      /isOwnBrowserFocusEvent\(payload, id, ownerIdRef\.current\)\) return;\s+noteUserInPage\(id\);/,
     );
     expect(read("../WorkspaceDockview.tsx")).not.toContain("noteUserInPage");
   });
 
   // Round 157. The page a docked Chrome or Edge shows is another program's
   // window: the dock's foreground watch is all that says the user is in it,
-  // and it says so for their own input only. Whether an agent ever drove the
-  // tab decides whose page it is (`noteUserUsedBrowserTab`), not where the
-  // keyboard is: left out of this too, an ask's diff tab took the place of
-  // every docked page an agent had opened for the user.
+  // and it says so for their own input only. Whoever drove the tab: with
+  // agents' tabs left out, an ask's diff tab took the place of every docked
+  // page an agent had opened for the user.
   it("is said by the dock when its watch says so, whoever drove the tab", () => {
     const dock = read("../../browser/external/docking.ts");
     expect(dock.match(/noteUserInPage\(/g)).toHaveLength(2);
     expect(dock).toMatch(
-      /const onPage = \(\) => \{\s+if \(!liveRef\.current\) return;\s+if \(!browserTabEverDriven\(tab\.id\)\)\s+noteUserUsedBrowserTab\(tab\.id\);\s+noteUserInPage\(tab\.id\);\s+\};\s+pageListeners\.add\(onPage\);/,
+      /const onPage = \(\) => \{\s+if \(!liveRef\.current\) return;\s+noteUserInPage\(tab\.id\);\s+\};\s+pageListeners\.add\(onPage\);/,
     );
     expect(dock).toMatch(
-      /if \(!live \|\| !windowFront\.onPage\(\)\) return;\s+if \(!browserTabEverDriven\(tab\.id\)\)\s+noteUserUsedBrowserTab\(tab\.id\);\s+noteUserInPage\(tab\.id\);/,
+      /if \(!live \|\| !windowFront\.onPage\(\)\) return;\s+noteUserInPage\(tab\.id\);/,
     );
   });
 });

@@ -84,6 +84,7 @@ const READ_TOOLS: &[&str] = &[
 const BROWSER_TOOLS: &[&str] = &[
     "browser_open",
     "browser_close",
+    "browser_show",
     "browser_navigate",
     "browser_emulate",
     "browser_reload",

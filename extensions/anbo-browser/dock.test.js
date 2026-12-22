@@ -8,11 +8,17 @@ function fixture(driven = new Set()) {
   const tabs = new Map([[10, { id: 10, windowId: 20, index: 1, url: "https://example.com/" }], [11, { id: 11, windowId: 20, index: 0, url: "https://example.org/" }]]);
   const windows = new Map([[20, { id: 20, type: "normal", incognito: false }]]);
   let next = 30;
+  const kept = new Map();
   const api = {
+    storage: { session: {
+      get: vi.fn(async (key) => (kept.has(key) ? { [key]: kept.get(key) } : {})),
+      set: vi.fn(async (items) => { for (const [key, value] of Object.entries(items)) kept.set(key, value); }),
+      remove: vi.fn(async (key) => { kept.delete(key); }),
+    } },
     runtime: { getURL: (path) => `chrome-extension://${"a".repeat(32)}/${path}` },
     tabs: {
       get: vi.fn(async (id) => { if (!tabs.has(id)) throw new Error("closed"); return { ...tabs.get(id) }; }),
-      query: vi.fn(async ({ windowId }) => [...tabs.values()].filter((tab) => tab.windowId === windowId)),
+      query: vi.fn(async ({ windowId, active }) => [...tabs.values()].filter((tab) => tab.windowId === windowId && (active === undefined || Boolean(tab.active) === active))),
       create: vi.fn(async (options) => { const tab = { id: next++, index: 0, ...options }; tabs.set(tab.id, tab); return { ...tab }; }),
       move: vi.fn(async (id, options) => { if (windows.get(tabs.get(id).windowId)?.type !== "normal" || windows.get(options.windowId)?.type !== "normal") throw new Error("Only normal windows support moving tabs"); Object.assign(tabs.get(id), options); return { ...tabs.get(id) }; }),
       update: vi.fn(async (id, options) => { Object.assign(tabs.get(id), options); return { ...tabs.get(id) }; }),
@@ -32,7 +38,7 @@ function fixture(driven = new Set()) {
   let revoked = false;
   const check = () => { if (revoked) throw new Error("revoked"); };
   const run = (method, override = {}) => manager.command({ method: `anbo.dock${method}`, tabId: 10, selectionId: "lease", params: { token }, ...override }, check);
-  return { api, tabs, windows, manager, changed, run, revoke: () => { revoked = true; } };
+  return { api, tabs, windows, kept, manager, changed, run, revoke: () => { revoked = true; } };
 }
 
 // Holds the browser's next tab move until finish().
@@ -278,6 +284,48 @@ describe("dedicated native dock window", () => {
     expect(state.tabs.get(11).windowId).toBe(40);
     await state.run("Release", { tabId: 11, selectionId: "other lease" });
     expect(state.tabs.get(11)).toMatchObject({ windowId: 20, index: 0 });
+  });
+  it("lets a page the dock showed draw in the user's window once the dock window is gone", async () => {
+    const state = fixture();
+    state.tabs.set(12, { id: 12, windowId: 20, index: 2, url: "https://user.example/", active: true });
+    await state.run("Prepare");
+    await state.run("Commit");
+    await state.run("Swap", { tabId: 11, selectionId: "other lease" });
+    // As the browser does for a tab it moves behind the one in front.
+    state.tabs.get(10).active = false;
+    state.api.tabs.update.mockClear();
+    // The dock window is still there, and the page draws into it.
+    await state.manager.seat(10);
+    expect(state.api.tabs.update).not.toHaveBeenCalled();
+    // The tab it shows was closed, and its window with it.
+    state.tabs.delete(11);
+    await state.manager.release(11);
+    await state.manager.seat(10);
+    expect(state.api.tabs.update.mock.calls).toEqual([[10, { active: true }], [12, { active: true }]]);
+    // Once is enough.
+    state.api.tabs.update.mockClear();
+    await state.manager.seat(10);
+    expect(state.api.tabs.update).not.toHaveBeenCalled();
+  });
+  it("seats a released page once, and none the dock never showed", async () => {
+    const state = fixture();
+    state.tabs.get(11).active = true;
+    await state.run("Prepare");
+    await state.run("Commit");
+    await state.run("Release");
+    state.tabs.get(10).active = false;
+    state.api.tabs.update.mockClear();
+    await state.manager.seat(11);
+    expect(state.api.tabs.update).not.toHaveBeenCalled();
+    await state.manager.seat(10);
+    expect(state.api.tabs.update.mock.calls).toEqual([[10, { active: true }], [11, { active: true }]]);
+    // A closed tab leaves nothing behind.
+    await state.run("Prepare");
+    await state.run("Commit");
+    await state.run("Release");
+    expect(state.kept.size).toBe(1);
+    state.manager.forget(10);
+    expect(state.kept.size).toBe(0);
   });
   it("keeps the swap when the browser reports the tabs it moved", async () => {
     const state = fixture();

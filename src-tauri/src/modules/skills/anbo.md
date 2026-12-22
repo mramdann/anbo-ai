@@ -110,9 +110,10 @@ whole page and found the element absent, or only not rendered, ends early with
 `not_found`; `timeout` means the deadline came first. A miss that ran to its
 whole timeout says why it did not end early: a timeout you set (waited out in
 full), a tab still loading, or a page that kept changing its structure. On a
-Chrome or Edge tab that is not shown, a find or wait that runs out of time says
-so: its browser runs a hidden page's timers about once a second, so retry with
-a longer timeout. Open Shadow DOM and child frames are searched; CSS descendant
+Chrome or Edge tab of the user's that is not shown, a find or wait that runs
+out of time says so: its browser runs a hidden page's timers about once a
+second, so retry with a longer timeout. A tab you opened or acted in runs at
+full speed, shown or not. Open Shadow DOM and child frames are searched; CSS descendant
 combinators do not cross a shadow boundary.
 
 `locator` on a single-target action, for example `browser_click: {tabId,
@@ -215,14 +216,11 @@ profiles are approved, `browser_tabs` lists the choices as `browsers`; with
 several approved `profile` is needed. Use the browser the user named, else the
 default; Anbo never opens the page under another login by itself.
 A Chrome or Edge action that times out keeps its tab, but may still finish in
-the page: read the page before repeating it. Clicks on Chrome and Edge tabs
-take turns, so with other agents at work one can wait for theirs first. A
-Chrome or Edge page that cannot be shown, as one in a workspace Anbo is not
-showing, takes no pointer input, so a click, check, focus, hover or drag there
-answers `pageHidden: true`: a native control was activated with the keyboard
-(`dispatch: "keyboard"`), anything else got the page's own events
-(`"dom-events"`), which CSS hover does not follow. Check the result before
-relying on it.
+the page: read the page before repeating it. Clicks, hovers, drags and
+screenshots are real on a page nobody sees, so no tab needs to come forward for
+them. Should its browser refuse the pointer all the same, the answer carries
+`pageHidden: true` and a `note` with the input that ran instead; check the
+result then.
 `browser_close` on a Chrome or Edge tab closes it in that browser too, and one
 the user closes there closes in Anbo. A tab a page there opens (a `target=_blank` link, `window.open`) becomes an Anbo tab of
 its own, in the background when your click opened it: the click's answer names
@@ -231,9 +229,14 @@ it in `openedTabs`.
 When the active workspace has no tabs, `browser_open`, `terminal_open` and
 `agent_spawn` display their first tab automatically (`placement:
 visible-first-tab`); any existing tab keeps later opens in the background, and
-an inactive workspace is never activated. `activeTabId: null` is normal while a
-terminal is in front. `automationTarget` is the workspace's routing selection,
-not proof of a live session; `automationActive` says whether one is running.
+an inactive workspace is never activated. Which tab is in front is the user's
+choice, also while they watch you work. When they should look at a page now, as
+one they asked to see or have to sign in on, call `browser_show: {tabId}` or
+open it with `show: true`; `shown: false` comes with the reason, and then tell
+them where to look. Never use it just to act or to capture. `activeTabId: null`
+is normal while a terminal is in front. `automationTarget` is the workspace's
+routing selection, not proof of a live session; `automationActive` says whether
+one is running.
 
 ## Design feedback
 

@@ -53,8 +53,6 @@ import "dockview/dist/styles/dockview.css";
 import { useAgentCallsign } from "@/modules/agents/lib/agentCallsign";
 import { AgentIcon } from "@/modules/agents/lib/agentIcon";
 import {
-  browserTabEverDriven,
-  getBrowserAutomationActivity,
   useBrowserAutomationActivity,
   useBrowserAutomationActor,
   useBrowserAutomationFocused,
@@ -62,7 +60,6 @@ import {
 } from "@/modules/browser/automationActivity";
 import { automationLabel } from "@/modules/browser/automationState";
 import { BrowserAutomationIndicators } from "@/modules/browser/BrowserAutomationIndicators";
-import { pointerTurnHeld } from "@/modules/browser/external/pointerTurn";
 import { setNativeBrowserDragActive } from "@/modules/browser/nativeVisibility";
 import {
   createContext,
@@ -78,15 +75,18 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  noteUserUsedBrowserTab,
   planBrowserTabShow,
   registerBrowserTabShow,
-  subscribeUserUsedBrowserTab,
-  usersPageAfterUse,
 } from "./lib/browserTabShow";
 import { BROWSER_PANEL_ATTRIBUTE } from "./lib/dockContentArea";
 import { restoreDockviewLayout } from "./lib/dockviewRestore";
 import { takeOpenBeside } from "./lib/openBeside";
+import {
+  panelFronts,
+  panelsAfterClose,
+  registerPanelNext,
+  restorePanelFronts,
+} from "./lib/panelFronts";
 import { labelFor } from "./lib/tabLabel";
 import { countClippedTabs, formatClippedTabCount } from "./lib/tabOverflow";
 import type { EditorTab, Tab } from "./lib/useTabs";
@@ -169,13 +169,6 @@ export type WorkspaceDockviewProps = {
   /** This workspace's layout: free, or browser tabs in one panel on a side. */
   layoutMode?: WorkspaceLayoutMode;
   onLayoutModeChange?: (mode: WorkspaceLayoutMode) => void;
-  /** Browser tabs an agent opened, to bring to the front of the browser panel
-   *  while another panel is the one in use. */
-  revealRequests?: readonly {
-    tabId: number;
-    spaceId: string;
-    revision: number;
-  }[];
   /** Render one tab's content directly inside its dockview panel (flat model). */
   renderTab: (tab: Tab, visible: boolean) => ReactNode;
 };
@@ -263,6 +256,7 @@ function WorkspacePanel(props: IDockviewPanelProps<{ tabId: number }>) {
   }, [onRevealTab, tabId, visible]);
   useLayoutEffect(() => {
     if (tabId === null) return;
+    if (visible) seenAt.set(tabId, performance.now());
     onTabVisibilityChange(tabId, visible);
     return () => onTabVisibilityChange(tabId, false);
   }, [onTabVisibilityChange, tabId, visible]);
@@ -637,13 +631,9 @@ function WorkspaceDockviewTab(
       data-workspace-dockview-panel-id={props.api.id}
       data-workspace-dockview-tab-id={tab.id}
       data-workspace-dockview-tab-kind={tab.kind}
-      onPointerDown={(event) => {
-        // The user's own press on a page's tab: their choice for the panel.
-        if (tab.kind === "browser" && event.button === 0) {
-          noteUserUsedBrowserTab(tab.id);
-        }
-        context.onTabPointerDown(event, props.api.id, tab.id, labelFor(tab));
-      }}
+      onPointerDown={(event) =>
+        context.onTabPointerDown(event, props.api.id, tab.id, labelFor(tab))
+      }
       onDoubleClick={() => {
         if (preview) context.onPin(tab.id);
       }}
@@ -904,20 +894,39 @@ function removeEmptyGroups(
   }
 }
 
-/** Closes a panel in a tidy layout. The browser panel stays when its last tab
+/** When each tab last came into view, for the one that follows a closed tab. */
+const seenAt = new Map<number, number>();
+
+function nextPanels(panel: IDockviewPanel): IDockviewPanel[] {
+  return panelsAfterClose(
+    panel.api.group.panels,
+    panel,
+    (next) => seenAt.get(tabIdForParams(next.params ?? {}) ?? -1) ?? 0,
+  );
+}
+
+/** Closes a panel. The browser panel of a tidy layout stays when its last tab
  *  goes, and closing a tab in a group that is not in use leaves the group in
  *  use, and the focus, where they are; otherwise an agent closing its tab
  *  there pulls the user out of the terminal. Mirrors Dockview's own
  *  removePanel, whose options the public api does not take. */
-function closeTidyPanel(
+function closePanel(
   api: DockviewApi,
   panel: IDockviewPanel,
+  tidy: boolean,
   browserGroupId: string | null,
 ): void {
   const group = panel.group;
-  group.model.removePanel(panel, {
-    skipSetActiveGroup: api.activeGroup !== group,
-  });
+  // A free layout's emptied group goes Dockview's own way.
+  if (!tidy && group.panels.length === 1) {
+    panel.api.close();
+    return;
+  }
+  seenAt.delete(tabIdForParams(panel.params ?? {}) ?? -1);
+  const skipSetGroupActive = api.activeGroup !== group;
+  const next = group.activePanel === panel ? nextPanels(panel)[0] : undefined;
+  if (next) group.model.openPanel(next, { skipSetGroupActive });
+  group.model.removePanel(panel, { skipSetActiveGroup: skipSetGroupActive });
   group.model.renderContainer.detatch(panel);
   panel.dispose();
   if (
@@ -1014,40 +1023,7 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
   // The layout each space was last arranged for. A space seen for the first
   // time keeps the layout it was saved with.
   const arrangedLayoutRef = useRef(new Map<string, WorkspaceLayoutMode>());
-  const handledReveals = useRef(new Map<string, number>());
-  // The page of their own the user last chose in each workspace's browser
-  // panel (browserTabShow.ts): no agent's tab comes forward over it by
-  // itself. Kept while the app runs, so it holds when a workspace is shown
-  // again.
-  const usersPageRef = useRef(new Map<string, number>());
   latest.current = props;
-  useEffect(
-    () =>
-      subscribeUserUsedBrowserTab((tabId) => {
-        const current = latest.current;
-        const tab = current.tabs.find((candidate) => candidate.id === tabId);
-        if (tab?.kind !== "browser") return;
-        const page = usersPageAfterUse({
-          id: tabId,
-          everDriven: browserTabEverDriven(tabId),
-        });
-        if (page === null) usersPageRef.current.delete(current.spaceId);
-        else usersPageRef.current.set(current.spaceId, page);
-      }),
-    [],
-  );
-  /** Whether `group` shows the page the user chose, with no agent on it. */
-  const usersPageInFront = useCallback(
-    (spaceId: string, group: DockviewGroupPanel | undefined): boolean => {
-      const front = tabIdForParams(group?.activePanel?.params ?? {});
-      return (
-        front !== null &&
-        usersPageRef.current.get(spaceId) === front &&
-        getBrowserAutomationActivity(front) === null
-      );
-    },
-    [],
-  );
   const layoutKey = `${props.spaceId}:${props.tabs.map((tab) => tab.id).join(",")}`;
   const persistenceTabsKey = JSON.stringify([
     layoutKey,
@@ -1738,9 +1714,9 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
       const tidy = browserPanelSide(current.layoutMode) !== null;
       for (const panel of api.panels) {
         if (wantedPanelIds.has(panel.id)) continue;
-        if (tidy) closeTidyPanel(api, panel, browserGroupIdRef.current);
-        else panel.api.close();
+        closePanel(api, panel, tidy, browserGroupIdRef.current);
       }
+      const fronts = panelFronts(api);
 
       for (const [tabIndex, tab] of current.tabs.entries()) {
         const id = workspaceDockviewPanelId(tab.id);
@@ -1876,6 +1852,7 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
         }
         group.header.hidden = current.hideTabs ?? false;
       }
+      restorePanelFronts(api, fronts);
       const activePanel = api.getPanel(
         workspaceDockviewPanelId(current.activeId),
       );
@@ -1970,7 +1947,15 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
       if (source.api.group === group && sourceIndex === index) continue;
       applyingLayout.current = true;
       try {
+        // The tab in use comes to the front where it goes; any other only
+        // changes its place.
+        const fronts = panelFronts(api);
         source.api.moveTo({ group, position: "center", index });
+        restorePanelFronts(api, fronts);
+        const active = api.getPanel(
+          workspaceDockviewPanelId(latest.current.activeId),
+        );
+        if (active) active.api.setActive();
         moved = true;
       } finally {
         applyingLayout.current = false;
@@ -2064,47 +2049,7 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
     schedulePersistedLayout,
   ]);
 
-  useEffect(() => {
-    if (!api) return;
-    const handled = handledReveals.current.get(props.spaceId) ?? 0;
-    const pending = (props.revealRequests ?? [])
-      .filter(
-        (request) =>
-          request.spaceId === props.spaceId && request.revision > handled,
-      )
-      .sort((left, right) => left.revision - right.revision);
-    for (const request of pending) {
-      handledReveals.current.set(props.spaceId, request.revision);
-      if (!browserPanelSide(latest.current.layoutMode)) continue;
-      // Another agent's click is using the dock; this tab coming forward
-      // would move that page out from under it.
-      if (pointerTurnHeld()) continue;
-      const panel = api.getPanel(workspaceDockviewPanelId(request.tabId));
-      const group = panel?.api.group;
-      if (
-        !panel ||
-        !group ||
-        group.id !== browserGroupIdRef.current ||
-        api.activeGroup === group ||
-        group.activePanel === panel ||
-        // The page the user chose there stays, also while they are in a
-        // terminal: a workspace shown again puts the caret into one.
-        usersPageInFront(props.spaceId, group)
-      ) {
-        continue;
-      }
-      applyingLayout.current = true;
-      try {
-        group.model.openPanel(panel, { skipSetGroupActive: true });
-      } finally {
-        applyingLayout.current = false;
-      }
-      usersPageRef.current.delete(props.spaceId);
-    }
-  }, [api, props.revealRequests, props.spaceId, usersPageInFront]);
-
-  // An agent's click on a Chrome or Edge tab needs its page shown, in any
-  // layout.
+  // A tab an agent chose to show the user, in any layout.
   useEffect(() => {
     if (!api) return;
     return registerBrowserTabShow(props.spaceId, (tabId) => {
@@ -2116,13 +2061,8 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
         found: Boolean(panel && group),
         front: Boolean(panel) && group?.activePanel === panel,
         groupInUse: Boolean(group) && api.activeGroup === group,
-        inFront: usersPageInFront(props.spaceId, group)
-          ? "users-page"
-          : frontTab?.kind === "browser"
-            ? "page"
-            : "other",
+        pageInFront: frontTab?.kind === "browser",
       });
-      if (plan.step !== "none") usersPageRef.current.delete(props.spaceId);
       if (plan.step === "select") latest.current.onSelect(tabId);
       if (plan.step === "reveal" && panel && group) {
         applyingLayout.current = true;
@@ -2134,7 +2074,25 @@ export function WorkspaceDockview({ ...props }: WorkspaceDockviewProps) {
       }
       return plan.outcome;
     });
-  }, [api, props.spaceId, usersPageInFront]);
+  }, [api, props.spaceId]);
+
+  // The tab that takes a closing one's place is one of its own panel; with
+  // none left there, what the panel used before shows already.
+  useEffect(() => {
+    if (!api) return;
+    return registerPanelNext(props.spaceId, (tabId) => {
+      const panel = api.getPanel(workspaceDockviewPanelId(tabId));
+      if (!panel) return [];
+      const lastWork = lastWorkGroupIdRef.current;
+      const others = api.groups
+        .filter((group) => group !== panel.api.group)
+        .sort((a, b) => Number(b.id === lastWork) - Number(a.id === lastWork))
+        .flatMap((group) => group.activePanel ?? []);
+      return [...nextPanels(panel), ...others].flatMap(
+        (next) => tabIdForParams(next.params ?? {}) ?? [],
+      );
+    });
+  }, [api, props.spaceId]);
 
   useLayoutEffect(() => {
     if (!api) return;

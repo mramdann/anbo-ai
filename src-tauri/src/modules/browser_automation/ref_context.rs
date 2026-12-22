@@ -111,6 +111,16 @@ pub fn focus_emulated(tab: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// Has the next input turn the tab's focus emulation on again, for a page that
+/// reads as hidden although it was turned on.
+pub fn forget_focus(tab: i64) {
+    if let Ok(mut guard) = PREPARED.lock() {
+        if let Some(entry) = guard.as_mut().and_then(|entries| entries.get_mut(&tab)) {
+            entry.focus = false;
+        }
+    }
+}
+
 /// Forgets that the tab's focus is emulated, so the next input turns it on
 /// again; true when it was.
 fn take_focus_emulated(tab: i64) -> bool {
@@ -119,11 +129,7 @@ fn take_focus_emulated(tab: i64) -> bool {
         .ok()
         .and_then(|mut guard| guard.as_mut().map(|tabs| tabs.remove(&tab)))
         .unwrap_or(false);
-    if let Ok(mut guard) = PREPARED.lock() {
-        if let Some(entry) = guard.as_mut().and_then(|entries| entries.get_mut(&tab)) {
-            entry.focus = false;
-        }
-    }
+    forget_focus(tab);
     emulated
 }
 

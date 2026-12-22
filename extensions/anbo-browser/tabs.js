@@ -5,7 +5,7 @@ import { createDockManager } from "./dock.js";
 // The version this code is, kept equal to manifest.json. After an update the
 // browser reads the new manifest but can keep running the old scripts until the
 // extension reloads, so the manifest alone would hide that a reload is due.
-export const EXTENSION_VERSION = "0.5.19";
+export const EXTENSION_VERSION = "0.5.20";
 
 const MAX_TABS = 128;
 // A new tab opened this soon after Anbo sent input to the tab it opened from
@@ -657,6 +657,7 @@ export function createTabManager(api, attached, publishTabs, dockChanged, reload
     const selection = attached.get(tabId);
     if (selection && info?.isWindowClosing === false) closedInBrowser(tabId, selection.selectionId);
     void dock.release(tabId).catch(() => {});
+    dock.forget(tabId);
     transports.get(tabId)?.dispose();
     transports.delete(tabId);
     invalidate(tabId);
@@ -770,6 +771,12 @@ export function createTabManager(api, attached, publishTabs, dockChanged, reload
     if (message.method === "anbo.openLink") return openLink(message, check);
     const transport = transports.get(message.tabId);
     if (!transport) throw new Error("Browser tab transport unavailable");
+    if (message.method === "Page.startScreencast") {
+      return dock.seat(message.tabId).catch(() => {}).then(() => {
+        check();
+        return transport.command(message.method, message.params);
+      });
+    }
     if (message.method.startsWith("Input.")) {
       inputAt.set(message.tabId, Date.now());
       if (startsInput(message)) {

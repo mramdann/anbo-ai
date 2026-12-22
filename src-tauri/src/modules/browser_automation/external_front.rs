@@ -1,21 +1,23 @@
-//! A Chrome or Edge page takes no pointer input while it is hidden: behind
-//! another tab of its window, where every tab an agent opens starts, or in a
-//! minimized window. Before such input Anbo brings the tab to the front of its
-//! panel, as a click on it would, the dock shows the page, and the action waits
-//! for it. Anbo never switches tabs in the user's own browser window, and in
-//! its own panel it does not switch away from the terminal or editor the user
-//! is in, nor from a page of the user's own that they chose to look at. A page
-//! that cannot be shown now, as one in a workspace Anbo is not showing, takes
-//! keys and its own DOM events instead (`actions/hidden_input.rs`).
+//! How an agent acts in a Chrome or Edge page without taking the user's view.
 //!
-//! Reads and waits leave the tab where it is, and its browser runs a hidden
-//! page slowly, so a lookup or wait that runs out of time there says so.
+//! Which tab a panel shows is the user's (`tabs/lib/browserTabShow.ts`), so an
+//! agent clicks, hovers, drags and captures behind whatever they look at. A
+//! browser delivers no pointer input to a page it hides, unless its focus is
+//! emulated: then the page runs and takes real input as if in front, also
+//! behind another tab or in a minimized window. Its browser still slows one
+//! that draws frames nobody shows to about one a second, which made a drag
+//! take 8 s and a capture run out of time; a tiny screencast, whose frames
+//! nobody reads, keeps it drawing at full speed (measured in Chrome 159 and
+//! Edge 160, round 201).
 //!
-//! The dock shows one page, so agents take turns: pointer input to a Chrome or
-//! Edge tab holds the turn until the input is done, and another agent's input
-//! waits for it instead of moving that page out from under it. A page can still
-//! leave the dock before the input, when another tab of its panel takes the dock
-//! window over; nothing is sent then, and the action runs once more
+//! Until then Anbo brought the tab to the front of its panel before such input
+//! and the dock, which shows one page, went from tab to tab: with three agents
+//! in one workspace the panel left the page the user was watching 7 times in
+//! 11 s. Only `browser_show`, the agent's own choice, brings a tab forward now.
+//!
+//! The page the dock shows is in front already. Input to it holds the turn, so
+//! the dock takes no other page while the pointer is down; should the page
+//! leave the dock first, nothing is sent and the action runs once more
 //! (`actions.rs` `handle_action_inner`).
 
 use super::protocol::error_codes;
@@ -25,51 +27,62 @@ use super::ui_answer::Answer;
 use crate::modules::browser_external::dock::{self, Standing};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, LazyLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 const SHOW_REQUEST_EVENT: &str = "anbo:browser-show-request";
-/// A dock takes about 0.7 s, after the page it replaces went back to its own
-/// window.
-const SHOW_PATIENCE: Duration = Duration::from_secs(5);
-/// On a busy machine a dock can take several seconds, so the wait goes on this
-/// long while the dock is still bringing the page in.
-const DOCKING_PATIENCE: Duration = Duration::from_secs(15);
-/// A page not shown by then, with the dock idle, is asked for once more.
-const ASK_AGAIN: Duration = Duration::from_millis(2_500);
 /// How long a second try at pointer input waits for a dock move under way.
 const SETTLE_PATIENCE: Duration = Duration::from_secs(2);
-/// How long pointer input waits for other agents' input on Chrome/Edge tabs.
+/// How long pointer input waits for another agent's in the page the dock shows.
 const TURN_PATIENCE: Duration = Duration::from_secs(30);
-/// The UI hears which tab holds the turn, and brings no agent's new tab to
-/// the front of a panel meanwhile.
+/// The UI hears which tab holds the turn, and docks no other page meanwhile.
 const TURN_EVENT: &str = "anbo:browser-pointer-turn";
+/// A tab an agent has just opened can still be on its way into the layout.
+const SHOW_PATIENCE: Duration = Duration::from_secs(2);
+/// How long a page goes on drawing after an agent's action. Actions that come
+/// one right after another share one screencast.
+const DRAW_ON: Duration = Duration::from_millis(1_500);
+const DRAW_TIMEOUT: Duration = Duration::from_secs(2);
 static TURN: LazyLock<Arc<tokio::sync::Mutex<()>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
-/// A page counts as shown once it draws a frame. One in a window that Anbo
-/// covers can read as visible and still draw nothing, and then a pointer move
-/// waits for a frame that never comes.
-const DRAWN_JS: &str = "document.visibilityState !== 'visible' ? 'hidden' : new Promise((resolve) => { requestAnimationFrame(() => resolve('drawn')); setTimeout(() => resolve('undrawn'), 150); })";
 /// Chrome and Edge run the timers of a page they are not showing about once a
-/// second, and an agent's tab is shown only while Anbo docks it. A button that
-/// five chained 100 ms timers put on the page was found after 4.7 s on such a
-/// tab, against 0.8 to 1.6 s docked (Oct 11 2026). An agent's input turns on
-/// focus emulation, under which the page runs as if shown.
+/// second. A button that five chained 100 ms timers put on the page was found
+/// after 4.7 s on such a tab, against 0.8 to 1.6 s docked (Oct 11 2026). A tab
+/// an agent opened or acted in has its focus emulated and runs as if shown;
+/// one of the user's own that an agent only reads is left as it is.
 const HIDDEN_PAGE_NOTE: &str = "this Chrome/Edge tab is not shown, so its browser runs the page's timers about once a second and content that waits on them comes late: retry with a longer timeout; after a click, hover or key press on the tab, its page runs at full speed until your session ends";
 
-/// Actions that reach the page as pointer input. Typing, selecting, scrolling
-/// and uploads work on a hidden page. Focus is here because agents reach for it
-/// to bring a tab forward, and it answered `focused: true` while the page
-/// stayed hidden.
-pub fn needs_shown_page(method: &str) -> bool {
+/// Actions that reach the page as pointer input, or that a page must run as
+/// if in front to take.
+pub fn takes_pointer(method: &str) -> bool {
     matches!(
         method,
         "click" | "double_click" | "check" | "drag" | "hover" | "focus" | "dialog"
     )
 }
 
-/// One agent's turn at pointer input to a Chrome or Edge tab, until dropped.
+/// Other actions that change the page. Their frames matter too: a list that
+/// loads as it is scrolled into view needs them to notice.
+fn takes_input(method: &str) -> bool {
+    matches!(
+        method,
+        "type"
+            | "type_text"
+            | "fill_form"
+            | "press_key"
+            | "key"
+            | "scroll"
+            | "scroll_to_element"
+            | "select_option"
+            | "upload_files"
+            | "download"
+    )
+}
+
+/// One agent's turn at pointer input to the page the dock shows, until dropped.
 pub struct PointerTurn {
     app: AppHandle,
     _turn: tokio::sync::OwnedMutexGuard<()>,
@@ -87,7 +100,7 @@ async fn take_turn(app: &AppHandle, tab_id: i64) -> Result<PointerTurn, (String,
         .map_err(|_| {
             (
                 error_codes::INPUT_NOT_READY.to_string(),
-                format!("other agents' clicks on Chrome/Edge tabs kept Anbo's browser panel, which shows one page at a time, busy for {} s. No input was sent. Retry.", TURN_PATIENCE.as_secs()),
+                format!("another agent's input kept the page Anbo's browser panel shows busy for {} s. Nothing was done. Retry.", TURN_PATIENCE.as_secs()),
             )
         })?;
     let _ = app.emit(TURN_EVENT, json!({ "tabId": tab_id }));
@@ -97,81 +110,216 @@ async fn take_turn(app: &AppHandle, tab_id: i64) -> Result<PointerTurn, (String,
     })
 }
 
-#[derive(Deserialize)]
-struct ShowResponse {
-    shown: bool,
-    #[serde(default)]
-    reason: Option<String>,
+/// The pages that draw for an agent, and how many actions need each to.
+static DRAWN: LazyLock<Mutex<HashMap<i64, Arc<Drawn>>>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct Drawn {
+    actions: AtomicUsize,
+    /// How many actions have begun. A stop is for the action it was set after
+    /// alone: an earlier one's stopped the page 0.6 s after the next action,
+    /// or in the middle of it, and a drag took 5 s in place of 0.5 (round 201).
+    begun: AtomicUsize,
+    /// Held while the screencast starts or stops, so an old stop never lands
+    /// on a new start.
+    changing: tokio::sync::Mutex<()>,
 }
 
-/// Returns at once for Anbo's own browser. A Chrome or Edge tab first waits for
-/// its turn, then returns once its page is docked or its browser shows and
-/// draws it. The caller keeps the turn until its input is done.
-pub async fn bring_to_front(
-    app: &AppHandle,
+/// Keeps a page its browser does not show drawing until dropped.
+pub struct Drawing {
+    target: BrowserTarget,
     tab_id: i64,
-) -> Result<Option<PointerTurn>, (String, String)> {
-    let Ok(target) = get_embed_webview(app, tab_id) else {
-        // The action reports a missing tab itself.
-        return Ok(None);
-    };
-    if target.embedded().is_ok() {
-        return Ok(None);
-    }
-    let turn = take_turn(app, tab_id).await?;
-    if docked_live(tab_id) || page_shown(&target).await {
-        return Ok(Some(turn));
-    }
-    if let Some(why) = not_in_front(dock::standing(app)) {
-        return Err(refusal(why));
-    }
-    let answer = request_show(app, tab_id).await?;
-    if !answer.shown {
-        return Err(refusal(not_shown(answer.reason.as_deref())));
-    }
-    let started = tokio::time::Instant::now();
-    let mut asked_again = false;
-    loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if docked_live(tab_id) || page_shown(&target).await {
-            return Ok(Some(turn));
-        }
-        let docking = docking(tab_id);
-        // Nothing moved: the UI may have been too busy to dock the tab, or
-        // kept it from the dock after a failure. Asked again, it retries.
-        if !asked_again && !docking && started.elapsed() >= ASK_AGAIN {
-            asked_again = true;
-            if let Ok(answer) = request_show(app, tab_id).await {
-                if !answer.shown {
-                    return Err(refusal(not_shown(answer.reason.as_deref())));
-                }
+    drawn: Arc<Drawn>,
+}
+
+impl Drawing {
+    /// None, and a line in the log, when the browser would not: the action
+    /// goes on, on a page that draws slowly.
+    async fn start(target: &BrowserTarget, tab_id: i64) -> Option<Self> {
+        let BrowserTarget::External { target: page, .. } = target else {
+            return None;
+        };
+        let drawing = Self {
+            target: target.clone(),
+            tab_id,
+            drawn: drawn_by_one_more(tab_id)?,
+        };
+        let changing = drawing.drawn.changing.lock().await;
+        // Asked every time: a page that lost its debugger lost the screencast.
+        let started = match page.call("Page.enable", json!({}), DRAW_TIMEOUT).await {
+            Ok(_) => page
+                .call(
+                    "Page.startScreencast",
+                    json!({ "format": "jpeg", "quality": 1, "maxWidth": 16, "maxHeight": 16, "everyNthFrame": 1 }),
+                    DRAW_TIMEOUT,
+                )
+                .await
+                .map(|_| ()),
+            Err(error) => Err(error),
+        };
+        match started {
+            Err(error) if !already_drawing(&error) => {
+                log::warn!(
+                    "[browser_automation] tab {tab_id}: its browser would not keep the page drawing ({error})"
+                );
+                None
+            }
+            _ => {
+                drop(changing);
+                Some(drawing)
             }
         }
-        if !keep_waiting(started.elapsed(), docking) {
-            break;
-        }
     }
-    Err(refusal(&not_docked(
-        dock::docked(tab_id).and_then(|(_, reason)| reason),
-        started.elapsed(),
-    )))
 }
 
-/// Brings a Chrome or Edge tab its browser does not show forward for a
-/// capture, as for pointer input: the turn, held while the capture runs, or
-/// why the tab could not come. A shown page, or Anbo's own browser, needs
-/// nothing. Called before the tab lock, which the dock takes to bring it in.
-pub async fn front_for_capture(
+fn already_drawing(error: &str) -> bool {
+    error.contains("already active")
+}
+
+fn drawn_by_one_more(tab_id: i64) -> Option<Arc<Drawn>> {
+    let mut pages = DRAWN.lock().ok()?;
+    let drawn = pages.entry(tab_id).or_default().clone();
+    drawn.begun.fetch_add(1, Ordering::SeqCst);
+    drawn.actions.fetch_add(1, Ordering::SeqCst);
+    Some(drawn)
+}
+
+/// Forgets a page no action needs drawn; false while one still does.
+fn forget_drawn(tab_id: i64, drawn: &Arc<Drawn>) -> bool {
+    let Ok(mut pages) = DRAWN.lock() else {
+        return false;
+    };
+    if drawn.actions.load(Ordering::SeqCst) > 0 {
+        return false;
+    }
+    if pages
+        .get(&tab_id)
+        .is_some_and(|current| Arc::ptr_eq(current, drawn))
+    {
+        pages.remove(&tab_id);
+    }
+    true
+}
+
+impl Drawn {
+    /// Whether no action has the page drawing, and none began since the
+    /// `begun`th.
+    fn idle_since(&self, begun: usize) -> bool {
+        self.actions.load(Ordering::SeqCst) == 0 && self.begun.load(Ordering::SeqCst) == begun
+    }
+}
+
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        let begun = self.drawn.begun.load(Ordering::SeqCst);
+        if self.drawn.actions.fetch_sub(1, Ordering::SeqCst) > 1 {
+            return;
+        }
+        let (target, tab_id, drawn) = (self.target.clone(), self.tab_id, self.drawn.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(DRAW_ON).await;
+            let _changing = drawn.changing.lock().await;
+            if !drawn.idle_since(begun) {
+                return;
+            }
+            if let BrowserTarget::External { target, .. } = &target {
+                let _ = target
+                    .call("Page.stopScreencast", json!({}), DRAW_TIMEOUT)
+                    .await;
+            }
+            forget_drawn(tab_id, &drawn);
+        });
+    }
+}
+
+/// What an action in a Chrome or Edge page holds until it is done.
+#[derive(Default)]
+pub struct Ready {
+    turn: Option<PointerTurn>,
+    drawing: Option<Drawing>,
+    /// The page takes input its browser does not show.
+    pub unseen: bool,
+}
+
+impl Ready {
+    /// Lets the dock take other pages again: the pointer input is done.
+    pub fn end_turn(&mut self) {
+        self.turn = None;
+    }
+
+    /// Whether the page draws although its browser does not show it.
+    pub fn draws(&self) -> bool {
+        self.drawing.is_some()
+    }
+}
+
+/// Makes a Chrome or Edge page ready for an action, leaving what the user sees
+/// as it is. Nothing to do for Anbo's own browser, and only the turn for the
+/// page the dock shows, unless `hidden` says that page was found hidden all
+/// the same.
+pub async fn ready(
     app: &AppHandle,
     tab_id: i64,
-) -> Result<Option<PointerTurn>, String> {
-    let Ok(target) = get_embed_webview(app, tab_id) else {
-        return Ok(None);
+    method: &str,
+    params: &Value,
+    hidden: bool,
+) -> Result<Ready, (String, String)> {
+    let Some(target) = get_embed_webview(app, tab_id)
+        .ok()
+        .filter(|target| target.embedded().is_err())
+    else {
+        // The action reports a missing tab itself.
+        return Ok(Ready::default());
     };
-    if capture_shown(&target).await {
-        return Ok(None);
+    let mut ready = Ready::default();
+    if method == "screenshot" {
+        // A capture only reads: it leaves the page's focus as it is.
+        if !in_front(&target).await {
+            ready.drawing = Drawing::start(&target, tab_id).await;
+        }
+        return Ok(ready);
     }
-    bring_to_front(app, tab_id).await.map_err(|(_, why)| why)
+    let pointer = takes_pointer(method);
+    let acts = pointer || takes_input(method);
+    if !acts && !(waits_on_page(method, params) && super::ref_context::focus_emulated(tab_id)) {
+        return Ok(ready);
+    }
+    if pointer && dock::docked(tab_id).is_some() {
+        // The page's layout changes while the dock brings it in.
+        settle_dock().await;
+        if docked_live(tab_id) {
+            ready.turn = Some(take_turn(app, tab_id).await?);
+        }
+    }
+    // It can have left while another agent had the turn.
+    if docked_live(tab_id) && !hidden {
+        return Ok(ready);
+    }
+    if acts {
+        super::ref_context::ensure_focus(&target)
+            .await
+            .map_err(|error| (error_codes::CDP_FAILED.to_string(), error))?;
+        ready.unseen = true;
+    }
+    ready.drawing = Drawing::start(&target, tab_id).await;
+    Ok(ready)
+}
+
+/// Lets a Chrome or Edge tab an agent has just opened run as if in front. It
+/// opens behind whatever its window shows, where its browser would run its
+/// timers once a second.
+pub async fn run_as_if_shown(app: &AppHandle, tab_id: i64) {
+    let Some(target) = get_embed_webview(app, tab_id)
+        .ok()
+        .filter(|target| target.embedded().is_err())
+    else {
+        return;
+    };
+    if let Err(error) = super::ref_context::ensure_focus(&target).await {
+        log::info!(
+            "[browser_automation] tab {tab_id}: opened without its focus emulated ({error})"
+        );
+    }
 }
 
 /// Waits a moment for a dock move under way to finish, so the next look at a
@@ -183,19 +331,6 @@ pub async fn settle_dock() {
     }
 }
 
-/// Whether the dock is still bringing this tab's page in.
-fn docking(tab_id: i64) -> bool {
-    dock::working()
-        || matches!(
-            dock::docked(tab_id),
-            Some((false, None | Some("measuring")))
-        )
-}
-
-fn keep_waiting(waited: Duration, docking: bool) -> bool {
-    waited < SHOW_PATIENCE || (docking && waited < DOCKING_PATIENCE)
-}
-
 /// A page the dock shows in its panel is drawn there.
 fn docked_live(tab_id: i64) -> bool {
     dock::docked(tab_id).is_some_and(|(live, _)| live)
@@ -203,30 +338,15 @@ fn docked_live(tab_id: i64) -> bool {
 
 /// Why a capture of a Chrome or Edge page its browser does not show is
 /// refused.
-pub const NOT_SHOWN_FOR_CAPTURE: &str = "this Chrome/Edge tab is not shown in its browser, and its page drew no frame for the capture in time; nothing was captured. A hidden page draws slowly, and capturing again in a moment often works. Anbo brings such a tab forward for a capture, as for a click, only while its workspace is shown and the user is in Anbo. Read the page with browser_snapshot or browser_get_text if the picture is not needed.";
+pub const NOT_SHOWN_FOR_CAPTURE: &str = "this Chrome/Edge tab is not shown in its browser, and its page drew no frame for the capture in time; nothing was captured. Capturing again in a moment often works. Read the page with browser_snapshot or browser_get_text if the picture is not needed.";
 
 /// Whether a capture of a Chrome or Edge page should answer at once: its
-/// browser has it in front of a window that is not minimized. A page behind
-/// another tab of its window can still be captured while that window draws
-/// (one behind the dock's page), but not in a window that Anbo covers (a tab
-/// Anbo has not docked, as one opened in a workspace that was then hidden):
-/// that capture waited 10 s for a frame, and every retry was refused as still
-/// pending (round 60). A hidden page an agent's input left focus emulated
-/// draws as if shown, and counting it shown gave it the 10 s and then "show
-/// the browser tab", where the same page without the emulation was told it was
-/// not shown (round 72, R72-2): it takes the hidden page's try too.
+/// browser has it in front of a window that is not minimized. A hidden page an
+/// agent's input left focus emulated reads as shown, and counting it shown
+/// gave it the shown page's 10 s and then "show the browser tab" (round 72,
+/// R72-2): it takes the hidden page's try too.
 pub async fn capture_shown(target: &BrowserTarget) -> bool {
     !matches!(target, BrowserTarget::External { .. }) || in_front(target).await
-}
-
-async fn page_shown(target: &BrowserTarget) -> bool {
-    let drawn = tokio::time::timeout(
-        Duration::from_millis(600),
-        super::ref_context::execute_awaited(target, None, DRAWN_JS),
-    )
-    .await
-    .is_ok_and(|state| state.is_ok_and(|state| state == "\"drawn\""));
-    drawn && in_front(target).await
 }
 
 /// Whether the browser has the tab in front in its window. While an agent's
@@ -262,29 +382,86 @@ fn shown_in_window(state: &serde_json::Value) -> bool {
     (flag("active", true) || flag("split", false)) && !flag("minimized", false)
 }
 
+#[derive(Deserialize)]
+struct ShowResponse {
+    shown: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Brings a tab to the front of Anbo's browser panel because the agent chose
+/// to show it (`browser_show`, or `show` on `browser_open`), Anbo's own
+/// browser and Chrome or Edge alike. A tab that stays behind is an answer, not
+/// an error: the agent's work in it goes on either way.
+pub async fn show(app: &AppHandle, tab_id: i64) -> Result<Value, (String, String)> {
+    // The page the dock shows gives way, but not under another agent's pointer.
+    let _turn = take_turn(app, tab_id).await?;
+    let started = tokio::time::Instant::now();
+    loop {
+        let answer = request_show(app, tab_id).await?;
+        let missing = answer.reason.as_deref() == Some("missing");
+        if !missing || started.elapsed() >= SHOW_PATIENCE {
+            // `standing` counts the page the dock shows as another window.
+            let standing = if dock::front(app).front {
+                Standing::Front
+            } else {
+                dock::standing(app)
+            };
+            return Ok(show_answer(tab_id, &answer, standing));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn show_answer(tab_id: i64, answer: &ShowResponse, standing: Standing) -> Value {
+    let mut result = json!({ "tabId": tab_id, "shown": answer.shown });
+    let note = if answer.shown {
+        match standing {
+            Standing::Front => None,
+            Standing::Minimized => {
+                Some("Anbo is minimized; the user sees the tab once they restore it")
+            }
+            Standing::Behind => {
+                Some("the user is in another window; they see the tab once they are back in Anbo")
+            }
+        }
+    } else {
+        Some(match answer.reason.as_deref() {
+            Some("workspace") => "its workspace is not the one Anbo shows, and Anbo switches no workspace by itself; tell the user where to look",
+            Some("in-use") => "it shares its panel with the terminal or editor the user is working in, which stays in front; tell the user where to look",
+            _ => "Anbo's layout has no such tab",
+        })
+    };
+    if let Some(note) = note {
+        result["note"] = json!(note);
+    }
+    result
+}
+
 async fn request_show(app: &AppHandle, tab_id: i64) -> Result<ShowResponse, (String, String)> {
     let mut answer = Answer::expect();
-    if let Err(error) = app.emit(
+    app.emit(
         SHOW_REQUEST_EVENT,
         json!({ "requestId": answer.request_id(), "tabId": tab_id }),
-    ) {
-        return Err((
+    )
+    .map_err(|error| {
+        (
             error_codes::INTERNAL.to_string(),
-            format!("failed to ask Anbo to show the tab: {error}; no input was sent"),
-        ));
-    }
-    let received = tokio::time::timeout(Duration::from_secs(2), answer.receiver()).await;
-    let payload = received
+            format!("failed to ask Anbo to show the tab: {error}"),
+        )
+    })?;
+    let payload = tokio::time::timeout(Duration::from_secs(2), answer.receiver())
+        .await
         .map_err(|_| {
             (
                 error_codes::TIMEOUT.to_string(),
-                "Anbo UI did not bring the tab forward in time; no input was sent".to_string(),
+                "Anbo UI did not bring the tab forward in time".to_string(),
             )
         })?
         .map_err(|_| {
             (
                 error_codes::APP_UNAVAILABLE.to_string(),
-                "Anbo UI closed before bringing the tab forward; no input was sent".to_string(),
+                "Anbo UI closed before bringing the tab forward".to_string(),
             )
         })?;
     serde_json::from_str(&payload).map_err(|error| {
@@ -330,92 +507,12 @@ fn noted(message: String, visibility: &Value) -> String {
     }
 }
 
-const REFUSAL: &str = "the tab is hidden in its browser";
-const POINTER_CLAUSE: &str = ", which delivers no pointer input to a hidden page, and ";
-const NOTHING_SENT: &str = " No input was sent.";
-
-fn refusal(why: &str) -> (String, String) {
-    (
-        error_codes::INPUT_NOT_READY.to_string(),
-        format!("{REFUSAL}{POINTER_CLAUSE}{why}{NOTHING_SENT}"),
-    )
-}
-
-/// Only the why of a bring_to_front refusal, for a capture's answer: the
-/// words about pointer input were beside the point there (round 66, R66-2).
-pub fn refusal_reason(message: &str) -> &str {
-    let why = message
-        .strip_prefix(REFUSAL)
-        .and_then(|rest| rest.strip_prefix(POINTER_CLAUSE))
-        .unwrap_or(message);
-    why.strip_suffix(NOTHING_SENT).unwrap_or(why)
-}
-
-/// Whether bring_to_front refused because the page cannot be shown now, as
-/// against other agents holding the turn: such a page still takes keys and
-/// its own DOM events (actions/hidden_input.rs).
-pub fn cannot_show((code, message): &(String, String)) -> bool {
-    code == error_codes::INPUT_NOT_READY && message.starts_with(REFUSAL)
-}
-
-const MINIMIZED: &str = "Anbo is minimized, so it cannot bring the tab to the front. Ask the user to restore Anbo, then retry.";
-const BEHIND: &str = "Anbo is not the window the user is in: bringing the tab forward now would open its browser window over what they are using. Retry once they are back in Anbo, or ask them to switch to it.";
-const OTHER_WORKSPACE: &str = "it is in a workspace Anbo is not showing. Ask the user to open that workspace in Anbo, then retry.";
-const PANEL_IN_USE: &str = "it shares its Anbo panel with the tab the user is working in, which Anbo does not switch away under them. Ask the user to show the tab, or to give browser tabs their own panel with the layout button in Anbo's tab bar, then retry.";
-/// The panel shows a page of the user's own, which they chose themselves.
-/// Until round 102 such a page gave way to an agent's tab like any other
-/// page (R102-1).
-const PAGE_IN_USE: &str = "its Anbo panel shows a page of the user's own that they chose to look at, which Anbo does not switch away from by itself. Ask the user to show your tab in Anbo, then retry.";
-const NOT_BROUGHT: &str = "Anbo could not bring it to the front of its panel. Ask the user to show the tab in Anbo, then retry.";
-
-fn not_in_front(standing: Standing) -> Option<&'static str> {
-    match standing {
-        Standing::Front => None,
-        Standing::Minimized => Some(MINIMIZED),
-        Standing::Behind => Some(BEHIND),
-    }
-}
-
-fn not_shown(reason: Option<&str>) -> &'static str {
-    match reason {
-        Some("workspace") => OTHER_WORKSPACE,
-        Some("in-use") => PANEL_IN_USE,
-        Some("in-use-page") => PAGE_IN_USE,
-        _ => NOT_BROUGHT,
-    }
-}
-
-/// Why a page that could not be shown took stand-in input, as its answer says
-/// it (`actions/hidden_input.rs`). Every such answer used to say "its workspace
-/// is not shown", but in the round 72 soak every one of Dev's 609 stand-ins
-/// came while Anbo was not the window the user was in, 135 of the 480 notes
-/// the agents got with their workspace shown, and Codex asked the user five
-/// times to show a workspace that already was (R72-4).
-pub fn hidden_because(message: &str) -> &'static str {
-    match refusal_reason(message) {
-        BEHIND => "Anbo is not the window the user is in",
-        MINIMIZED => "Anbo is minimized",
-        OTHER_WORKSPACE => "its workspace is not shown in Anbo",
-        PANEL_IN_USE => "its Anbo panel shows the tab the user is working in",
-        PAGE_IN_USE => "its Anbo panel shows a page of the user's own",
-        _ => "Anbo could not bring it forward",
-    }
-}
-
-fn not_docked(reason: Option<&str>, waited: Duration) -> String {
-    match reason {
-        Some("panel-too-narrow") => "Anbo's panel is narrower than the browser allows, so the page cannot show there. Ask the user to widen the panel, then retry.".into(),
-        Some("panel-outside-host") => "Anbo's panel reaches outside its window, so the page cannot show there. Ask the user to move the panel back inside, then retry.".into(),
-        _ => format!("Anbo brought the tab to the front of its panel, but the page did not show within {} s. Retry, or ask the user what the panel shows.", waited.as_secs_f32().round()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn only_pointer_input_waits_for_a_shown_page() {
+    fn pointer_input_other_input_and_reads_are_told_apart() {
         // A dialog click is a click too (round 60: refused on hidden Chrome tabs).
         for method in [
             "click",
@@ -426,7 +523,7 @@ mod tests {
             "focus",
             "dialog",
         ] {
-            assert!(needs_shown_page(method), "{method}");
+            assert!(takes_pointer(method) && !takes_input(method), "{method}");
         }
         for method in [
             "type_text",
@@ -436,21 +533,21 @@ mod tests {
             "scroll",
             "upload_files",
             "fill_form",
+        ] {
+            assert!(takes_input(method) && !takes_pointer(method), "{method}");
+        }
+        // Reading a tab of the user's own leaves its focus and visibility
+        // alone.
+        for method in [
             "get_text",
             "snapshot",
             "screenshot",
             "navigate",
+            "find",
+            "wait",
         ] {
-            assert!(!needs_shown_page(method), "{method}");
+            assert!(!takes_input(method) && !takes_pointer(method), "{method}");
         }
-    }
-
-    #[test]
-    fn the_wait_for_a_page_goes_on_while_the_dock_brings_it_in() {
-        assert!(keep_waiting(Duration::from_secs(4), false));
-        assert!(!keep_waiting(SHOW_PATIENCE, false));
-        assert!(keep_waiting(Duration::from_secs(12), true));
-        assert!(!keep_waiting(DOCKING_PATIENCE, true));
     }
 
     #[tokio::test]
@@ -534,105 +631,71 @@ mod tests {
     }
 
     #[test]
-    fn refusals_say_why_and_that_nothing_was_sent() {
-        let (code, message) = refusal(not_shown(Some("workspace")));
-        assert_eq!(code, error_codes::INPUT_NOT_READY);
-        assert!(message.contains("workspace Anbo is not showing"));
-        assert!(message.ends_with("No input was sent."));
-        // Every page that cannot be shown takes keys and its own events
-        // instead; a busy turn is waited out, not worked around.
-        for why in [
-            not_shown(Some("workspace")),
-            not_shown(Some("in-use")),
-            not_in_front(Standing::Behind).unwrap(),
+    fn a_page_draws_until_the_last_action_in_it_is_done() {
+        let tab = 9_000_201;
+        let first = drawn_by_one_more(tab).unwrap();
+        let second = drawn_by_one_more(tab).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        first.actions.fetch_sub(1, Ordering::SeqCst);
+        assert!(!forget_drawn(tab, &first));
+        assert!(!first.idle_since(2));
+        second.actions.fetch_sub(1, Ordering::SeqCst);
+        assert!(first.idle_since(2));
+        // Another action came and went: only the stop set after it counts.
+        let third = drawn_by_one_more(tab).unwrap();
+        assert!(!third.idle_since(3));
+        third.actions.fetch_sub(1, Ordering::SeqCst);
+        assert!(!third.idle_since(2));
+        assert!(third.idle_since(3));
+        assert!(forget_drawn(tab, &second));
+        // One that starts after the last is forgotten has its own count.
+        let later = drawn_by_one_more(tab).unwrap();
+        assert!(!Arc::ptr_eq(&first, &later));
+        // An old one's end leaves the new one in place.
+        assert!(forget_drawn(tab, &first));
+        assert!(Arc::ptr_eq(&later, &drawn_by_one_more(tab).unwrap()));
+        DRAWN.lock().unwrap().remove(&tab);
+    }
+
+    #[test]
+    fn a_screencast_that_runs_already_is_no_failure() {
+        assert!(already_drawing("Screencast is already active"));
+        assert!(!already_drawing("Debugger is not attached to the tab"));
+    }
+
+    #[test]
+    fn a_tab_that_stays_behind_says_why() {
+        let answer = |shown, reason: Option<&str>, standing| {
+            show_answer(
+                7,
+                &ShowResponse {
+                    shown,
+                    reason: reason.map(str::to_string),
+                },
+                standing,
+            )
+        };
+        assert_eq!(
+            answer(true, None, Standing::Front),
+            json!({ "tabId": 7, "shown": true })
+        );
+        for (standing, says) in [
+            (Standing::Minimized, "minimized"),
+            (Standing::Behind, "another window"),
         ] {
-            assert!(cannot_show(&refusal(why)), "{why}");
+            let shown = answer(true, None, standing);
+            assert_eq!(shown["shown"], true);
+            assert!(shown["note"].as_str().unwrap().contains(says), "{shown}");
         }
-        assert!(cannot_show(&refusal(&not_docked(None, SHOW_PATIENCE))));
-        assert!(!cannot_show(&(
-            error_codes::INPUT_NOT_READY.to_string(),
-            "other agents' clicks on Chrome/Edge tabs kept Anbo's browser panel busy".to_string()
-        )));
-        assert!(!cannot_show(&(
-            error_codes::TIMEOUT.to_string(),
-            message.clone()
-        )));
-        assert!(refusal(not_shown(Some("in-use")))
-            .1
-            .contains("layout button"));
-        // The user's own page has the browser panel already: the layout
-        // button would not help (round 102).
-        let page = refusal(not_shown(Some("in-use-page"))).1;
-        assert!(page.contains("a page of the user's own"), "{page}");
-        assert!(!page.contains("layout button"), "{page}");
-        assert!(cannot_show(&refusal(not_shown(Some("in-use-page")))));
-        assert!(refusal(not_shown(None))
-            .1
-            .contains("Ask the user to show the tab"));
-        assert!(
-            refusal(&not_docked(Some("panel-too-narrow"), SHOW_PATIENCE))
-                .1
-                .contains("widen the panel")
-        );
-        assert!(refusal(&not_docked(Some("measuring"), SHOW_PATIENCE))
-            .1
-            .contains("within 5 s"));
-        assert!(refusal(&not_docked(None, Duration::from_millis(14_960)))
-            .1
-            .contains("within 15 s"));
-        assert_eq!(not_in_front(Standing::Front), None);
-        assert!(refusal(not_in_front(Standing::Minimized).unwrap())
-            .1
-            .contains("restore Anbo"));
-        assert!(refusal(not_in_front(Standing::Behind).unwrap())
-            .1
-            .contains("and Anbo is not the window the user is in: bringing"));
-    }
-
-    #[test]
-    fn a_capture_gets_the_reason_without_the_pointer_words() {
-        let behind = not_in_front(Standing::Behind).unwrap();
-        assert_eq!(refusal_reason(&refusal(behind).1), behind);
-        let workspace = not_shown(Some("workspace"));
-        assert_eq!(refusal_reason(&refusal(workspace).1), workspace);
-        let narrow = not_docked(Some("panel-too-narrow"), SHOW_PATIENCE);
-        assert_eq!(refusal_reason(&refusal(&narrow).1), narrow);
-        // Any other message comes back as it is.
-        assert_eq!(
-            refusal_reason("other agents hold the turn"),
-            "other agents hold the turn"
-        );
-    }
-
-    #[test]
-    fn a_stand_in_names_the_reason_the_page_stayed_hidden() {
-        let because = |why: &str| hidden_because(&refusal(why).1);
-        assert_eq!(
-            because(not_in_front(Standing::Behind).unwrap()),
-            "Anbo is not the window the user is in"
-        );
-        assert_eq!(
-            because(not_in_front(Standing::Minimized).unwrap()),
-            "Anbo is minimized"
-        );
-        assert_eq!(
-            because(not_shown(Some("workspace"))),
-            "its workspace is not shown in Anbo"
-        );
-        assert_eq!(
-            because(not_shown(Some("in-use"))),
-            "its Anbo panel shows the tab the user is working in"
-        );
-        assert_eq!(
-            because(not_shown(Some("in-use-page"))),
-            "its Anbo panel shows a page of the user's own"
-        );
-        for why in [
-            not_shown(None).to_string(),
-            not_docked(Some("panel-too-narrow"), SHOW_PATIENCE),
-            not_docked(None, SHOW_PATIENCE),
+        for (reason, says) in [
+            (Some("workspace"), "workspace"),
+            (Some("in-use"), "terminal or editor"),
+            (Some("missing"), "no such tab"),
+            (None, "no such tab"),
         ] {
-            assert_eq!(because(&why), "Anbo could not bring it forward", "{why}");
+            let behind = answer(false, reason, Standing::Behind);
+            assert_eq!(behind["shown"], false);
+            assert!(behind["note"].as_str().unwrap().contains(says), "{behind}");
         }
     }
 }

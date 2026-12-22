@@ -4,7 +4,6 @@ import {
   isWindowPresentationDocumentVisible,
   subscribeWindowPresentation,
 } from "@/lib/windowPresentation";
-import { browserTabEverDriven } from "@/modules/browser/automationActivity";
 import {
   openReadHoldsDock,
   subscribeOpenReads,
@@ -26,7 +25,6 @@ import type { BrowserTab } from "@/modules/tabs";
 import {
   noteUserInPage,
   noteUserLeftPage,
-  noteUserUsedBrowserTab,
   registerPageKeyboard,
   subscribeBrowserTabShown,
 } from "@/modules/tabs/lib/browserTabShow";
@@ -653,24 +651,15 @@ export function useBrowserDock(tab: BrowserTab, visible: boolean) {
   }, []);
 
   // The user's input went into the page the dock shows: this tab's, while it
-  // is the one shown. That is the user on this page, as a press on its tab
-  // or its panel is (browserTabShow.ts): no agent's tab takes the panel from
-  // a page of their own by itself. Before round 103 only a press in Anbo's
-  // own window said so, and a page they had only clicked into did not count.
-  // A tab an agent drove is left out: Anbo itself puts the input into such a
-  // page when it shows it for the agent's click, and that is no word of the
-  // user's about any page.
-  //
-  // Whose tab it is makes no difference to where the keyboard is: the watch
-  // says "page" only for the user's own input (an agent's click and fill on
-  // a docked page leave the foreground with Anbo, measured in round 157), so
-  // every page says that the user is in it (`noteUserInPage`).
+  // is the one shown (`noteUserInPage`). Whose tab it is makes no difference:
+  // the watch says "page" only for the user's own input (an agent's click and
+  // fill on a docked page leave the foreground with Anbo, measured in round
+  // 157).
   const liveRef = useRef(live);
   liveRef.current = live;
   useEffect(() => {
     const onPage = () => {
       if (!liveRef.current) return;
-      if (!browserTabEverDriven(tab.id)) noteUserUsedBrowserTab(tab.id);
       noteUserInPage(tab.id);
     };
     pageListeners.add(onPage);
@@ -683,7 +672,6 @@ export function useBrowserDock(tab: BrowserTab, visible: boolean) {
   // changes in front of Windows then, so the watch has no news of it.
   useEffect(() => {
     if (!live || !windowFront.onPage()) return;
-    if (!browserTabEverDriven(tab.id)) noteUserUsedBrowserTab(tab.id);
     noteUserInPage(tab.id);
   }, [live, tab.id]);
   // While the dock shows the page, the page can take the keyboard back: an
@@ -1036,11 +1024,18 @@ export function useBrowserDock(tab: BrowserTab, visible: boolean) {
     setAsked(true);
   }, []);
 
-  // An agent's pointer input brought this tab forward and waits for its page.
+  // An agent chose to show the user this tab: its page takes the dock, also
+  // from another panel's. With the user in another app it waits for them, as
+  // any shown tab does, so no browser window opens over what they use.
   useEffect(
     () =>
       subscribeBrowserTabShown((id) => {
-        if (id === tab.id) retry();
+        if (id !== tab.id) return;
+        if (windowFront.current()) retry();
+        else {
+          setError(null);
+          setHold(null);
+        }
       }),
     [tab.id, retry],
   );

@@ -1,8 +1,7 @@
-//! Pointer actions on a Chrome or Edge page its browser is not showing, as one
-//! in a workspace Anbo is not showing. The browser sends a hidden page no
-//! pointer input, and refusing it left the agents of every other workspace
-//! unable to click, check, hover or drag there until the user came by: 17 of
-//! the 24-hour soak's 27 failures (Oct 19-20 2026).
+//! Pointer actions on a Chrome or Edge page that takes no pointer input: the
+//! last resort where its browser would not run a page it hides as if shown
+//! (`external_front.rs`). Until round 201 every page Anbo could not bring
+//! forward took these.
 //!
 //! Keys do reach a hidden page. A native control (a button, a link, a summary,
 //! a checkbox or radio) is focused and activated as a keyboard user would, with
@@ -10,7 +9,8 @@
 //! pointer and mouse events at its middle, which its handlers act on, although
 //! CSS :hover does not follow them and a drag that captures the real pointer
 //! may not. Every answer says which input ran, that the page stayed hidden,
-//! and why (`external_front::hidden_because`).
+//! and why. The guard that keeps a followed link's tab behind serves real
+//! clicks too.
 
 use super::{
     deep_ref_expression, dispatch_key_action, error_codes, execute_ref_script, page_json,
@@ -22,10 +22,6 @@ use std::time::{Duration, Instant};
 /// How long a page's link waits for its tab to be made. The browser does it at
 /// once; on a busy machine the extension's queue can take a moment.
 const OPEN_LINK_PATIENCE: Duration = Duration::from_secs(5);
-/// How long a look at a tab's window may take. Past that the input goes on as
-/// it would have.
-const TAB_STATE_PATIENCE: Duration = Duration::from_millis(600);
-
 /// Anbo's id of a Chrome or Edge tab, for the log.
 fn tab_of(webview: &Webview) -> i64 {
     match webview {
@@ -34,32 +30,22 @@ fn tab_of(webview: &Webview) -> i64 {
     }
 }
 
-/// Actions a hidden page can take without being shown.
-pub(super) fn stands_in(method: &str) -> bool {
-    matches!(
-        method,
-        "click" | "double_click" | "check" | "focus" | "hover" | "drag" | "dialog"
-    )
+macro_rules! hidden_note {
+    ($what:literal) => {
+        concat!(
+            "the page is hidden in its browser, which would not take pointer input for it, so Anbo ",
+            $what,
+            "; check the result before relying on it"
+        )
+    };
 }
-
-// `why` is the reason the page could not be shown, as "Anbo is not the window
-// the user is in": an agent that read "its workspace is not shown" asked the
-// user to show a workspace already on screen (round 72, R72-4).
-fn keyboard_note(why: &str) -> String {
-    format!("the page is hidden in its browser ({why}), so Anbo activated the control with the keyboard instead of a pointer click; check the result before relying on it")
-}
-
-fn dom_note(why: &str) -> String {
-    format!("the page is hidden in its browser ({why}), so Anbo sent the page's own pointer and mouse events instead of real pointer input: page handlers act on them, CSS :hover does not follow them; check the result before relying on it")
-}
-
-fn focus_note(why: &str) -> String {
-    format!("the page stays hidden in its browser ({why}); keys you send reach the focused element")
-}
-
-fn link_note(why: &str) -> String {
-    format!("the page is hidden in its browser ({why}), so Anbo activated the link with Ctrl+Enter, which opens it in a new background tab; check the result before relying on it")
-}
+const KEYBOARD_NOTE: &str =
+    hidden_note!("activated the control with the keyboard instead of a pointer click");
+const DOM_NOTE: &str = hidden_note!("sent the page's own pointer and mouse events instead of real pointer input: page handlers act on them, CSS :hover does not follow them");
+const LINK_NOTE: &str =
+    hidden_note!("activated the link with Ctrl+Enter, which opens it in a new background tab");
+const FOCUS_NOTE: &str =
+    "the page stays hidden in its browser; keys you send reach the focused element";
 
 const LINK_GUARD_JS: &str = include_str!("../linkGuard.js");
 
@@ -189,14 +175,14 @@ fn refusal(ref_id: &str, parsed: &Value) -> (String, String) {
     }
 }
 
-fn answer(tab_id: i64, ref_id: &str, input: &str, why: &str) -> Value {
+fn answer(tab_id: i64, ref_id: &str, input: &str) -> Value {
     json!({
         "tabId": tab_id,
         "ref": ref_id,
         "ok": true,
         "dispatch": input,
         "pageHidden": true,
-        "note": if input == "keyboard" { keyboard_note(why) } else { dom_note(why) },
+        "note": if input == "keyboard" { KEYBOARD_NOTE } else { DOM_NOTE },
     })
 }
 
@@ -217,7 +203,6 @@ pub(super) async fn click(
     tab_id: i64,
     ref_id: &str,
     count: u8,
-    why: &str,
 ) -> Result<Value, (String, String)> {
     // The page counts as focused before its control takes focus.
     super::ref_context::ensure_focus(webview)
@@ -261,9 +246,9 @@ pub(super) async fn click(
         }
         background
     };
-    let mut result = answer(tab_id, ref_id, input, why);
+    let mut result = answer(tab_id, ref_id, input);
     if opened {
-        result["note"] = json!(link_note(why));
+        result["note"] = json!(LINK_NOTE);
         result["newTab"] = json!("background");
     }
     if count == 2 {
@@ -272,37 +257,14 @@ pub(super) async fn click(
     Ok(result)
 }
 
-/// Whether a click or key on this page should have its link held back: its
-/// window is not the one the user is in, and Anbo's dock does not hold the page.
-/// A tab a page opens, even behind, brings its minimized window back and takes
-/// the foreground from the window the user is in, 18 of 18 times in round 85
-/// (R72-1). A window that is not minimized only asks for the foreground, which
-/// Windows refuses until the user's last input is older than
-/// ForegroundLockTimeout, so that one comes forward too on an idle machine.
-pub(super) async fn window_is_away(webview: &Webview, tab_id: i64) -> bool {
-    let Webview::External { target, .. } = webview else {
-        return false;
-    };
-    if crate::modules::browser_external::dock::docked(tab_id).is_some() {
-        return false;
-    }
-    let asked = Instant::now();
-    match target
-        .call("anbo.tabState", json!({}), TAB_STATE_PATIENCE)
-        .await
-    {
-        Ok(state) => state["focused"].as_bool() == Some(false),
-        // On a busy machine a minimized window came up for a link an agent
-        // followed, twice in 890, and nothing told which step let it through
-        // (round 92, R92-1): each one that gives up says so in the log.
-        Err(error) => {
-            log::warn!(
-                "[browser_link] tab {tab_id}: its window's state did not come in {} ms ({error}), so a link it opens is not held back",
-                asked.elapsed().as_millis()
-            );
-            false
-        }
-    }
+/// Whether a click or key on this page should have its link held back: Anbo's
+/// dock does not show the page. A tab a page opens comes to the front of its
+/// window, over what the user has there, and even behind it brings a minimized
+/// window back and takes the foreground from the window the user is in, 18 of
+/// 18 times in round 85 (R72-1).
+pub(super) fn is_behind(webview: &Webview, tab_id: i64) -> bool {
+    matches!(webview, Webview::External { .. })
+        && crate::modules::browser_external::dock::docked(tab_id).is_none()
 }
 
 /// Whether the guard a script set is in place; one that could not be set is
@@ -320,7 +282,7 @@ fn armed(webview: &Webview, set: Result<Value, (String, String)>) -> bool {
     }
 }
 
-/// Before a pointer click on a page in a window away from the user: whether a
+/// Before a pointer click on a page behind what the user sees: whether a
 /// link it lands on is held back, for `open_held_link` after the click.
 pub(super) async fn guard_click(
     webview: &Webview,
@@ -442,7 +404,6 @@ pub(super) async fn check(
     tab_id: i64,
     ref_id: &str,
     requested: bool,
-    why: &str,
 ) -> Result<Value, (String, String)> {
     super::ref_context::ensure_focus(webview)
         .await
@@ -469,7 +430,7 @@ pub(super) async fn check(
         .unwrap_or("dom-events")
         .to_string();
     if input == "none" {
-        let mut result = answer(tab_id, ref_id, "none", why);
+        let mut result = answer(tab_id, ref_id, "none");
         result["checked"] = json!(requested);
         result["changed"] = json!(false);
         if let Some(object) = result.as_object_mut() {
@@ -502,7 +463,7 @@ pub(super) async fn check(
         input = "dom-events".to_string();
         checked = wait_for_checked_state(webview, target, ref_id, requested).await;
     }
-    let mut result = answer(tab_id, ref_id, &input, why);
+    let mut result = answer(tab_id, ref_id, &input);
     result["checked"] = json!(checked?);
     result["changed"] = json!(true);
     Ok(result)
@@ -513,7 +474,6 @@ pub(super) async fn focus(
     target: Option<&RefFrameTarget>,
     tab_id: i64,
     ref_id: &str,
-    why: &str,
 ) -> Result<Value, (String, String)> {
     super::ref_context::ensure_focus(webview)
         .await
@@ -533,7 +493,7 @@ pub(super) async fn focus(
         "ok": true,
         "focused": true,
         "pageHidden": true,
-        "note": focus_note(why),
+        "note": FOCUS_NOTE,
     }))
 }
 
@@ -543,7 +503,6 @@ pub(super) async fn hover(
     tab_id: i64,
     ref_id: &str,
     position: Option<(f64, f64)>,
-    why: &str,
 ) -> Result<Value, (String, String)> {
     let position = position
         .map(|(x, y)| json!({ "x": x, "y": y }))
@@ -560,7 +519,7 @@ pub(super) async fn hover(
         ),
     )
     .await?;
-    Ok(answer(tab_id, ref_id, "dom-events", why))
+    Ok(answer(tab_id, ref_id, "dom-events"))
 }
 
 /// A drag from one element to another, or within one, in the same document:
@@ -575,7 +534,6 @@ pub(super) async fn drag(
     target_ref: &str,
     source_position: Option<(f64, f64)>,
     target_position: Option<(f64, f64)>,
-    why: &str,
 ) -> Result<Value, (String, String)> {
     let at = |position: Option<(f64, f64)>| {
         position
@@ -626,7 +584,7 @@ pub(super) async fn drag(
         ),
     )
     .await?;
-    let mut result = answer(tab_id, source_ref, "dom-events", why);
+    let mut result = answer(tab_id, source_ref, "dom-events");
     result["targetRef"] = json!(target_ref);
     result["dragKind"] = dragged["kind"].clone();
     Ok(result)
@@ -637,17 +595,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_note_says_why_the_page_stayed_hidden() {
-        let why = "Anbo is not the window the user is in";
-        for input in ["keyboard", "dom-events", "none"] {
-            let note = answer(7, "g1-e1", input, why)["note"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            assert!(note.starts_with(&format!("the page is hidden in its browser ({why}), so ")));
+    fn every_stand_in_says_which_input_ran() {
+        assert_eq!(answer(7, "g1-e1", "keyboard")["note"], KEYBOARD_NOTE);
+        assert_eq!(answer(7, "g1-e1", "dom-events")["note"], DOM_NOTE);
+        for note in [KEYBOARD_NOTE, DOM_NOTE, LINK_NOTE, FOCUS_NOTE] {
+            assert!(note.contains("hidden in its browser"), "{note}");
         }
-        assert!(focus_note(why).contains(&format!("({why});")));
-        assert!(link_note(why).contains(&format!("({why}), so Anbo activated the link")));
-        assert!(!keyboard_note(why).contains("workspace"));
     }
 }

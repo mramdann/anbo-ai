@@ -28,6 +28,7 @@ pub const SERVER_NAME: &str = "anbo";
 /// weighs when it decides whether to bother.
 pub const SERVER_INSTRUCTIONS: &str = concat!(
     "You are working inside Anbo. browser_ tools drive a real browser the user is watching, with visible cursor and clicks. ",
+    "Which tab is in front stays the user's choice and every tool works behind it; browser_show brings a tab forward, only when they should look at it now. ",
     "Use them rather than fetching or searching the web yourself. ",
     "The usual shape of a browser task: browser_open with your own workspace ",
     "root, with find:{by,value,...} or snapshot:true to read after commit. For a disposable lookup use browser_open {url,workspace,snapshot:true,closeTab:true,endSession:true} instead of open + read + close; omit closeTab for follow-up interaction or user review. Check readOk: readError retains the new tab for recovery. ",
@@ -176,7 +177,8 @@ pub fn tool_definitions() -> Value {
     let mut definitions = tool_array![
         { "name": "skills_list", "description": "List the skills available in a workspace: project procedures kept in .anbo/skills, plus the skills Anbo ships. Returns names, one-line descriptions and, for skills read on demand, their section titles, so it stays cheap to scan. Check this before solving a task from first principles.", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone() }, "required": ["workspace"] } },
         { "name": "skills_read", "description": "Read a skill and follow it. A skill read on demand returns its essentials plus a section index; pass section to read one section in full. Names come from skills_list.", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone(), "name": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Skill name from skills_list." }, "section": { "type": "string", "minLength": 1, "maxLength": 120, "description": "A section title from the skill's index, matched case-insensitively." } }, "required": ["workspace", "name"] } },
-        { "name": "browser_open", "description": "Open a page in the user's real browser: a visible tab in this app, not a private fetch. Pass your own workspace root or space id. To read the page in this same call, add find:{by,value} or snapshot:true; both wait for it to load, so no separate wait or snapshot. With find, closeTab:true makes a one-off lookup one call. The reply carries the tabId and your controlId.", "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "workspace": { "type": "string", "minLength": 1, "description": "Required Anbo workspace root or space id for agent isolation." }, "profile": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Which browser, where Chrome/Edge profiles are approved: a profile name or id (needed when several are approved), or \"built-in\" for Anbo's own. browser_tabs lists them as browsers." } }, "required": ["url", "workspace"] } },
+        { "name": "browser_open", "description": "Open a page in the user's real browser: a visible tab in this app, not a private fetch. Pass your own workspace root or space id. To read the page in this same call, add find:{by,value} or snapshot:true; both wait for it to load, so no separate wait or snapshot. With find, closeTab:true makes a one-off lookup one call. The reply carries the tabId and your controlId.", "inputSchema": { "type": "object", "properties": { "url": { "type": "string" }, "workspace": { "type": "string", "minLength": 1, "description": "Required Anbo workspace root or space id for agent isolation." }, "profile": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Which browser, where Chrome/Edge profiles are approved: a profile name or id (needed when several are approved), or \"built-in\" for Anbo's own. browser_tabs lists them as browsers." }, "show": { "type": "boolean", "default": false, "description": "As browser_show, once open. Otherwise the tab opens behind the one the user is looking at." } }, "required": ["url", "workspace"] } },
+        { "name": "browser_show", "description": "Bring a tab to the front of the user's browser panel, only when they should look at it now, such as a page they asked to see. No other tool needs a tab in front: clicks and screenshots work behind. shown:false says why it stayed behind.", "inputSchema": { "type": "object", "properties": { "tabId": tab.clone() }, "required": ["tabId"] } },
         { "name": "browser_close", "description": "Close a native browser tab of your workspace. Pass endSession: true when this is the last tab of your task, so closing it and ending your session is one call instead of two.", "annotations": { "destructiveHint": true, "readOnlyHint": false }, "inputSchema": { "type": "object", "properties": { "tabId": tab.clone(), "workspace": { "type": "string", "minLength": 1, "description": "Optional workspace root or space id; left out, the tab's own, and a tab of another workspace is still refused." }, "endSession": { "type": "boolean", "default": false, "description": "Also end your control session after the tab closes; the reply then carries sessionEnded: true." } }, "required": ["tabId"] } },
         { "name": "browser_tabs", "description": "List the open browser tabs of your workspace with foreground, space, loading, pendingUrl and automation metadata; while loading, url is the last committed URL. Other workspaces' tabs are neither listed nor usable. yours marks tabs you opened or drove (yourTabs counts them); otherTabsInSpace counts the shown space's terminal and editor tabs; browsers names those browser_open can use here.", "inputSchema": { "type": "object", "properties": { "workspace": workspace.clone() }, "required": ["workspace"] } },
         { "name": "browser_navigate", "description": "Navigate a browser tab to an http(s) URL. Returns at once unless waitFor names the page to wait for; browser_stop interrupts the load.", "inputSchema": { "type": "object", "properties": { "tabId": tab.clone(), "url": { "type": "string" }, "waitFor": { "type": "object", "description": "As browser_press waitFor." } }, "required": ["tabId", "url"] } },
@@ -404,6 +406,7 @@ pub fn tool_name_to_method(name: &str) -> Option<&'static str> {
         "browser_find" => "find",
         "browser_click" => "click",
         "browser_double_click" => "double_click",
+        "browser_show" => "show",
         "browser_focus" => "focus",
         "browser_check" => "check",
         "browser_drag" => "drag",
@@ -462,7 +465,7 @@ mod tests {
                 .iter()
                 .filter(|tool| tool["name"].as_str().unwrap().starts_with("browser_"))
                 .count(),
-            34
+            35
         );
         for (alias, method) in [
             ("browser_double_click", "double_click"),
@@ -532,7 +535,7 @@ mod tests {
     #[test]
     fn tools_have_capability_prefixes_and_unique_names() {
         let tools = tool_definitions().as_array().unwrap().clone();
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 55);
         let mut names = std::collections::HashSet::new();
         for t in &tools {
             let n = t.get("name").and_then(|v| v.as_str()).unwrap();
@@ -800,7 +803,10 @@ mod tests {
         // 42.7k since Dec 21 2026: browser_open can name Anbo's own browser and
         // browser_tabs says which browsers there are, after an agent beside an
         // approved profile had no way to either (round 190, the user's wish).
-        assert!(size <= 42_700, "browser tool schemas are {size} characters");
+        // 43.3k since Dec 23 2026: browser_show, and show on browser_open, as
+        // no other tool brings a tab forward any more (round 201, the user's
+        // word).
+        assert!(size <= 43_300, "browser tool schemas are {size} characters");
     }
 
     #[test]

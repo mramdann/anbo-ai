@@ -216,7 +216,7 @@ import {
   WorkspaceDockview,
 } from "@/modules/tabs";
 import { createAutomationTabSelection } from "@/modules/tabs/lib/automationTabPlacement";
-import { showBrowserTabForInput } from "@/modules/tabs/lib/browserTabShow";
+import { bringBrowserTabForward } from "@/modules/tabs/lib/browserTabShow";
 import {
   DOCK_TAB_STRIP_PX,
   dockAreaStyle,
@@ -829,10 +829,6 @@ export default function App() {
       spaceId: string;
       revision: number;
     }>
-  >([]);
-  const dockviewRevealRevision = useRef(0);
-  const [dockviewRevealRequests, setDockviewRevealRequests] = useState<
-    Array<{ tabId: number; spaceId: string; revision: number }>
   >([]);
 
   const spaceTabs = useMemo(
@@ -2185,17 +2181,11 @@ export default function App() {
         return;
       }
       const spaceId = resolved.space.id;
-      const foregroundTabId = activeIdRef.current;
       let placement = automationTabSelection.placement(
         spaceId,
         currentSpaceId,
         tabsRef.current,
       );
-      const preserveForeground =
-        spaceId === currentSpaceId &&
-        tabsRef.current.some(
-          (tab) => tab.id === foregroundTabId && tab.spaceId === spaceId,
-        );
       let externalTabId: number | null = null;
       try {
         if (payload.profile === BUILT_IN_BROWSER) {
@@ -2249,25 +2239,6 @@ export default function App() {
       automationTabSelection.created(spaceId, tabId, placement);
       markBrowserAutomationActivity(tabId, "open", payload.actor ?? undefined);
       setActiveBrowserTabId(spaceId, tabId);
-      // A tab an agent opens behind another one may come to the front of a
-      // tidy layout's browser panel; WorkspaceDockview decides.
-      if (placement !== "visible-first-tab") {
-        setDockviewRevealRequests((requests) => [
-          ...requests.slice(-99),
-          { tabId, spaceId, revision: ++dockviewRevealRevision.current },
-        ]);
-      }
-      if (preserveForeground) {
-        const restoreForeground = () => {
-          if (useSpaces.getState().activeId !== spaceId) return;
-          const current = activeIdRef.current;
-          if (current === tabId || current === foregroundTabId) {
-            setActiveId(foregroundTabId);
-          }
-        };
-        queueMicrotask(restoreForeground);
-        requestAnimationFrame(() => requestAnimationFrame(restoreForeground));
-      }
       reply({
         tabId,
         spaceId,
@@ -2376,11 +2347,11 @@ export default function App() {
         (candidate) => candidate.id === payload.tabId,
       );
       const outcome =
-        tab?.kind !== "browser" || !tab.external?.connected
+        tab?.kind !== "browser"
           ? "missing"
           : tab.spaceId !== (useSpaces.getState().activeId ?? DEFAULT_SPACE_ID)
             ? "workspace"
-            : showBrowserTabForInput(tab.spaceId, tab.id);
+            : bringBrowserTabForward(tab.spaceId, tab.id);
       void replyToAnbo(payload.requestId, {
         shown: outcome === "shown",
         reason: outcome === "shown" ? null : outcome,
@@ -4655,7 +4626,6 @@ export default function App() {
                             onLayoutSettled={handleDockLayoutSettled}
                             layoutMode={activeSpaceLayout}
                             onLayoutModeChange={setActiveSpaceLayout}
-                            revealRequests={dockviewRevealRequests}
                             onSelect={setActiveId}
                             onRevealTab={revealTab}
                             onTabVisibilityChange={handleDockviewTabVisibility}

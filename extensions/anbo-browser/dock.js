@@ -6,6 +6,8 @@ function openingBounds(bounds) {
   return place && size ? { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height } : { width: 900, height: 700 };
 }
 
+const shownIn = (tabId) => `dockWindow:${tabId}`;
+
 // `driven(tabId)`: whether an agent's input reached that tab within the moment
 // a page takes to open a tab.
 export function createDockManager(api, changed = () => {}, driven = () => false) {
@@ -15,6 +17,29 @@ export function createDockManager(api, changed = () => {}, driven = () => false)
   let closed = false;
   let flight = Promise.resolve();
   const enqueue = (run) => { const task = flight.catch(() => {}).then(run); flight = task; return task; };
+
+  // A page goes on drawing into the dock window it was shown in after it moved
+  // to the user's window, and nowhere once the dock window is gone: an agent's
+  // input reached no frame there and its captures timed out (round 201). Kept
+  // for the browser's session, as this worker can restart in between.
+  async function leftDock(tabId, windowId) {
+    await api.storage?.session?.set({ [shownIn(tabId)]: windowId }).catch(() => {});
+  }
+
+  // Lets such a page draw in the window it is in now. Its tab has to come to
+  // the front there for that, so the tab the user has in front is asked back
+  // in the same breath: the window never shows the change.
+  async function seat(tabId) {
+    const key = shownIn(tabId);
+    const windowId = (await api.storage?.session?.get(key))?.[key];
+    if (windowId === undefined || [...entries.values()].some((entry) => entry.windowId === windowId)) return;
+    const tab = await api.tabs.get(tabId);
+    if (!tab.active) {
+      const [front] = await api.tabs.query({ windowId: tab.windowId, active: true });
+      await Promise.all([tabId, ...(front ? [front.id] : [])].map((id) => api.tabs.update(id, { active: true })));
+    }
+    await api.storage.session.remove(key);
+  }
 
   async function removeBootstrap(entry) {
     const tab = await api.tabs.get(entry.bootstrapId).catch(() => null);
@@ -32,6 +57,7 @@ export function createDockManager(api, changed = () => {}, driven = () => false)
         const original = await api.windows.get(entry.originalWindow).catch(() => null);
         if (original && !original.incognito) {
           await api.tabs.move(tabId, { windowId: entry.originalWindow, index: entry.originalIndex });
+          await leftDock(tabId, entry.windowId);
         } else {
           await api.windows.update(entry.windowId, { state: "normal", focused: false });
         }
@@ -70,6 +96,7 @@ export function createDockManager(api, changed = () => {}, driven = () => false)
       const back = await api.windows.get(entry.originalWindow).catch(() => null);
       if (back && !back.incognito) await api.tabs.move(previous, { windowId: entry.originalWindow, index: entry.originalIndex });
       else await api.windows.create({ tabId: previous, focused: false });
+      await leftDock(previous, entry.windowId);
       if (entry.placeholderId) {
         const placeholder = await api.tabs.get(entry.placeholderId).catch(() => null);
         if (placeholder?.windowId === entry.originalWindow && placeholder.url === "about:blank" && !placeholder.pendingUrl) await api.tabs.remove(placeholder.id).catch(() => {});
@@ -162,6 +189,7 @@ export function createDockManager(api, changed = () => {}, driven = () => false)
       if (original && !original.incognito) await api.tabs.move(tabId, { windowId: entry.originalWindow, index: -1 });
       else await api.windows.create({ tabId, focused: false });
       if (active) await api.tabs.update(tabId, { active: true });
+      else await leftDock(tabId, entry.windowId);
       // The page comes to the front only where Anbo shows it, never in the
       // user's own window, where it still is before the dock is done.
       const page = entries.get(selected) === entry ? await api.tabs.get(selected).catch(() => null) : null;
@@ -207,6 +235,9 @@ export function createDockManager(api, changed = () => {}, driven = () => false)
     // Resolves once a tab opened in the dock window has left it.
     departure: (tabId) => departures.get(tabId) ?? Promise.resolve(),
     command: (message, check) => enqueue(() => command(message, check)),
+    // Before a page its window does not show is asked to draw.
+    seat: (tabId) => enqueue(() => seat(tabId)),
+    forget: (tabId) => void api.storage?.session?.remove(shownIn(tabId)).catch(() => {}),
     release: (tabId, token) => enqueue(() => releaseNow(tabId, token)),
     dispose: async () => { closed = true; await flight.catch(() => {}); await Promise.allSettled([...entries.keys()].map((tabId) => releaseNow(tabId))); },
   };

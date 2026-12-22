@@ -49,7 +49,7 @@ export type BrowserPopupRequest = {
   background?: boolean;
 };
 
-/** A Chrome or Edge tab an agent's pointer input needs in front. */
+/** A browser tab an agent chose to show the user. */
 export type BrowserShowRequest = {
   requestId: string;
   tabId: number;

@@ -59,8 +59,8 @@ const BLOCKED_POINT_JS: &str = include_str!("blockedPoint.js");
 /// purpose: while a tab is navigating, WebView2 drops the script callback, and a
 /// single dropped callback must not be allowed to eat the whole wait budget.
 const SCRIPT_POLL_TIMEOUT: Duration = Duration::from_secs(2);
-const HIDDEN_TAB: &str = "the page went out of view in its browser while the action ran (another tab came in front of it, or its window was minimized), and the browser delivers no pointer input to a hidden page. Retry: Anbo brings the tab forward first.";
-const UNDRAWN_TAB: &str = "the browser stopped drawing this tab while the action ran (its window went out of view), and a pointer move waits for a drawn frame. Retry: Anbo brings the tab forward first.";
+const HIDDEN_TAB: &str = "the page went out of view in its browser while the action ran (another tab came in front of it, or its window was minimized), and the browser delivers no pointer input to a hidden page. Retry in a moment.";
+const UNDRAWN_TAB: &str = "the browser stopped drawing this tab while the action ran (its window went out of view), and a pointer move waits for a drawn frame. Retry in a moment.";
 /// A click on a select opens the browser's own option list, which no snapshot
 /// shows; arrow keys then highlight an option the list applies when it closes.
 const SELECT_PICKER_CLOSED_NOTE: &str = "The select's own option list was open; Anbo closed it without applying the option highlighted in it, then chose this one. Choose options with this tool rather than by clicking the select.";
@@ -1109,10 +1109,11 @@ fn as_count(value: &Value) -> Option<u64> {
 
 /// A Chrome or Edge page can leave the dock between the check that it shows
 /// and the pointer input: another tab of its panel takes the dock window over,
-/// as a tab an agent has just opened there does, and the dock's record names
-/// the old page until that is done. Every click sent within 45 ms of such an
-/// open's answer was refused (Oct 14 2026). Nothing was sent, so the action
-/// runs once more, and bringing the tab forward again shows the page.
+/// and the dock's record names the old page until that is done. Every click
+/// sent within 45 ms of such an open's answer was refused (Oct 14 2026).
+/// Nothing was sent, so the action runs once more on the page as one its
+/// browser does not show (`external_front.rs`), and if its browser still
+/// takes no pointer input for it, with keys or the page's own events.
 async fn handle_action_inner(
     app: &AppHandle,
     method: &str,
@@ -1122,9 +1123,9 @@ async fn handle_action_inner(
 ) -> Result<Value, (String, String)> {
     let again = extract_tab_id(&params)
         .ok()
-        .filter(|_| super::external_front::needs_shown_page(method))
+        .filter(|_| super::external_front::takes_pointer(method))
         .filter(|&tab_id| crate::modules::browser_external::get_target(tab_id).is_some())
-        .map(|_| params.clone());
+        .map(|tab_id| (tab_id, params.clone()));
     // Nothing reached the page yet in these refusals either, so the action
     // runs once more from the start: a press whose element moved under the
     // pointer, and a submit whose field the page emptied before Enter.
@@ -1133,14 +1134,26 @@ async fn handle_action_inner(
         "click" | "double_click" | "check" | "dialog" | "type" | "type_text"
     )
     .then(|| params.clone());
-    let result = handle_action_attempt(app, method, params, timings, caller).await;
-    match (result, again) {
-        (Err(error), Some(params)) if went_out_of_view(&error) => {
+    let first = handle_action_attempt(app, method, params, timings, caller, Page::AsShown).await;
+    match (first, again) {
+        (Err(error), Some((tab_id, params))) if went_out_of_view(&error) => {
             log::info!(
-                "[browser_automation] {method}: the page went out of view before any input; bringing the tab forward again"
+                "[browser_automation] {method}: tab {tab_id} went out of view before any input; running it once more behind"
             );
             super::external_front::settle_dock().await;
-            handle_action_attempt(app, method, params, timings, caller).await
+            ref_context::forget_focus(tab_id);
+            let behind =
+                handle_action_attempt(app, method, params.clone(), timings, caller, Page::Hidden)
+                    .await;
+            match behind {
+                Err(error) if went_out_of_view(&error) => {
+                    log::warn!(
+                        "[browser_automation] {method}: tab {tab_id} takes no pointer input behind; stand-in input to the hidden page"
+                    );
+                    handle_action_attempt(app, method, params, timings, caller, Page::StandIn).await
+                }
+                result => result,
+            }
         }
         (Err(error), _) if moved_before_press(&error) || page_emptied_field(&error) => {
             match once_more {
@@ -1153,7 +1166,7 @@ async fn handle_action_inner(
                             "the page emptied the typed field before Enter"
                         }
                     );
-                    handle_action_attempt(app, method, params, timings, caller).await
+                    handle_action_attempt(app, method, params, timings, caller, Page::AsShown).await
                 }
                 None => Err(error),
             }
@@ -1183,10 +1196,22 @@ fn page_emptied_field((code, message): &(String, String)) -> bool {
     code == error_codes::INPUT_MISMATCH && message.contains(PAGE_EMPTIED_FIELD)
 }
 
-/// Pointer input refused because the page went out of view while the action
-/// ran, before anything was sent.
+/// Pointer input refused because the page was out of view or drew no frame,
+/// before anything was sent.
 fn went_out_of_view((code, message): &(String, String)) -> bool {
-    code == error_codes::INPUT_NOT_READY && message.starts_with(HIDDEN_TAB)
+    code == error_codes::INPUT_NOT_READY
+        && (message.starts_with(HIDDEN_TAB) || message.starts_with(UNDRAWN_TAB))
+}
+
+/// How an action treats a Chrome or Edge page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// By what the dock says of it.
+    AsShown,
+    /// As one its browser does not show, whatever the dock says.
+    Hidden,
+    /// With keys or the page's own events in place of the pointer.
+    StandIn,
 }
 
 async fn handle_action_attempt(
@@ -1195,6 +1220,7 @@ async fn handle_action_attempt(
     mut params: Value,
     timings: &mut ActionTimings,
     caller: &super::caller::Caller,
+    page: Page,
 ) -> Result<Value, (String, String)> {
     if method.starts_with("agent_") || method.starts_with("terminal_") {
         return crate::modules::browser_automation::agent_actions::handle_agent_action(
@@ -1254,63 +1280,36 @@ async fn handle_action_attempt(
             super::design::refusal(),
         ));
     }
-    // Before the tab lock and any lookup: the dock takes that lock to bring the
-    // page in, and the page's layout changes as it comes. A Chrome or Edge tab
-    // keeps the dock's turn until its input is done.
-    let mut pointer_turn = None;
-    // A page that cannot be shown now, as one in a workspace Anbo is not
-    // showing, still takes keys and its own DOM events instead of a refusal;
-    // this is why, in the words its answer gives.
-    let mut hidden_page: Option<&'static str> = None;
-    if super::external_front::needs_shown_page(method) {
-        if let Ok(tab_id) = extract_tab_id(&params) {
-            match timings
-                .measure("front", super::external_front::bring_to_front(app, tab_id))
-                .await
-            {
-                Ok(turn) => pointer_turn = turn,
-                Err(error)
-                    if hidden_input::stands_in(method)
-                        && super::external_front::cannot_show(&error) =>
-                {
-                    let why = super::external_front::hidden_because(&error.1);
-                    log::info!(
-                        "[browser_automation] {method} on tab {tab_id} without showing it ({why}): stand-in input to the hidden page"
-                    );
-                    hidden_page = Some(why);
-                }
-                Err(error) => return Err(error),
-            }
+    // Before the tab lock and any lookup: the dock takes that lock to bring a
+    // page in, and the page's layout changes as it comes. What makes a Chrome
+    // or Edge page ready stays until the action is done.
+    let stand_in = page == Page::StandIn;
+    let mut ready = match extract_tab_id(&params) {
+        Ok(tab_id) if !stand_in && !method.starts_with("skills_") => {
+            timings
+                .measure(
+                    "front",
+                    super::external_front::ready(
+                        app,
+                        tab_id,
+                        method,
+                        &params,
+                        page == Page::Hidden,
+                    ),
+                )
+                .await?
         }
-    }
-    // A hidden page's stand-in input, and a moment after it, keep the
-    // foreground with Anbo while the user is in it: a tab the page opened
+        _ => super::external_front::Ready::default(),
+    };
+    // Input to a page its browser does not show, and a moment after it, keep
+    // the foreground with Anbo while the user is in it: a tab the page opened
     // brought its browser over Anbo (round 66, R66-3).
     #[cfg(windows)]
-    let _front_hold = if hidden_page.is_some() {
+    let _front_hold = if ready.unseen || stand_in {
         crate::modules::browser_external::dock::hold_front(app)
     } else {
         None
     };
-    // A capture of a Chrome or Edge page its browser does not show brings the
-    // tab forward the same way, while its workspace is shown and the user is
-    // in Anbo (round 64, R64-1); a tab that cannot come keeps the plain
-    // answer, which then says why.
-    let mut not_shown_for_capture = None;
-    if method == "screenshot" {
-        if let Ok(tab_id) = extract_tab_id(&params) {
-            match timings
-                .measure(
-                    "front",
-                    super::external_front::front_for_capture(app, tab_id),
-                )
-                .await
-            {
-                Ok(turn) => pointer_turn = turn,
-                Err(why) => not_shown_for_capture = Some(why),
-            }
-        }
-    }
     if params.get("locator").is_some() {
         // A malformed submit is refused before the lookup can spend its timeout.
         if matches!(method, "type" | "type_text") {
@@ -1379,6 +1378,22 @@ async fn handle_action_attempt(
                 }
                 if let Some(control_id) = super::activity::begin_session(app, tab_id, caller) {
                     object.insert("controlId".into(), control_id.into());
+                }
+            }
+            if params["show"] == true {
+                if let Some(tab_id) = result["tabId"].as_i64() {
+                    match super::external_front::show(app, tab_id).await {
+                        Ok(shown) => {
+                            result["shown"] = shown["shown"].clone();
+                            if let Some(note) = shown.get("note") {
+                                result["shownNote"] = note.clone();
+                            }
+                        }
+                        Err((_, message)) => {
+                            result["shown"] = json!(false);
+                            result["shownNote"] = json!(message);
+                        }
+                    }
                 }
             }
             if let Some((method, mut read_params)) = read {
@@ -1959,7 +1974,7 @@ async fn handle_action_attempt(
             // click keeps paying almost nothing for it.
             let budget = reveal_budget(&params, DEFAULT_REVEAL_MS);
             let clicked_at = epoch_millis();
-            if let Some(why) = hidden_page {
+            if stand_in {
                 let (webview, mut result) = {
                     let _lock = timings.measure("queue", tab_lock.lock()).await;
                     let webview = get_embed_webview(app, tab_id)
@@ -1973,7 +1988,6 @@ async fn handle_action_attempt(
                         tab_id,
                         &ref_id,
                         click_count,
-                        why,
                     )
                     .await?;
                     if captured {
@@ -2077,7 +2091,7 @@ async fn handle_action_attempt(
                 merge_reveal(&mut result, revealed);
             }
             // The page needs the dock only for the input itself.
-            drop(pointer_turn.take());
+            ready.end_turn();
             note_page_errors(
                 &mut result,
                 timings
@@ -2103,6 +2117,8 @@ async fn handle_action_attempt(
             )
         }
 
+        "show" => super::external_front::show(app, extract_tab_id(&params)?).await,
+
         "focus" => {
             let tab_id = extract_tab_id(&params)?;
             let ref_id = extract_ref(&params)?;
@@ -2113,8 +2129,8 @@ async fn handle_action_attempt(
             let generation = get_current_generation(tab_id);
             ensure_current_ref(&ref_id, generation)?;
             let target = get_ref_frame_target(tab_id, &ref_id);
-            if let Some(why) = hidden_page {
-                return hidden_input::focus(&webview, target.as_ref(), tab_id, &ref_id, why).await;
+            if stand_in {
+                return hidden_input::focus(&webview, target.as_ref(), tab_id, &ref_id).await;
             }
             wait_for_actionable_ref(
                 &webview,
@@ -2161,16 +2177,9 @@ async fn handle_action_attempt(
             let generation = get_current_generation(tab_id);
             ensure_current_ref(&ref_id, generation)?;
             let target = get_ref_frame_target(tab_id, &ref_id);
-            if let Some(why) = hidden_page {
-                return hidden_input::check(
-                    &webview,
-                    target.as_ref(),
-                    tab_id,
-                    &ref_id,
-                    requested,
-                    why,
-                )
-                .await;
+            if stand_in {
+                return hidden_input::check(&webview, target.as_ref(), tab_id, &ref_id, requested)
+                    .await;
             }
             let actionable = timings
                 .measure(
@@ -2256,7 +2265,7 @@ async fn handle_action_attempt(
                     "drag source and target must be in the same document or frame".to_string(),
                 ));
             }
-            if let Some(why) = hidden_page {
+            if stand_in {
                 let mut answer = hidden_input::drag(
                     &webview,
                     source_target.as_ref(),
@@ -2265,7 +2274,6 @@ async fn handle_action_attempt(
                     &target_ref,
                     source_position,
                     target_position,
-                    why,
                 )
                 .await?;
                 if source_ref == target_ref {
@@ -2846,7 +2854,7 @@ async fn handle_action_attempt(
                     let held_link = action == "press"
                         && key == "Enter"
                         && matches!(modifiers, 0 | hidden_input::CTRL)
-                        && hidden_input::window_is_away(&webview, tab_id).await
+                        && hidden_input::is_behind(&webview, tab_id)
                         && hidden_input::guard_key(&webview, modifiers).await;
                     dispatch_key(&webview, key, action, modifiers, timings).await.map_err(|error| (error_codes::CDP_FAILED.to_string(), error))?;
                     if held_link {
@@ -3193,7 +3201,7 @@ async fn handle_action_attempt(
             // own events, and the capture answers the dialog either way: in
             // the round 60 soak every dialog click on such a Chrome tab was
             // refused as hidden.
-            let actionable = if hidden_page.is_some() {
+            let actionable = if stand_in {
                 None
             } else {
                 Some(
@@ -3210,22 +3218,15 @@ async fn handle_action_attempt(
                 .await?;
             let mut hidden_note = Value::Null;
             let trigger_result = match &actionable {
-                None => hidden_input::click(
-                    &webview,
-                    target.as_ref(),
-                    tab_id,
-                    &ref_id,
-                    1,
-                    hidden_page.unwrap_or_default(),
-                )
-                .await
-                .map(|answer| {
-                    hidden_note = answer["note"].clone();
-                    answer["dispatch"]
-                        .as_str()
-                        .unwrap_or("dom-events")
-                        .to_string()
-                }),
+                None => hidden_input::click(&webview, target.as_ref(), tab_id, &ref_id, 1)
+                    .await
+                    .map(|answer| {
+                        hidden_note = answer["note"].clone();
+                        answer["dispatch"]
+                            .as_str()
+                            .unwrap_or("dom-events")
+                            .to_string()
+                    }),
                 Some(_) if target.as_ref().is_some_and(|target| !target.is_main) => {
                     dom_click_ref(&webview, target.as_ref(), &ref_id, 1)
                         .await
@@ -3528,18 +3529,18 @@ async fn handle_action_attempt(
             } else {
                 encoding
             };
-            // A Chrome or Edge page its browser does not show may still draw
-            // behind the dock's page; one in a window Anbo covers never does,
-            // so it gets a short try and a plain answer (round 60). One that
-            // could come forward came before the lock, and is shown now.
-            let shown =
-                pointer_turn.is_some() || super::external_front::capture_shown(&webview).await;
+            // A Chrome or Edge page its browser does not show draws for the
+            // capture (`external_front.rs`); one that could not be made to gets
+            // a short try and a plain answer (round 60).
+            let shown = super::external_front::capture_shown(&webview).await;
             let _design_layer = super::design::hide_for_capture(&webview).await;
             // Such a page draws for the capture only while something on it
             // changes (`cdp.rs` CAPTURE_PAINT_JS).
             let paint_started = Instant::now();
             let paint = if shown {
                 Err("shown".to_string())
+            } else if ready.draws() {
+                Err("draws".to_string())
             } else {
                 super::cdp::begin_capture_paint(&webview).await
             };
@@ -3575,14 +3576,7 @@ async fn handle_action_attempt(
                     pending_captures().insert(tab_id);
                     (
                         error_codes::INPUT_NOT_READY.to_string(),
-                        match &not_shown_for_capture {
-                            Some(why) => format!(
-                                "{} It could not be brought forward now: {}",
-                                super::external_front::NOT_SHOWN_FOR_CAPTURE,
-                                super::external_front::refusal_reason(why)
-                            ),
-                            None => super::external_front::NOT_SHOWN_FOR_CAPTURE.to_string(),
-                        },
+                        super::external_front::NOT_SHOWN_FOR_CAPTURE.to_string(),
                     )
                 } else {
                     (error_codes::CDP_FAILED.to_string(), e)
@@ -3859,16 +3853,9 @@ async fn handle_action_attempt(
             let cur_gen = get_current_generation(tab_id);
             ensure_current_ref(&ref_id, cur_gen)?;
             let target = get_ref_frame_target(tab_id, &ref_id);
-            if let Some(why) = hidden_page {
-                return hidden_input::hover(
-                    &webview,
-                    target.as_ref(),
-                    tab_id,
-                    &ref_id,
-                    position,
-                    why,
-                )
-                .await;
+            if stand_in {
+                return hidden_input::hover(&webview, target.as_ref(), tab_id, &ref_id, position)
+                    .await;
             }
             let actionable = wait_for_actionable_ref(
                 &webview,
@@ -8443,7 +8430,7 @@ async fn click_ref_profiled(
         )
         .await?;
     let held_link = count == 1
-        && hidden_input::window_is_away(webview, tab_id).await
+        && hidden_input::is_behind(webview, tab_id)
         && hidden_input::guard_click(webview, target.as_ref(), ref_id).await;
     if frame_dom_click {
         timings
@@ -10059,6 +10046,7 @@ async fn open_browser(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     timings.record("webview", webview_wait);
+    super::external_front::run_as_if_shown(app, tab_id).await;
 
     Ok(json!({
         "tabId": tab_id,
@@ -12042,16 +12030,9 @@ mod tests {
             not_ready,
             format!("{HIDDEN_TAB} No input was sent.")
         )));
-        // A page that stopped drawing usually has a lasting cause, a covered
-        // or locked screen, where a second try only waits longer.
-        assert!(!went_out_of_view(&refusal(
+        assert!(went_out_of_view(&refusal(
             not_ready,
             format!("{UNDRAWN_TAB} No input was sent.")
-        )));
-        // Refusals from bringing the tab forward already name what is wrong.
-        assert!(!went_out_of_view(&refusal(
-            not_ready,
-            "the tab is hidden in its browser, which delivers no pointer input to a hidden page, and Anbo is minimized".into()
         )));
         assert!(!went_out_of_view(&refusal(
             error_codes::TIMEOUT,
