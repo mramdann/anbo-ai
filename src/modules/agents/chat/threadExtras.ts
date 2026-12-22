@@ -244,52 +244,158 @@ export function cliProblemOf(
   return null;
 }
 
+// A rule or a box's top: where Claude Code, agy and Kimi start their input
+// box.
+const BOX_RULE = /^\s*[╭┌]─|^\s*[─━]{8,}/;
+// The prompt in an input box: "❯", ">" or Kimi's "│ >", bare or with a draft.
+const BOX_PROMPT = /^\s*(?:│\s*)?[>❯](?:\s|$)/;
+// A message the user sent, as the transcript shows it: what lies above it
+// is the turn before.
+const SENT = /^[>❯›] \S/;
+// Rows that say nothing: box edges, rules, a bare prompt.
+const EMPTY_ROW = /^[\s─━│┃╹▀╭╮╰╯┌┐└┘>❯›]*$/;
+// Claude Code's tip under its spinner.
+const TIP = /^\s*⎿\s+Tip:/;
+// The line a turn ends with: what lies above it is done. Claude Code's
+// "✻ Baked for 6s · done 10:36 AM", Codex's "Worked for 12s • 17:35",
+// OpenCode's "Build · DeepSeek V4.1 Flash · 5.3s · 292.3 tok/s".
+const TURN_END =
+  /^\s*[✻✽✶✳✢·*]\s+\S+ for (?:\d+h\s*)?(?:\d+m\s*)?\d+s\b|^\s*(?:[─━-]+\s*|[▸▾]\s*)?Worked for [<\d]|^\s*(?:▣\s+)?[A-Z][\w-]* · .+ · (?:\d+m\s*)?\d+(?:\.\d+)?s(?: · [\d.]+ tok\/s)?$/u;
+const SPINNER_GLYPHS = /^[\s✻✽✶✳✢·*●•◦⠁-⣿]+/u;
+
 /**
- * What the agent's terminal shows of its work right now: the spinner line
- * (what it is doing, for how long) and the last lines above the input box.
- * Claude's box, footer and status line are left out.
+ * The row the agent's input box starts at: from there down, the screen is
+ * the agent's own chrome (box, footer, status line, side panel).
  */
-export function liveTailOf(screen: string | null): {
-  status: string | null;
-  lines: string[];
-} {
-  if (!screen) return { status: null, lines: [] };
-  const rows = screen.split("\n").map((row) => row.replace(/\s+$/, ""));
-  const rule = (row: string) => /^\s*[╭┌]─|^\s*[─━]{8,}/.test(row);
-  // Everything from the input box down is chrome. Claude Code draws the box
-  // as a rule above and a rule below the prompt, so the upper rule, a few
-  // rows above the lowest, is where the chrome starts.
+function boxTop(rows: string[], agent: string): number {
+  const from = Math.max(0, rows.length - 16);
+  if (agent === "opencode") {
+    // A bar "┃" down the box's left, a "╹▀▀▀" under it, the footer below.
+    for (let at = rows.length - 1; at >= from; at -= 1) {
+      if (!/^\s*╹/.test(rows[at])) continue;
+      let top = at;
+      while (top > 0 && /^\s*┃/.test(rows[top - 1])) top -= 1;
+      return top;
+    }
+    return rows.length;
+  }
+  if (agent === "codex") {
+    // Codex's box is a row behind "›", with no rule; its own sent messages
+    // look the same, higher up.
+    for (let at = rows.length - 1; at >= from; at -= 1)
+      if (/^›(?:\s|$)/.test(rows[at])) return at;
+    return rows.length;
+  }
+  // Claude Code, agy, Kimi: the lowest prompt under a rule or a box's top.
+  for (let at = rows.length - 1; at > from; at -= 1) {
+    if (BOX_PROMPT.test(rows[at]) && BOX_RULE.test(rows[at - 1])) return at - 1;
+  }
+  // Else the upper of the two rules around the prompt, a few rows apart.
   let end = rows.length;
   for (let at = rows.length - 1; at >= 0; at -= 1) {
-    if (rule(rows[at])) {
+    if (BOX_RULE.test(rows[at])) {
       end = at;
       break;
     }
   }
   for (let at = end - 1; at >= Math.max(0, end - 8); at -= 1) {
-    if (rule(rows[at])) {
-      end = at;
-      break;
+    if (BOX_RULE.test(rows[at])) return at;
+  }
+  return end;
+}
+
+/**
+ * Where OpenCode's side panel starts on a wide terminal: its rows line up at
+ * one column, far right, after a wide gap.
+ */
+function sidePanelColumn(rows: string[]): number | null {
+  const seen = new Map<number, number>();
+  for (const row of rows) {
+    for (const gap of row.matchAll(/ {12,}(?=\S)/g)) {
+      const at = (gap.index ?? 0) + gap[0].length;
+      if (at >= 60) seen.set(at, (seen.get(at) ?? 0) + 1);
     }
   }
+  let column: number | null = null;
+  for (const [at, count] of seen) {
+    if (count >= 2 && (column === null || at < column)) column = at;
+  }
+  return column;
+}
+
+/** The spinner row's words: what the agent is doing, or null if not one. */
+function spinnerOf(row: string): string | null {
+  const claude =
+    /esc to interrupt|\(\d+s\b|· \d+s\b/i.test(row) ||
+    /^\s*[✻✽✶✳✢·*]\s+\S+…/u.test(row);
+  const braille = /^\s*[⠁-⣿]\s+\S/u.test(row);
+  if (!claude && !braille) return null;
+  return row
+    .replace(SPINNER_GLYPHS, "")
+    .replace(/\s*·\s*Tip:.*$/i, "")
+    .replace(/\s*\([^)]*\)/g, "")
+    .replace(/\s*[·•]?\s*esc to (?:interrupt|cancel)\b.*$/i, "")
+    .trim();
+}
+
+/**
+ * What the agent's terminal shows of its work right now: the spinner line
+ * (what it is doing) and the last lines above the input box. Each CLI's box,
+ * footer, status line and side panel are left out, and the message the user
+ * sent is not shown again.
+ */
+export function liveTailOf(
+  screen: string | null,
+  agent = "claude",
+): {
+  status: string | null;
+  lines: string[];
+} {
+  if (!screen) return { status: null, lines: [] };
+  let rows = screen.split("\n").map((row) => row.replace(/\s+$/, ""));
+  if (agent === "opencode") {
+    const column = sidePanelColumn(rows);
+    if (column !== null)
+      rows = rows.map((row) => row.slice(0, column).replace(/\s+$/, ""));
+  }
+  const end = boxTop(rows, agent);
   let status: string | null = null;
-  const lines: string[] = [];
+  let lines: string[] = [];
   for (let at = end - 1; at >= 0 && lines.length < 6; at -= 1) {
     const row = rows[at];
     if (!row.trim()) {
       if (lines.length) break;
       continue;
     }
-    // Box edges and a bare prompt say nothing.
-    if (/^[\s─━│╭╮╰╯┌┐└┘>❯›]*$/.test(row)) continue;
-    if (!status && /esc to interrupt|\(\d+s\b|· \d+s\b/i.test(row)) {
-      status = row
-        .replace(/^[\s✻✽✶✳✢·*●◐◑◒◓⠁-⣿]+/u, "")
-        .replace(/\s*\((?:[^)]*esc to interrupt[^)]*)\)\s*$/i, "")
-        .trim();
+    if (EMPTY_ROW.test(row)) continue;
+    // A tip, and the rows it wrapped onto under it.
+    if (TIP.test(row)) {
+      lines = [];
+      continue;
+    }
+    if (TURN_END.test(row)) break;
+    // The user's own message: the lines under it belong to it.
+    if (SENT.test(row) || (agent === "opencode" && /^\s*┃/.test(row))) {
+      lines = [];
+      break;
+    }
+    const spinner: string | null = status === null ? spinnerOf(row) : null;
+    if (spinner !== null) {
+      // "Working" alone says no more than the turn's own label; rows under
+      // the spinner are its own, wrapped.
+      status = /^working\W*$/i.test(spinner) ? "" : spinner;
+      lines = [];
       continue;
     }
     lines.unshift(row);
   }
-  return { status, lines: lines.slice(-4) };
+  // The CLI's own indent says nothing in the thread.
+  const last = lines.slice(-4);
+  const indent = Math.min(
+    ...last.map((line) => /^\s*/.exec(line)?.[0].length ?? 0),
+  );
+  return {
+    status: status || null,
+    lines: last.map((line) => line.slice(indent)),
+  };
 }

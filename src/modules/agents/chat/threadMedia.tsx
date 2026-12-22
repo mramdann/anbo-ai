@@ -87,25 +87,30 @@ function OpenInEditor({ path }: { path: string }) {
  * An image, a video or a sound file shown in place: in a reply, where the
  * agent wrote it as an image, or in a message the user sent with it. A file
  * the page may not show (gone, or outside the folders Anbo has open) stays a
- * chip, which says why.
+ * chip, which says why; a `quiet` one, which the text names already, shows
+ * nothing then, nor while it loads.
  */
 export function LocalMedia({
   path,
   name,
   small = false,
+  quiet = false,
 }: {
   path: string;
   name?: string;
   small?: boolean;
+  quiet?: boolean;
 }) {
   const kind = mediaKindOf(path) ?? "image";
   const { url, error } = useMediaUrl(path);
   const [open, setOpen] = useState(false);
   if (error) {
+    if (quiet) return null;
     return <FileChip path={path} name={name} note="cannot show it here" />;
   }
   const frame = small ? "max-h-60 max-w-xs" : "max-h-80 max-w-full";
   if (!url) {
+    if (quiet) return null;
     return (
       <span
         className={cn(

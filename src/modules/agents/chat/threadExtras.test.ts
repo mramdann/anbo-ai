@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { agentScreens } from "../lib/agentScreen.fixtures";
 import type { ChatItem } from "./chatItems";
 import {
   cliProblemOf,
@@ -160,5 +161,115 @@ describe("terminal reads", () => {
       ],
     });
     expect(liveTailOf("────────\n❯\n────────").lines).toEqual([]);
+  });
+
+  const tail = (name: keyof typeof agentScreens, agent: string) =>
+    liveTailOf(agentScreens[name].join("\n"), agent);
+
+  it("leaves Claude Code's tip under the spinner out", () => {
+    expect(tail("claudeToolRunning", "claude")).toEqual({
+      status: "Orbiting…",
+      lines: ["● Running 1 shell command…"],
+    });
+    // Nothing written yet: the message just sent is not shown again.
+    expect(tail("claudeStreaming", "claude")).toEqual({
+      status: "Beaming…",
+      lines: [],
+    });
+  });
+
+  it("leaves a wrapped tip and the turn before out, as Claude Code drew them live", () => {
+    const rule = "─".repeat(78);
+    const box = [
+      "",
+      rule,
+      "❯",
+      rule,
+      "  Haiku 5.5 Medium | ctx: [50K/256] 5% | 5h: ·········· --%",
+      "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent",
+    ];
+    const working = [
+      "✶ Recombobulating…",
+      "  ⎿  Tip: Use /config to change your default permission mode (including Plan",
+      "     Mode)",
+      ...box,
+    ];
+    expect(liveTailOf(working.join("\n"), "claude")).toEqual({
+      status: "Recombobulating…",
+      lines: [],
+    });
+    const done = [
+      "● The page is saved.",
+      "",
+      "✻ Baked for 6s · done 10:36 AM",
+      ...box,
+    ];
+    expect(liveTailOf(done.join("\n"), "claude")).toEqual({
+      status: null,
+      lines: [],
+    });
+  });
+
+  it("stops above Codex's box, which has no rule", () => {
+    expect(tail("codexWorking", "codex")).toEqual({ status: null, lines: [] });
+    expect(tail("codexCommentary", "codex")).toEqual({
+      status: null,
+      lines: ["• Saya akan menjalankan per"],
+    });
+  });
+
+  it("reads agy's spinner and stops above its box", () => {
+    expect(tail("agyGenerating", "antigravity")).toEqual({
+      status: "Generating...",
+      lines: [],
+    });
+    expect(tail("agyCommandGap", "antigravity")).toEqual({
+      status: null,
+      lines: [
+        "Perintah sedang dijalankan, saya akan memberitahu Anda segera setelah selesai.",
+      ],
+    });
+  });
+
+  it("leaves OpenCode's box, footer and side panel out", () => {
+    expect(tail("opencodeWorking", "opencode")).toEqual({
+      status: null,
+      lines: [],
+    });
+    // A wide terminal, as a user saw it: the side panel beside the box read
+    // "Connect provider /connect" in the thread.
+    const panel = 157;
+    const row = (left: string, right?: string) =>
+      right ? left.padEnd(panel) + right : left;
+    const screen = [
+      row("  ┃  Ambil screenshot hackerone", "Screenshot HackerOne"),
+      row("  ┃", "MCP"),
+      row("", "• anbomcp                  Connected"),
+      "",
+      row("     → browser_open https://hackerone.com/directory/programs"),
+      row("     → browser_screenshot", "⬖ Getting started                ✕"),
+      "",
+      row("", "  OpenCode includes free models so"),
+      row("  ┃", "  Connect provider        /connect"),
+      row("  ┃  Build · DeepSeek V4.1 Flash 1214 Free OpenCode"),
+      `  ╹${"▀".repeat(150)}`,
+      row(
+        "   ■■■■⬝⬝⬝  esc interrupt                  tab agents  ctrl+p commands",
+        "D:\\Bounties",
+      ),
+    ].join("\n");
+    expect(liveTailOf(screen, "opencode")).toEqual({
+      status: null,
+      lines: [
+        "→ browser_open https://hackerone.com/directory/programs",
+        "→ browser_screenshot",
+      ],
+    });
+    // A message's last line, as OpenCode 2.6 draws it: the work above is done.
+    const ended = screen.replace(
+      "     → browser_screenshot",
+      "     → browser_screenshot\n\n     Build · DeepSeek V4.1 Flash 1214 Free · 22.6s · 259.4 tok/s",
+    );
+    expect(liveTailOf(ended, "opencode")).toEqual({ status: null, lines: [] });
   });
 });

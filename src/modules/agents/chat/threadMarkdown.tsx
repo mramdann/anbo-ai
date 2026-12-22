@@ -12,6 +12,7 @@ import {
   createContext,
   type ReactNode,
   useContext,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -27,6 +28,7 @@ import { pluginKey, useThreadPlugins } from "./threadMarkdownPlugins";
 import {
   type FileRef,
   fileName,
+  imagesNamed,
   inlineCodeFileRef,
   localFileRef,
   mediaKindOf,
@@ -354,5 +356,23 @@ export function ThreadMarkdown({ text }: { text: string }) {
         {text}
       </MessageResponse>
     </DiagramsReady.Provider>
+  );
+}
+
+/**
+ * The images a reply names as a path, shown under it: a screenshot an agent
+ * saved reads as its file's name in the text, so the picture itself comes
+ * here. One the page may not show is left out; its name still opens it.
+ */
+export function NamedImages({ text }: { text: string }) {
+  const cwd = useContext(ThreadCwd);
+  const paths = useMemo(() => imagesNamed(text, cwd), [text, cwd]);
+  if (!paths.length) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-start gap-2">
+      {paths.map((path) => (
+        <LocalMedia key={path} path={path} small={paths.length > 1} quiet />
+      ))}
+    </div>
   );
 }

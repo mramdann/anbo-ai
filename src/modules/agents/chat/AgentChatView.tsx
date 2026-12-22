@@ -256,7 +256,7 @@ const TAIL_POLL_MS = 1_000;
  * of the answer being written: the transcript has a message only once it is
  * whole.
  */
-function useLiveTail(leafId: number, working: boolean) {
+function useLiveTail(leafId: number, agent: ThreadAgent, working: boolean) {
   const [tail, setTail] = useState<{
     status: string | null;
     lines: string[];
@@ -267,7 +267,7 @@ function useLiveTail(leafId: number, working: boolean) {
       return;
     }
     const read = () => {
-      const next = liveTailOf(readTerminalScreen(leafId, 40));
+      const next = liveTailOf(readTerminalScreen(leafId, 40), agent);
       setTail((previous) =>
         previous &&
         previous.status === next.status &&
@@ -279,7 +279,7 @@ function useLiveTail(leafId: number, working: boolean) {
     read();
     const timer = setInterval(read, TAIL_POLL_MS);
     return () => clearInterval(timer);
-  }, [leafId, working]);
+  }, [leafId, agent, working]);
   return tail;
 }
 
@@ -1091,7 +1091,7 @@ export default function AgentChatView(props: Props) {
     attention || !working || stuck,
     agent,
   );
-  const liveTail = useLiveTail(leafId, working);
+  const liveTail = useLiveTail(leafId, agent, working);
   const problem = screen.problem;
   const prompt = screen.prompt;
   // The footer is fresher than the transcript, which notes a mode change only

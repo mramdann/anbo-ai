@@ -57,7 +57,7 @@ import { ChangesRow, type TurnChanges } from "./threadChanges";
 import { commandProgram } from "./threadExtras";
 import { mediaKindOf, openFileRef } from "./threadFiles";
 import { splitAttachments } from "./threadInput";
-import { ThreadCwd, ThreadMarkdown } from "./threadMarkdown";
+import { NamedImages, ThreadCwd, ThreadMarkdown } from "./threadMarkdown";
 import { FileChip, LocalMedia } from "./threadMedia";
 
 const KIND_ICON: Record<ToolKind, typeof Tick02Icon> = {
@@ -338,6 +338,7 @@ const AssistantText = memo(function AssistantText({
         )}
       >
         <ThreadMarkdown text={item.text} />
+        {quiet ? null : <NamedImages text={item.text} />}
       </div>
       {quiet ? null : (
         <MessageActions

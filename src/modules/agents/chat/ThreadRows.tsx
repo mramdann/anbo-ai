@@ -15,7 +15,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { type ChatItem, relativeSummary } from "./chatItems";
 import { fileName, joinPath, mediaUrl, openFileRef } from "./threadFiles";
@@ -111,6 +112,11 @@ export function Lightbox({
 }) {
   const url = useImage(ids[at]);
   const path = localPathOf(ids[at]);
+  // The pane the image was opened from, which a file opened from here goes
+  // beside: the view below is drawn outside it.
+  const pane = useRef(
+    document.activeElement?.closest<HTMLElement>("[data-pane-leaf]") ?? null,
+  );
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -120,7 +126,10 @@ export function Lightbox({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [at, ids.length, onAt, onClose]);
-  return (
+  // Over the whole window, from the page's body: drawn inside the thread, the
+  // workspace's panes held it (their layout containment), and the line
+  // between two panes stayed above it and could still be dragged.
+  return createPortal(
     // biome-ignore lint/a11y/useKeyWithClickEvents: the backdrop closes on click, Esc on the window
     <div
       role="dialog"
@@ -145,7 +154,7 @@ export function Lightbox({
           onClick={(event) => {
             event.stopPropagation();
             onClose();
-            void openFileRef({ path, line: null });
+            void openFileRef({ path, line: null }, pane.current);
           }}
           title={`Open ${path} in the editor`}
           className="absolute top-4 right-4 inline-flex items-center gap-1.5 rounded-full bg-popover px-3 py-1 text-chrome text-muted-foreground hover:text-foreground"
@@ -183,7 +192,8 @@ export function Lightbox({
           </button>
         </div>
       ) : null}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

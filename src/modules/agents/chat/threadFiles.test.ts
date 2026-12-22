@@ -8,6 +8,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 import {
   fileName,
+  imagesNamed,
   inlineCodeFileRef,
   joinPath,
   localFileRef,
@@ -112,5 +113,60 @@ describe("joinPath", () => {
     expect(joinPath("D:\\w\\", "a/b.md")).toBe("D:\\w\\a\\b.md");
     expect(joinPath("/home/u", "a.md")).toBe("/home/u/a.md");
     expect(joinPath(null, "a.md")).toBe("a.md");
+  });
+});
+
+describe("imagesNamed", () => {
+  const shot =
+    "D:\\Bounties\\.anbo\\artifacts\\browser\\2026-12-22_hackerone_04be1ef49174dc12\\002-loaded.png";
+
+  it("finds the screenshot a reply names as code, as a user saw it", () => {
+    const reply = [
+      "Screenshot berhasil.",
+      "",
+      `- Screenshot: \`${shot}\``,
+      "- Halaman kebaca: daftar program aktif.",
+    ].join("\n");
+    expect(imagesNamed(reply, "D:\\Bounties")).toEqual([shot]);
+  });
+
+  it("reads links, bare drive paths and paths in the thread's folder", () => {
+    expect(
+      imagesNamed(
+        "Saved `shots/home.png`, see [the menu](D:/work/menu.jpg). Also D:\\shots\\end.webp.",
+        "D:\\work",
+      ),
+    ).toEqual([
+      "D:\\work\\shots\\home.png",
+      "D:/work/menu.jpg",
+      "D:\\shots\\end.webp",
+    ]);
+  });
+
+  it("leaves out images shown already, code blocks and other files", () => {
+    expect(
+      imagesNamed(
+        [
+          "![home](D:/a/home.png) is `D:/a/home.png`.",
+          "```",
+          "D:\\a\\code.png",
+          "```",
+          "Edited `src/app.ts` and `notes.md`.",
+        ].join("\n"),
+        "D:\\a",
+      ),
+    ).toEqual([]);
+  });
+
+  it("names each image once, in order, and a few at most", () => {
+    const many = Array.from({ length: 9 }, (_, at) => `\`D:/s/${at}.png\``);
+    expect(imagesNamed(`\`D:/s/1.png\` ${many.join(" ")}`, null)).toEqual([
+      "D:/s/1.png",
+      "D:/s/0.png",
+      "D:/s/2.png",
+      "D:/s/3.png",
+      "D:/s/4.png",
+      "D:/s/5.png",
+    ]);
   });
 });

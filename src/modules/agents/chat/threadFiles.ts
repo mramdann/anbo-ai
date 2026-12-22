@@ -119,6 +119,60 @@ export function inlineCodeFileRef(
   return { path: joinPath(cwd, ref.path), line: ref.line };
 }
 
+// A fenced code block: what it holds is code, not a file the reply names.
+const FENCE =
+  /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\n]*$|(?![\s\S]))/gm;
+// "[text](target)" and "![alt](target)", the target bare or in "<…>".
+const LINK = /(!?)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))[^)\n]*\)/g;
+const CODE_SPAN = /`([^`\n]+)`/g;
+// A drive path written bare in the text: "Saved to D:\shots\home.png.".
+const BARE_IMAGE =
+  /(?:^|[\s(])([A-Za-z]:[\\/][^\s`'"<>|*?()]*?\.(?:png|jpe?g|gif|webp|bmp|avif))(?=$|[\s),;:!?]|\.(?:\s|$))/gim;
+
+/**
+ * The images a reply names without showing them, in the order it names
+ * them: a path in inline code, a link to a file, a drive path written bare.
+ * That is how an agent tells of a screenshot it saved. An image the reply
+ * shows already, and anything in a code block, is left out.
+ */
+export function imagesNamed(
+  markdown: string,
+  cwd: string | null,
+  most = 6,
+): string[] {
+  const text = markdown.replace(FENCE, "");
+  const shown = new Set<string>();
+  const named: { at: number; path: string }[] = [];
+  const name = (at: number, ref: FileRef | null) => {
+    if (ref && mediaKindOf(ref.path) === "image")
+      named.push({ at, path: ref.path });
+  };
+  for (const link of text.matchAll(LINK)) {
+    const ref = localFileRef(link[2] ?? link[3] ?? "", cwd);
+    if (link[1]) {
+      if (ref) shown.add(ref.path);
+    } else {
+      name(link.index ?? 0, ref);
+    }
+  }
+  for (const code of text.matchAll(CODE_SPAN))
+    name(code.index ?? 0, inlineCodeFileRef(code[1], cwd));
+  // Out of the code spans and links, which were read above.
+  const prose = text
+    .replace(CODE_SPAN, (span) => " ".repeat(span.length))
+    .replace(LINK, (link) => " ".repeat(link.length));
+  for (const bare of prose.matchAll(BARE_IMAGE))
+    name(
+      (bare.index ?? 0) + bare[0].indexOf(bare[1]),
+      localFileRef(bare[1], cwd),
+    );
+  const paths: string[] = [];
+  for (const { path } of named.sort((a, b) => a.at - b.at)) {
+    if (!shown.has(path) && !paths.includes(path)) paths.push(path);
+  }
+  return paths.slice(0, most);
+}
+
 const ready = new Map<string, Promise<string>>();
 
 /**
@@ -147,13 +201,19 @@ export async function mediaUrl(path: string): Promise<string> {
 
 /**
  * Opens a file in the editor beside the thread, so the conversation stays in
- * view, at its line when one is named.
+ * view, at its line when one is named. `from` is the thread's pane when the
+ * click came from a view drawn outside it.
  */
-export async function openFileRef(ref: FileRef): Promise<void> {
+export async function openFileRef(
+  ref: FileRef,
+  from?: HTMLElement | null,
+): Promise<void> {
   // The pane of the thread the click came from: the button pressed has the
   // focus. The dock puts the file beside that pane's group.
   const pane =
-    document.activeElement?.closest<HTMLElement>("[data-pane-leaf]") ?? null;
+    from ??
+    document.activeElement?.closest<HTMLElement>("[data-pane-leaf]") ??
+    null;
   const leaf = pane ? Number(pane.dataset.paneLeaf) : Number.NaN;
   let path: string;
   try {
