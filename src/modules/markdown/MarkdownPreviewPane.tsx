@@ -2,6 +2,7 @@ import {
   MarkdownCode,
   MarkdownPre,
 } from "@/components/ai-elements/markdown-code";
+import { askBeforeOpening } from "@/components/ai-elements/markdown-links";
 import { cn } from "@/lib/utils";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
@@ -32,11 +33,15 @@ type Props = {
 };
 
 const components = { code: MarkdownCode, pre: MarkdownPre };
-const linkSafety = { enabled: true } as const;
 
 export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const loadedPath = useRef<string | null>(null);
+  // A relative link starts from the folder the file is in.
+  const linkSafety = useMemo(
+    () => askBeforeOpening(() => path.replace(/[\\/][^\\/]*$/, "") || "/"),
+    [path],
+  );
   const boundedMarkdown = useMemo(
     () =>
       status.kind === "ready"

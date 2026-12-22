@@ -4,6 +4,7 @@ import {
   ConversationEmptyState,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
+import { askBeforeOpening } from "@/components/ai-elements/markdown-links";
 import {
   Message,
   MessageContent,
@@ -624,6 +625,12 @@ const ReadRow = memo(function ReadRow({ part }: { part: AnyPart }) {
   );
 });
 
+// A relative path in a reply starts where the chat's tools read one from.
+const linkSafety = askBeforeOpening(() => {
+  const { live } = useChatStore.getState();
+  return live.getCwd() ?? live.getWorkspaceRoot();
+});
+
 const RenderedPart = memo(function RenderedPart({
   part,
   onApproval,
@@ -635,7 +642,7 @@ const RenderedPart = memo(function RenderedPart({
 }) {
   if (part.type === "text") {
     return (
-      <MessageResponse streaming={streaming}>
+      <MessageResponse streaming={streaming} linkSafety={linkSafety}>
         {(part as unknown as { text: string }).text}
       </MessageResponse>
     );

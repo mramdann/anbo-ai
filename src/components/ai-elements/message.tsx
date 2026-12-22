@@ -25,6 +25,7 @@ import {
 import { Streamdown } from "streamdown";
 import { ChatStreamingProvider } from "./chat-code";
 import { MarkdownCode, MarkdownPre } from "./markdown-code";
+import { askBeforeOpening } from "./markdown-links";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
@@ -322,6 +323,7 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
 };
 
 const streamdownComponents = { code: MarkdownCode, pre: MarkdownPre };
+const linkSafety = askBeforeOpening(() => null);
 
 export const MessageResponse = memo(
   ({ className, streaming = false, ...props }: MessageResponseProps) => (
@@ -332,6 +334,7 @@ export const MessageResponse = memo(
           className,
         )}
         components={streamdownComponents}
+        linkSafety={linkSafety}
         {...props}
       />
     </ChatStreamingProvider>
