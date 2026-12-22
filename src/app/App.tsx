@@ -203,7 +203,7 @@ import {
 } from "@/modules/spaces/lib/pauseSpace";
 import { isSerializableTab } from "@/modules/spaces/lib/serialize";
 import { HeaderContext } from "@/modules/header/HeaderContext";
-import { AgentUsageMeter, WorkspaceEnvSelector } from "@/modules/statusbar";
+import { SidebarUsage, WorkspaceEnvSelector } from "@/modules/statusbar";
 import {
   flushWorkspaceLayoutNow,
   labelFor,
@@ -4525,16 +4525,6 @@ export default function App() {
                       onCd={sendCd}
                     />
                   }
-                  meter={
-                    <AgentUsageMeter
-                      leafId={
-                        activeTab?.kind === "terminal"
-                          ? activeTab.activeLeafId
-                          : null
-                      }
-                      onOpen={() => setAgentUsageOpen(true)}
-                    />
-                  }
                   onToggleAi={togglePanelAndFocus}
                 />
               )}
@@ -4628,6 +4618,16 @@ export default function App() {
                         onOpenScheduledTasks={() => openScheduledTasks()}
                         onOpenTaskManager={() => setUsageOpen(true)}
                         onOpenSettings={() => void openSettingsWindow()}
+                        usage={
+                          <SidebarUsage
+                            leafId={
+                              activeTab?.kind === "terminal"
+                                ? activeTab.activeLeafId
+                                : null
+                            }
+                            onOpen={() => setAgentUsageOpen(true)}
+                          />
+                        }
                       />
                     </div>
                   </SidebarPanel>

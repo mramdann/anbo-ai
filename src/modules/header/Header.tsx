@@ -93,8 +93,6 @@ type Props = {
   sidebarOpen: boolean;
   /** Where you are after the workspace: the thread, or the folder or file. */
   context: ReactNode;
-  /** The focused agent's usage, when it has one. */
-  meter: ReactNode;
   /** Opens or closes the built-in AI agent's panel. */
   onToggleAi: () => void;
 };
@@ -342,7 +340,6 @@ export function Header({
   onLaunchAgents,
   sidebarOpen,
   context,
-  meter,
   onToggleAi,
 }: Props) {
   // The menu's foot names the running version. Outside Tauri (tests, a
@@ -415,7 +412,6 @@ export function Header({
         className="flex h-full items-center justify-end gap-1"
         data-tauri-drag-region
       >
-        {meter}
         <SearchInline
           ref={searchRef}
           target={searchTarget}

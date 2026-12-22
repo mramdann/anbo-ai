@@ -39,6 +39,8 @@ export type AgentUsage = {
   effort?: string | null;
   /** The model Claude's status line names now (newer than `model`). */
   liveModel?: string | null;
+  /** The CLI it is of, which Anbo's watch adds. */
+  agent?: string;
 };
 
 type AgentUsageState = {
@@ -135,6 +137,45 @@ export function limitWindowLabel(minutes: number): string {
   if (minutes > 0 && minutes % 1440 === 0) return `${minutes / 1440}d`;
   if (minutes > 0 && minutes % 60 === 0) return `${minutes / 60}h`;
   return minutes > 0 ? `${minutes}m` : "limit";
+}
+
+/** One CLI's plan limits, as the session that read them last has them. */
+export type PlanUsage = {
+  agent: string;
+  plan: string | null;
+  limits: PlanLimit[];
+};
+
+/**
+ * The plan limits of each CLI with a session open, the shortest window
+ * first. A plan's limits are its account's, the same in each session, so the
+ * newest read stands for all; a window that has reset since counts as
+ * unused until it is read again.
+ */
+export function planUsageByAgent(
+  usages: AgentUsage[],
+  now = Date.now(),
+): PlanUsage[] {
+  const newest = new Map<string, AgentUsage>();
+  for (const usage of usages) {
+    if (!usage.agent || usage.limits.length === 0) continue;
+    const seen = newest.get(usage.agent);
+    if (!seen || (usage.limitsAt ?? 0) > (seen.limitsAt ?? 0))
+      newest.set(usage.agent, usage);
+  }
+  return [...newest.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([agent, usage]) => ({
+      agent,
+      plan: usage.plan,
+      limits: [...usage.limits]
+        .sort((a, b) => a.windowMinutes - b.windowMinutes)
+        .map((limit) =>
+          limit.resetsAt !== null && limit.resetsAt * 1000 <= now
+            ? { ...limit, usedPercent: 0, resetsAt: null }
+            : limit,
+        ),
+    }));
 }
 
 /**

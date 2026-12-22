@@ -1,2 +1,2 @@
-export { AgentUsageMeter } from "./AgentUsageMeter";
+export { SidebarUsage } from "./AgentUsageMeter";
 export { WorkspaceEnvSelector } from "./WorkspaceEnvSelector";

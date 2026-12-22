@@ -66,7 +66,7 @@ export class AgentUsageWatch {
         const channel = new Channel<AgentUsage>();
         channel.onmessage = (usage) => {
           if (this.entries.get(leaf.id)?.key === key)
-            useAgentUsageStore.getState().set(leaf.id, usage);
+            useAgentUsageStore.getState().set(leaf.id, { ...usage, agent });
         };
         void invoke("anbo_watch_agent_usage", {
           key,

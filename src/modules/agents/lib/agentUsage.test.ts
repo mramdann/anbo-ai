@@ -23,6 +23,7 @@ import {
   type AgentUsage,
   formatTokens,
   limitWindowLabel,
+  planUsageByAgent,
   usageCost,
   useAgentUsageStore,
 } from "./agentUsage";
@@ -115,7 +116,8 @@ describe("agent usage watch", () => {
     expect(starts).toHaveLength(1);
     expect(starts[0].args).toMatchObject({ agent: "claude", sessionId: "s1" });
     state.channels[0].onmessage(usage("claude-opus-5-5", { output: 3 }));
-    expect(useAgentUsageStore.getState().byLeaf[11]).toBeDefined();
+    // The CLI goes with it, for the plan windows at the sidebar's foot.
+    expect(useAgentUsageStore.getState().byLeaf[11]?.agent).toBe("claude");
     watch.sync([]);
     expect(useAgentUsageStore.getState().byLeaf[11]).toBeUndefined();
     expect(state.calls.some((c) => c.name === "anbo_unwatch_agent_usage")).toBe(
@@ -137,5 +139,64 @@ describe("agent usage watch", () => {
     state.channels[0].onmessage(usage("gpt-6.2-sol", { output: 3 }));
     expect(useAgentUsageStore.getState().byLeaf[11]).toBeUndefined();
     watch.dispose();
+  });
+});
+
+describe("plan usage by agent", () => {
+  const now = 1_800_000_000_000;
+  const at = (
+    agent: string,
+    limitsAt: number,
+    used: number,
+    resetsIn = 3600,
+  ) => ({
+    ...usage("m", { output: 1 }),
+    agent,
+    plan: agent === "claude" ? "Ultra" : null,
+    limitsAt,
+    limits: [
+      {
+        windowMinutes: 10080,
+        usedPercent: used / 2,
+        resetsAt: now / 1000 + 6 * 86_400,
+      },
+      {
+        windowMinutes: 300,
+        usedPercent: used,
+        resetsAt: now / 1000 + resetsIn,
+      },
+    ],
+  });
+
+  it("takes each CLI's newest read, the shortest window first", () => {
+    const plans = planUsageByAgent(
+      [
+        at("codex", 5, 10),
+        at("claude", 1, 30),
+        at("claude", 9, 60),
+        usage("m", {}),
+      ],
+      now,
+    );
+    expect(plans.map((p) => [p.agent, p.plan])).toEqual([
+      ["claude", "Ultra"],
+      ["codex", null],
+    ]);
+    expect(
+      plans[0].limits.map((l) => [l.windowMinutes, l.usedPercent]),
+    ).toEqual([
+      [300, 60],
+      [10080, 30],
+    ]);
+  });
+
+  it("counts a window that has reset since as unused", () => {
+    const [plan] = planUsageByAgent([at("claude", 1, 80, -60)], now);
+    expect(plan.limits[0]).toEqual({
+      windowMinutes: 300,
+      usedPercent: 0,
+      resetsAt: null,
+    });
+    expect(plan.limits[1].usedPercent).toBe(40);
   });
 });
