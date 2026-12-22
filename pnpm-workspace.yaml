@@ -11,5 +11,8 @@ overrides:
   # token details.
   codemirror-languageserver>marked: ^18.0.14
   dompurify: 3.5.1
+  # rehype-raw 7 takes any hast-util-raw 9; from 9.2 it parses with parse5
+  # 8.1, which fixes GHSA-wp8c-jm64-5g84 (parse5 7 and 8.0).
+  hast-util-raw: ^9.2.2
   katex: 0.19.1
   mermaid: 11.17.2
