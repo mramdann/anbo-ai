@@ -5,12 +5,15 @@
 
 ### Features
 
-* **mcp:** agents outside this computer sign in, as T3 ([0539a3c](https://github.com/mramdann/anbo-ai/commit/0539a3cc148f11e2cc066ae8853003d30b1b7eb7))
+* **remote:** apps outside this computer that connect to MCP servers, such as Gemini, can use Anbo through a tunnel of yours. Off until you turn on "Agents outside this computer" in Settings, Remote access. Each app signs in with a one-time code that sets what it may do (read only, the browser, or everything), and Settings can revoke it ([0539a3c](https://github.com/mramdann/anbo-ai/commit/0539a3cc148f11e2cc066ae8853003d30b1b7eb7))
+* **browser:** an agent can bring its tab forward when it wants you to look at it. It never takes a panel whose terminal or editor you are using, and never switches the workspace ([a8fcba3](https://github.com/mramdann/anbo-ai/commit/a8fcba37a71df64618681ac618761bc2c27de374))
 
 
 ### Bug Fixes
 
-* **browser:** agents work behind the tab you are on ([a8fcba3](https://github.com/mramdann/anbo-ai/commit/a8fcba37a71df64618681ac618761bc2c27de374))
+* **remote:** what comes through a tunnel or a proxy is refused while that setting is off. Before, anyone who knew the address of a tunnel to Anbo could use every tool, the terminal included ([0539a3c](https://github.com/mramdann/anbo-ai/commit/0539a3cc148f11e2cc066ae8853003d30b1b7eb7))
+* **browser:** the tab you look at stays in front while agents click, type and take screenshots in Chrome and Edge. Before, each action brought the agent's tab forward ([a8fcba3](https://github.com/mramdann/anbo-ai/commit/a8fcba37a71df64618681ac618761bc2c27de374))
+* **panels:** closing or opening a tab in one panel no longer changes the tab another panel shows ([a8fcba3](https://github.com/mramdann/anbo-ai/commit/a8fcba37a71df64618681ac618761bc2c27de374))
 
 ## [0.48.1](https://github.com/mramdann/anbo-ai/compare/v0.48.0...v0.48.1) (2026-12-22)
 
