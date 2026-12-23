@@ -74,6 +74,16 @@ impl PtyState {
             .is_some_and(|session| !session.exited.load(Ordering::Acquire))
     }
 
+    /// The processes of a live terminal: its shell and what runs in it, or the
+    /// shell alone where Anbo has no job for them.
+    pub(crate) fn processes_of(&self, id: u32) -> Vec<u32> {
+        let session = self.sessions.read().unwrap().get(&id).cloned();
+        session
+            .filter(|session| !session.has_exited())
+            .map(|session| session.usage_pids())
+            .unwrap_or_default()
+    }
+
     /// The title a terminal's program last set (OSC 0 or 2), if it set one.
     pub(crate) fn title_of(&self, id: u32) -> Option<String> {
         let session = self.sessions.read().unwrap().get(&id).cloned()?;

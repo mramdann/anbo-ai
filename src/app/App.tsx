@@ -351,7 +351,8 @@ async function discoverAgentSession({
   agent: string;
   cwd: string;
   sinceTs: number;
-  claimed: ReadonlySet<string>;
+  /** The sessions other tabs have, read anew for every look. */
+  claimed: () => ReadonlySet<string>;
   workspace: WorkspaceEnv;
   ptyId: number;
   accountDir: string | undefined;
@@ -363,7 +364,7 @@ async function discoverAgentSession({
         agent,
         cwd,
         sinceTs,
-        claimed: [...claimed],
+        claimed: [...claimed()],
         workspace,
         ptyId,
         accountDir: accountDir ?? null,
@@ -1288,6 +1289,8 @@ export default function App() {
   const warnedUnverifiedResumeRef = useRef(false);
   const agentDiscoveryQueueRef = useRef(new AgentSessionDiscoveryQueue());
   const agentDiscoveryGenerationRef = useRef(new Map<number, number>());
+  // Sessions given to a tab since the last render, which `tabs` lacks yet.
+  const justPinnedSessionsRef = useRef(new Set<string>());
   const agentExitResumeGuardRef = useRef(new AgentExitResumeGuard());
   const [agentDiscoveryRetry, setAgentDiscoveryRetry] = useState(0);
   useEffect(() => {
@@ -1409,6 +1412,18 @@ export default function App() {
       setAgentDiscoveryRetry((value) => value + 1);
     },
   );
+  // A CLI writes its session with the first message, and the search that begins
+  // with the CLI gives up after 30 seconds. A first message later than that left
+  // the thread empty until its turn ended, however long it worked (round 204).
+  const handleAgentWorking = useStableCallback((leafId: number) => {
+    const resume = tabsRef.current
+      .filter((tab) => tab.kind === "terminal")
+      .flatMap((tab) => collectAgentResumeLeaves(tab.paneTree))
+      .find((leaf) => leaf.id === leafId)?.resume;
+    if (!resume || resume.sessionId) return;
+    agentDiscoveryQueueRef.current.request(leafId);
+    setAgentDiscoveryRetry((value) => value + 1);
+  });
   const handleAgentSettled = useStableCallback(
     (leafId: number, _agent?: string, turnStartedAt?: number) => {
       agentDiscoveryQueueRef.current.request(leafId);
@@ -1645,6 +1660,7 @@ export default function App() {
 
   useEffect(() => {
     if (__ANBO_REMOTE__) return;
+    justPinnedSessionsRef.current.clear();
     const queue = agentDiscoveryQueueRef.current;
     const pending = tabs
       .flatMap((tab) => {
@@ -1675,19 +1691,20 @@ export default function App() {
         (agentDiscoveryGenerationRef.current.get(leaf.id) ?? 0) === generation;
       void (async () => {
         try {
-          const claimedByAgent = new Map<string, Set<string>>();
-          for (const tab of tabsRef.current) {
-            if (tab.kind !== "terminal") continue;
-            for (const leaf of collectAgentResumeLeaves(tab.paneTree)) {
-              if (!leaf.resume.sessionId) continue;
-              const claimed =
-                claimedByAgent.get(leaf.resume.agent) ?? new Set<string>();
-              claimed.add(leaf.resume.sessionId);
-              claimedByAgent.set(leaf.resume.agent, claimed);
+          const claimed = () => {
+            const sessions = new Set(justPinnedSessionsRef.current);
+            for (const tab of tabsRef.current) {
+              if (tab.kind !== "terminal") continue;
+              for (const other of collectAgentResumeLeaves(tab.paneTree)) {
+                if (
+                  other.resume.sessionId &&
+                  other.resume.agent === leaf.resume.agent
+                )
+                  sessions.add(other.resume.sessionId);
+              }
             }
-          }
-          const claimed =
-            claimedByAgent.get(leaf.resume.agent) ?? new Set<string>();
+            return sessions;
+          };
           const sessionId = await discoverAgentSession({
             agent: leaf.resume.agent,
             cwd: leaf.cwd ?? root,
@@ -1699,12 +1716,18 @@ export default function App() {
             isCurrent,
           });
           if (sessionId && isCurrent()) {
-            pinAgentResumeSession(
-              leaf.id,
-              sessionId,
-              sessionBindingOf(leaf.resume.agent),
-            );
-            queue.cancel(leaf.id);
+            if (claimed().has(sessionId)) {
+              // Another tab's search came back with it first: look again.
+              queue.request(leaf.id);
+            } else {
+              justPinnedSessionsRef.current.add(sessionId);
+              pinAgentResumeSession(
+                leaf.id,
+                sessionId,
+                sessionBindingOf(leaf.resume.agent),
+              );
+              queue.cancel(leaf.id);
+            }
           }
         } catch (error) {
           console.warn(
@@ -4815,6 +4838,7 @@ export default function App() {
                   activeId={activeId}
                   onActivate={onActivateAgent}
                   onStarted={handleAgentStarted}
+                  onWorking={handleAgentWorking}
                   onSettled={handleAgentSettled}
                   onExit={handleAgentExited}
                 />

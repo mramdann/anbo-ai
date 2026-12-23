@@ -42,6 +42,7 @@ type Activate = (tabId: number, leafId: number) => void;
 type Started = (leafId: number, agent: string, sessionId?: string) => void;
 /** `turnStartedAt` only when a turn ended. */
 type Settled = (leafId: number, agent: string, turnStartedAt?: number) => void;
+type Working = (leafId: number) => void;
 type Exit = (leafId: number) => void;
 type AlertCtx = {
   tabs: Tab[];
@@ -52,6 +53,7 @@ type AlertCtx = {
 };
 type Ctx = AlertCtx & {
   onStarted: Started;
+  onWorking: Working;
   onSettled: Settled;
   onExit: Exit;
 };
@@ -138,6 +140,7 @@ function applyObserved(sig: ObservedAgentSignal, ctx: Ctx): void {
     case "working":
       store.setStatus(sig.leafId, "working", "working", detail);
       setAgentActivity(sig.ptyId, sig.agent, "working");
+      ctx.onWorking(sig.leafId);
       return;
     case "ready":
       store.setStatus(sig.leafId, "waiting", "finished", detail);
@@ -241,6 +244,7 @@ export function AgentNotificationsBridge({
   activeId,
   onActivate,
   onStarted,
+  onWorking,
   onSettled,
   onExit,
 }: {
@@ -249,6 +253,7 @@ export function AgentNotificationsBridge({
   activeId: number;
   onActivate: Activate;
   onStarted: Started;
+  onWorking: Working;
   onSettled: Settled;
   onExit: Exit;
 }) {
@@ -266,6 +271,7 @@ export function AgentNotificationsBridge({
     focused,
     onActivate,
     onStarted,
+    onWorking,
     onSettled,
     onExit,
   });
@@ -276,6 +282,7 @@ export function AgentNotificationsBridge({
     focused,
     onActivate,
     onStarted,
+    onWorking,
     onSettled,
     onExit,
   };

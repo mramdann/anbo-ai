@@ -34,14 +34,24 @@ describe("AgentSessionDiscoveryQueue", () => {
     expect(queue.begin(1, "antigravity")).toBe(true);
   });
 
-  it("serializes legacy providers without dropping their queued requests", () => {
+  it("looks for one Pi session at a time without dropping the queued request", () => {
     const queue = new AgentSessionDiscoveryQueue();
     for (const id of [1, 2, 3]) queue.request(id);
-    expect(queue.begin(1, "claude")).toBe(true);
-    expect(queue.begin(2, "codex")).toBe(false);
+    expect(queue.begin(1, "pi")).toBe(true);
+    expect(queue.begin(2, "pi")).toBe(false);
     expect(queue.begin(3, "antigravity")).toBe(true);
     queue.finish(1);
-    expect(queue.begin(2, "codex")).toBe(true);
+    expect(queue.begin(2, "pi")).toBe(true);
+  });
+
+  it("holds none back that is found by its own tab while others wait for their first message", () => {
+    const queue = new AgentSessionDiscoveryQueue();
+    const clis = ["claude", "codex", "codex", "kimi", "kimi", "opencode"];
+    clis.push("opencode", "antigravity", "claude");
+    clis.forEach((cli, id) => {
+      queue.request(id);
+      expect(queue.begin(id, cli)).toBe(true);
+    });
   });
 
   it("cancels stale requests without releasing a still-running lookup", () => {

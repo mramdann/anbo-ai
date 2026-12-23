@@ -196,6 +196,32 @@ pub fn find_claude_session_in(
     })
 }
 
+/// The session of the Claude that runs among `pids`, a tab's processes. Without
+/// a record of it, the folder's newest one that no tab has.
+fn find_claude_session_of(
+    projects: &Path,
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+    pids: &[u32],
+) -> Option<String> {
+    use super::claude_process::Owned;
+    let transcripts = projects.join(encode_claude_cwd(cwd));
+    // Claude keeps `sessions` next to `projects`.
+    let running = projects.with_file_name("sessions");
+    match super::claude_process::find(&running, &transcripts, pids, since_ts, claimed) {
+        Owned::Session(id) => {
+            log::info!("[anbo] discover claude → sesi {id} (its own process, cwd={cwd})");
+            Some(id)
+        }
+        Owned::NotYet(mut others) => {
+            others.extend(claimed.iter().cloned());
+            find_claude_session_in(projects, cwd, since_ts, &others)
+        }
+        Owned::Unknown => find_claude_session_in(projects, cwd, since_ts, claimed),
+    }
+}
+
 pub(super) fn normalized_cwd(path: &str) -> String {
     let resolved = std::fs::canonicalize(path)
         .unwrap_or_else(|_| PathBuf::from(path))
@@ -320,38 +346,98 @@ pub fn find_codex_session(cwd: &str, since_ts: u64, claimed: &HashSet<String>) -
     find_codex_session_in(&codex_sessions_dir(), cwd, since_ts, claimed)
 }
 
+#[cfg(test)]
 pub fn find_codex_session_in(
     sessions: &Path,
     cwd: &str,
     since_ts: u64,
     claimed: &HashSet<String>,
 ) -> Option<String> {
-    let expected_cwd = normalized_cwd(cwd);
-    let mut best: Option<(String, u64)> = None;
+    find_codex_session_of(sessions, cwd, since_ts, claimed, &[], |_| Err(()))
+}
 
-    for path in codex_session_files(sessions) {
-        let Some(created_ms) = session_activity_ms(&path) else {
-            continue;
+/// The unclaimed Codex sessions of `cwd` written since `since_ts`, newest first.
+fn codex_sessions_since(
+    sessions: &Path,
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+) -> Vec<(u64, String, PathBuf)> {
+    let expected_cwd = normalized_cwd(cwd);
+    let mut found: Vec<(u64, String, PathBuf)> = codex_session_files(sessions)
+        .into_iter()
+        .filter_map(|path| {
+            let at = session_activity_ms(&path).filter(|at| *at >= since_ts)?;
+            let (id, session_cwd) = codex_session_meta(&path)?;
+            (!claimed.contains(&id) && normalized_cwd(&session_cwd) == expected_cwd)
+                .then_some((at, id, path))
+        })
+        .collect();
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    found
+}
+
+/// The session of the tab whose processes are `pids`. Codex holds the rollout it
+/// writes open, and from its start a lock named after its session, so where
+/// `holders` can tell, the tab gets its own Codex's session and never the one
+/// that another Codex in the folder has just begun (round 204).
+fn find_codex_session_of(
+    sessions: &Path,
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+    pids: &[u32],
+    holders: impl Fn(&Path) -> Result<Vec<u32>, ()>,
+) -> Option<String> {
+    let mut free = None;
+    // The shell alone: what runs in the tab is not known.
+    let known = pids.len() > 1;
+    for (_, id, path) in codex_sessions_since(sessions, cwd, since_ts, claimed) {
+        let held_by = if known {
+            holders(&path).unwrap_or_default()
+        } else {
+            Vec::new()
         };
-        if created_ms < since_ts {
-            continue;
+        if held_by.iter().any(|pid| pids.contains(pid)) {
+            log::info!("[anbo] discovered Codex session {id} (its own process, cwd={cwd})");
+            return Some(id);
         }
-        let Some((id, session_cwd)) = codex_session_meta(&path) else {
-            continue;
-        };
-        if claimed.contains(&id) || normalized_cwd(&session_cwd) != expected_cwd {
-            continue;
-        }
-        if best
-            .as_ref()
-            .is_none_or(|(best_id, best_ts)| (created_ms, &id) > (*best_ts, best_id))
-        {
-            best = Some((id, created_ms));
+        if held_by.is_empty() && free.is_none() {
+            free = Some(id);
         }
     }
+    let id = free?;
+    if known && holds_codex_lock(sessions, pids, holders) {
+        // Its session is still to be written: this one was another Codex's.
+        return None;
+    }
+    log::info!("[anbo] discovered Codex session {id} (cwd={cwd})");
+    Some(id)
+}
 
-    best.map(|(id, _)| id).inspect(|id| {
-        log::info!("[anbo] discovered Codex session {id} (cwd={cwd})");
+/// Locks looked at, the newest: a Codex that was killed leaves its own behind.
+const CODEX_LOCK_LIMIT: usize = 512;
+
+fn holds_codex_lock(
+    sessions: &Path,
+    pids: &[u32],
+    holders: impl Fn(&Path) -> Result<Vec<u32>, ()>,
+) -> bool {
+    // Codex keeps the locks next to `sessions`.
+    let Ok(entries) = std::fs::read_dir(sessions.with_file_name("thread-writer-locks")) else {
+        return false;
+    };
+    let mut locks: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let named = path.extension()? == "lock" && is_uuid(path.file_stem()?.to_str()?);
+            named.then_some((entry.metadata().ok()?.modified().ok()?, path))
+        })
+        .collect();
+    locks.sort_unstable_by(|a, b| b.cmp(a));
+    locks.iter().take(CODEX_LOCK_LIMIT).any(|(_, path)| {
+        holders(path).is_ok_and(|held_by| held_by.iter().any(|pid| pids.contains(pid)))
     })
 }
 
@@ -591,8 +677,9 @@ const OPENCODE_LIST_EVERY: std::time::Duration = std::time::Duration::from_secs(
 fn opencode_sessions(cwd: &str, changed: u64) -> Option<String> {
     use std::sync::{Mutex, OnceLock};
     static LISTINGS: OnceLock<Mutex<HashMap<String, OpencodeListing>>> = OnceLock::new();
-    let listings = LISTINGS.get_or_init(Default::default);
-    if let Some(listing) = listings.lock().unwrap().get(cwd) {
+    // Held while OpenCode answers, so tabs that look together share one answer.
+    let mut listings = LISTINGS.get_or_init(Default::default).lock().unwrap();
+    if let Some(listing) = listings.get(cwd) {
         if listing.changed >= changed || listing.asked.elapsed() < OPENCODE_LIST_EVERY {
             return Some(listing.text.clone());
         }
@@ -604,7 +691,7 @@ fn opencode_sessions(cwd: &str, changed: u64) -> Option<String> {
         asked,
         text: text.clone(),
     };
-    listings.lock().unwrap().insert(cwd.to_string(), listing);
+    listings.insert(cwd.to_string(), listing);
     Some(text)
 }
 
@@ -815,13 +902,29 @@ const KIMI_SESSION_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// documented way in: newest first, scoped to a working directory, carrying
 /// the ids and timestamps needed here. Reading the store directly would tie
 /// Anbo to a layout Kimi is free to change between releases.
-fn find_kimi_session(cwd: &str, since_ts: u64, claimed: &HashSet<String>) -> Option<String> {
+///
+/// Only whose a session is comes from the store: since 2.10 Kimi notes in the
+/// folder of a session which processes are in it, which its CLI does not say.
+fn find_kimi_session(
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+    pids: &[u32],
+) -> Option<String> {
+    let taken = match kimi_home().map(|home| kimi_session_of(&home, cwd, since_ts, claimed, pids)) {
+        Some(KimiOwned::Session(id)) => {
+            log::info!("[anbo] discover kimi → sesi {id} (its own process, cwd={cwd})");
+            return Some(id);
+        }
+        Some(KimiOwned::Others(taken)) => taken,
+        None => HashSet::new(),
+    };
     // Kimi buckets its sessions by a hash of the working directory, so the path
     // has to reach it in the shape the CLI itself would produce. Anbo authorizes
     // paths through canonicalize, which on Windows returns the verbatim
     // `\\?\` form -- handing that over hashes to a different bucket, and every
     // lookup comes back empty.
-    let listing = kimi_session_listing(&strip_verbatim_prefix(cwd))?;
+    let listing = kimi_sessions(&strip_verbatim_prefix(cwd))?;
     let sessions: Vec<KimiSessionSummary> = serde_json::from_str(&listing).ok()?;
     sessions
         .into_iter()
@@ -829,8 +932,108 @@ fn find_kimi_session(cwd: &str, since_ts: u64, claimed: &HashSet<String>) -> Opt
         // A session Kimi has not touched since this tab started belongs to some
         // earlier run, not this one.
         .filter(|session| session.updated_at >= since_ts)
-        .find(|session| is_valid_kimi_session_id(&session.id) && !claimed.contains(&session.id))
+        .find(|session| {
+            is_valid_kimi_session_id(&session.id)
+                && !claimed.contains(&session.id)
+                && !taken.contains(&session.id)
+        })
         .map(|session| session.id)
+}
+
+#[derive(Debug, PartialEq)]
+enum KimiOwned {
+    /// The session the tab's own Kimi is in.
+    Session(String),
+    /// None yet; these are the sessions other processes are or were in.
+    Others(HashSet<String>),
+}
+
+fn kimi_home() -> Option<PathBuf> {
+    std::env::var_os("KIMI_CODE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".kimi-code")))
+}
+
+/// Reads `session_index.jsonl` (one line a session, with its folder) and each
+/// session's `presence/<pid>-<uuid>.json`. A Kimi of before 2.10 has none.
+fn kimi_session_of(
+    home: &Path,
+    cwd: &str,
+    since_ts: u64,
+    claimed: &HashSet<String>,
+    pids: &[u32],
+) -> KimiOwned {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry {
+        session_id: String,
+        session_dir: PathBuf,
+        work_dir: String,
+    }
+    let mut others = HashSet::new();
+    let mut own: Option<(u64, String)> = None;
+    // The shell alone: what runs in the tab is not known.
+    if pids.len() < 2 {
+        return KimiOwned::Others(others);
+    }
+    let expected = normalized_cwd(cwd);
+    let index = read_file_tail(&home.join("session_index.jsonl"), KIMI_INDEX_TAIL_BYTES)
+        .unwrap_or_default();
+    for line in index.lines() {
+        let Ok(entry) = serde_json::from_str::<Entry>(line) else {
+            continue;
+        };
+        if !is_valid_kimi_session_id(&entry.session_id)
+            || normalize_cwd_text(&entry.work_dir) != expected
+        {
+            continue;
+        }
+        let Ok(present) = std::fs::read_dir(entry.session_dir.join("presence")) else {
+            continue;
+        };
+        for file in present.flatten() {
+            let Some(pid) = file
+                .file_name()
+                .to_str()
+                .and_then(|name| name.split_once('-')?.0.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            // A killed Kimi leaves its file, and Windows uses its pid again.
+            let at = file.metadata().ok().and_then(|m| metadata_activity_ms(&m));
+            match at.filter(|at| pids.contains(&pid) && *at >= since_ts) {
+                Some(at) if !claimed.contains(&entry.session_id) => {
+                    own = own.max(Some((at, entry.session_id.clone())));
+                }
+                Some(_) => {}
+                None => {
+                    others.insert(entry.session_id.clone());
+                }
+            }
+        }
+    }
+    own.map_or(KimiOwned::Others(others), |(_, id)| KimiOwned::Session(id))
+}
+
+const KIMI_INDEX_TAIL_BYTES: u64 = 1024 * 1024;
+
+/// `session list` of a folder, at most once every two seconds: each starts a
+/// process, and every tab that looks does so twice a second.
+fn kimi_sessions(cwd: &str) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    type Listings = HashMap<String, (Instant, Option<String>)>;
+    static LISTINGS: OnceLock<Mutex<Listings>> = OnceLock::new();
+    // Held while Kimi answers, so tabs that look together share one answer.
+    let mut listings = LISTINGS.get_or_init(Default::default).lock().unwrap();
+    if let Some((asked, text)) = listings.get(cwd) {
+        if asked.elapsed() < Duration::from_secs(2) {
+            return text.clone();
+        }
+    }
+    let text = kimi_session_listing(cwd);
+    listings.insert(cwd.to_string(), (Instant::now(), text.clone()));
+    text
 }
 
 #[derive(serde::Deserialize)]
@@ -965,18 +1168,32 @@ pub async fn anbo_find_agent_session(
     let Ok(account) = resolve_account_dir(account_dir.as_deref()) else {
         return Ok(None);
     };
+    let pids = {
+        let app = app.clone();
+        move || {
+            pty_id
+                .map(|id| {
+                    app.state::<crate::modules::pty::PtyState>()
+                        .processes_of(id)
+                })
+                .unwrap_or_default()
+        }
+    };
     tauri::async_runtime::spawn_blocking(move || match agent.as_str() {
-        "claude" => find_claude_session_in(
+        "claude" => find_claude_session_of(
             &claude_projects_in(account.as_deref()),
             &cwd,
             since_ts,
             &claimed,
+            &pids(),
         ),
-        "codex" => find_codex_session_in(
+        "codex" => find_codex_session_of(
             &codex_sessions_in(account.as_deref()),
             &cwd,
             since_ts,
             &claimed,
+            &pids(),
+            super::file_holders::of,
         ),
         "antigravity" => pty_id.and_then(|id| {
             super::antigravity_session::find(
@@ -991,7 +1208,7 @@ pub async fn anbo_find_agent_session(
                 pty_id.and_then(|id| app.state::<crate::modules::pty::PtyState>().title_of(id));
             find_opencode_session(&cwd, since_ts, &claimed, title.as_deref())
         }
-        "kimi" => find_kimi_session(&cwd, since_ts, &claimed),
+        "kimi" => find_kimi_session(&cwd, since_ts, &claimed, &pids()),
         _ => None,
     })
     .await
@@ -1032,6 +1249,97 @@ mod tests {
             strip_verbatim_prefix(r"\\?\UNC\host\share\work"),
             r"\\host\share\work"
         );
+    }
+
+    const OURS: &str = "11111111-2222-4333-8444-555555555555";
+    const THEIRS: &str = "22222222-2222-4333-8444-555555555555";
+
+    #[test]
+    fn a_codex_tab_gets_its_own_processs_session_not_the_newest_of_the_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().to_string_lossy().into_owned();
+        let sessions = home.path().join("sessions");
+        let locks = home.path().join("thread-writer-locks");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&locks).unwrap();
+        let rollout = |id: &str| {
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+            std::fs::write(
+                sessions.join(format!("rollout-{id}.jsonl")),
+                meta.to_string(),
+            )
+            .unwrap();
+        };
+        let find = |pids: &[u32], held: &[(&str, u32)]| {
+            find_codex_session_of(&sessions, &cwd, 0, &HashSet::new(), pids, |path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                Ok(held
+                    .iter()
+                    .filter(|(file, _)| name.contains(file))
+                    .map(|(_, pid)| *pid)
+                    .collect())
+            })
+        };
+        rollout(OURS);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        rollout(THEIRS);
+        let both = [(OURS, 11), (THEIRS, 22)];
+        assert_eq!(find(&[10, 11], &both).as_deref(), Some(OURS));
+        assert_eq!(find(&[20, 22], &both).as_deref(), Some(THEIRS));
+        // A third tab, no message sent yet: neither is its own.
+        assert_eq!(find(&[30, 33], &both), None);
+        // Another's that has ended is held by nobody. A Codex that holds a lock
+        // has a session of its own to come; an older one has no lock.
+        assert_eq!(find(&[30, 33], &[(OURS, 11)]).as_deref(), Some(THEIRS));
+        let third = "33333333-2222-4333-8444-555555555555";
+        std::fs::write(locks.join(format!("{third}.lock")), "").unwrap();
+        assert_eq!(find(&[30, 33], &[(OURS, 11), (third, 33)]), None);
+        // Only the shell is known (not Windows): the newest, as before.
+        assert_eq!(find(&[30], &both).as_deref(), Some(THEIRS));
+    }
+
+    #[test]
+    fn a_kimi_tab_gets_the_session_its_own_process_is_in() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = std::fs::canonicalize(home.path()).unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        let session = |id: &str, pid: u32| {
+            let id = format!("session_{id}");
+            let dir = home.path().join("sessions").join(&id);
+            std::fs::create_dir_all(dir.join("presence")).unwrap();
+            std::fs::write(dir.join(format!("presence/{pid}-{OURS}.json")), "{}").unwrap();
+            serde_json::json!({"sessionId":id,"sessionDir":dir,"workDir":strip_verbatim_prefix(&cwd)})
+                .to_string()
+        };
+        let index = [session(OURS, 11), session(THEIRS, 22), "not json".into()].join("\n");
+        std::fs::write(home.path().join("session_index.jsonl"), index).unwrap();
+        let find = |cwd: &str, since: u64, claimed: &[String], pids: &[u32]| {
+            let claimed = claimed.iter().cloned().collect();
+            kimi_session_of(home.path(), cwd, since, &claimed, pids)
+        };
+        let (ours, theirs) = (format!("session_{OURS}"), format!("session_{THEIRS}"));
+        let others =
+            |ids: &[&String]| KimiOwned::Others(ids.iter().map(|id| id.to_string()).collect());
+        assert_eq!(
+            find(&cwd, 0, &[], &[10, 11]),
+            KimiOwned::Session(ours.clone())
+        );
+        assert_eq!(
+            find(&cwd, 0, &[], &[20, 22]),
+            KimiOwned::Session(theirs.clone())
+        );
+        assert_eq!(find(&cwd, 0, &[], &[30, 33]), others(&[&ours, &theirs]));
+        // The file of a process that ended, whose pid the tab's Kimi now has.
+        assert_eq!(
+            find(&cwd, u64::MAX, &[], &[10, 11]),
+            others(&[&ours, &theirs])
+        );
+        assert_eq!(
+            find(&cwd, 0, std::slice::from_ref(&ours), &[10, 11]),
+            others(&[&theirs])
+        );
+        assert_eq!(find("/elsewhere", 0, &[], &[10, 11]), others(&[]));
+        assert_eq!(find(&cwd, 0, &[], &[10]), others(&[]));
     }
 
     #[test]
