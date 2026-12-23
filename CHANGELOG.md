@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.49.0](https://github.com/mramdann/anbo-ai/compare/v0.48.1...v0.49.0) (2026-12-23)
+
+
+### Features
+
+* **mcp:** agents outside this computer sign in, as T3 ([0539a3c](https://github.com/mramdann/anbo-ai/commit/0539a3cc148f11e2cc066ae8853003d30b1b7eb7))
+
+
+### Bug Fixes
+
+* **browser:** agents work behind the tab you are on ([a8fcba3](https://github.com/mramdann/anbo-ai/commit/a8fcba37a71df64618681ac618761bc2c27de374))
+
 ## [0.48.1](https://github.com/mramdann/anbo-ai/compare/v0.48.0...v0.48.1) (2026-12-22)
 
 
