@@ -25,6 +25,7 @@ export {
   leafForegroundProcesses,
   leafHasForegroundProcess,
   leafIdForPty,
+  makeRoomToType,
   navigateFocusedBlocks,
   ptyIdForLeaf,
   prepareTerminalAutomationSession,

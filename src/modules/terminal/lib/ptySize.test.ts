@@ -6,6 +6,7 @@ import {
   heldScale,
   holdPtySize,
   releasePtySize,
+  roomToType,
 } from "./ptySize";
 
 describe("who speaks for a shared terminal's focus", () => {
@@ -39,6 +40,19 @@ describe("a terminal behind its thread", () => {
       cols: 119,
       rows: 35,
     });
+  });
+});
+
+describe("the size a phone gave a terminal", () => {
+  it("gives way before a long message is typed", () => {
+    const long = "a message too long to be read back in it ".repeat(4);
+    expect(roomToType(21, long)).toBeNull();
+    holdPtySize(21, { cols: 17, rows: 27 });
+    expect(roomToType(21, "/clear")).toBeNull();
+    expect(roomToType(21, long)).toEqual({ cols: 80, rows: 27 });
+    holdPtySize(21, { cols: 100, rows: 30 });
+    expect(roomToType(21, long)).toBeNull();
+    releasePtySize(21);
   });
 });
 

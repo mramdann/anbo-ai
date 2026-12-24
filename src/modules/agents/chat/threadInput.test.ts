@@ -81,6 +81,7 @@ function fakeMenu(
     ptyIdForLeaf: () => null,
     spawnError: () => null,
     retryShellStart: () => false,
+    terminalUsedHere: () => {},
   });
   const prompt = () => {
     const now = terminalPromptOf(1);

@@ -18,6 +18,8 @@ export type TerminalBridge = {
   ptyIdForLeaf: (leafId: number) => number | null;
   spawnError: (leafId: number) => string | null;
   retryShellStart: (leafId: number) => boolean;
+  /** This screen sizes the terminal again, which another one may have. */
+  terminalUsedHere: (leafId: number) => void;
 };
 
 let bridge: TerminalBridge | null = null;
@@ -62,4 +64,9 @@ export function shellStartError(leafId: number): string | null {
   return error
     ? error.replace(/^(?:Error:\s*|resource_\w+:\s*)+/, "").trim()
     : null;
+}
+
+/** A message goes out from this screen: the terminal takes its size. */
+export function terminalUsedHere(leafId: number): void {
+  bridge?.terminalUsedHere(leafId);
 }

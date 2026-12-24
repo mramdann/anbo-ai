@@ -98,6 +98,16 @@ describe("terminal window restore", () => {
     );
   });
 
+  it("remembers the grid a terminal takes back from another screen", () => {
+    // Else the next fit to the size before it would not reach the PTY.
+    const take = sessionSource.slice(
+      sessionSource.indexOf("function takePtySize"),
+      sessionSource.indexOf("export function terminalUsedHere"),
+    );
+    expect(take).toContain("s.cols = slot.lastCols = slot.term.cols;");
+    expect(take).toContain("s.rows = slot.lastRows = slot.term.rows;");
+  });
+
   it("repaints a parked terminal without invalidating the shared atlas", () => {
     expect(source).toContain("scheduleRevealRepair(slot, leafId)");
     expect(source).toContain("slot.currentLeafId !== leafId || slot.parked");

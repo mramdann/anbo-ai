@@ -250,6 +250,7 @@ import {
   leafIds,
   navigateFocusedBlocks,
   type PaneBounds,
+  makeRoomToType,
   prepareTerminalAutomationSession,
   ptyIdForLeaf,
   readTerminalBuffer,
@@ -386,6 +387,10 @@ const TOAST_OFFSET = { right: `calc(${PANEL_SCREEN_WIDTH} + 24px)` };
 
 const spaceNameOf = (spaceId: string) =>
   useSpaces.getState().spaces.find((space) => space.id === spaceId)?.name;
+
+/** How long a resumed agent's CLI may take to show before its thread says
+ *  that Anbo cannot see it. */
+const RESUME_START_MS = 120_000;
 
 export default function App() {
   useEffect(() => {
@@ -1312,6 +1317,8 @@ export default function App() {
   // How often each leaf was paused: a resume still waiting for memory when its
   // space paused gives up, or it would type into the shell of the next resume.
   const leafPausesRef = useRef(new Map<number, number>());
+  // How often each leaf's agent was brought back (RESUME_START_MS).
+  const leafResumesRef = useRef(new Map<number, number>());
   useEffect(() => {
     for (const leafId of newlyColdLeaves(warmTerminalLeavesRef.current, tabs)) {
       leafPausesRef.current.set(
@@ -1543,6 +1550,8 @@ export default function App() {
         }
         resumedAgentLeavesRef.current.add(leaf.id);
         useAgentResumeStatus.getState().setStatus(leaf.id, "resuming");
+        const resumes = (leafResumesRef.current.get(leaf.id) ?? 0) + 1;
+        leafResumesRef.current.set(leaf.id, resumes);
         const delay = resumeDelay;
         resumeDelay += 4_000;
         const pausesBefore = leafPausesRef.current.get(leaf.id) ?? 0;
@@ -1644,7 +1653,16 @@ export default function App() {
             console.error(
               `[anbo] agent terminal ${leaf.id} closed before resume`,
             );
+            return;
           }
+          // Its start clears this (handleAgentStarted). A shell that does not
+          // say what runs in it, such as Command Prompt, never tells of one.
+          setTimeout(() => {
+            if (leafResumesRef.current.get(leaf.id) !== resumes) return;
+            const status = useAgentResumeStatus.getState();
+            if (!pausedSince() && status.status[leaf.id] === "resuming")
+              status.setStatus(leaf.id, "unconfirmed");
+          }, RESUME_START_MS);
         })();
       }
     }
@@ -2512,6 +2530,7 @@ export default function App() {
             discardSpawn: (tabId) => closeTabUnasked(tabId),
             lastReply: (session) =>
               invoke<string | null>("anbo_agent_last_reply", session),
+            makeRoom: makeRoomToType,
             prepare: prepareTerminalAutomationSession,
             unpreparedReason: terminalAutomationRefusal,
             subscribeInput: subscribeTerminalInput,

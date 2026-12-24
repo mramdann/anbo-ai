@@ -47,6 +47,7 @@ import {
   onPtySizeHeld,
   ptySizeTaken,
   releasePtySize,
+  roomToType,
 } from "./ptySize";
 import {
   EMPTY_PROMPT,
@@ -935,8 +936,8 @@ function takePtySize(leafId: number, s: Session): void {
   const slot = getSlotForLeaf(leafId);
   if (!slot) return;
   slot.fitAddon.fit();
-  s.cols = slot.term.cols;
-  s.rows = slot.term.rows;
+  s.cols = slot.lastCols = slot.term.cols;
+  s.rows = slot.lastRows = slot.term.rows;
   if (s.cols !== before.cols || s.rows !== before.rows) {
     void pty.resize(s.cols, s.rows);
   }
@@ -948,6 +949,36 @@ function takePtySize(leafId: number, s: Session): void {
   ) {
     sendToPty(leafId, s, "\x1b[I");
   }
+}
+
+/** This window's thread sends a message: its screen is the one used now. */
+export function terminalUsedHere(leafId: number): void {
+  const s = sessions.get(leafId);
+  if (s) takePtySize(leafId, s);
+}
+
+/** A message is about to be typed into a terminal that may have a phone's
+ *  size: it gets room for the message to be read back. */
+export function makeRoomToType(leafId: number, message: string): void {
+  const s = sessions.get(leafId);
+  const pty = s?.pty;
+  const room = pty ? roomToType(pty.id, message) : null;
+  if (!s || !pty || !room) return;
+  if (s.visibleNow) {
+    takePtySize(leafId, s);
+    return;
+  }
+  releasePtySize(pty.id);
+  s.cols = room.cols;
+  s.rows = room.rows;
+  const slot = getLiveSlotForLeaf(leafId);
+  if (slot) {
+    slot.term.resize(room.cols, room.rows);
+    slot.lastCols = room.cols;
+    slot.lastRows = room.rows;
+  }
+  void pty.resize(room.cols, room.rows);
+  ptySizeTaken(pty.id, room);
 }
 
 // Back at the computer, the terminals in view fit its panes again, not only
@@ -1971,4 +2002,5 @@ setTerminalBridge({
   ptyIdForLeaf,
   spawnError: (leafId) => sessions.get(leafId)?.spawnError ?? null,
   retryShellStart,
+  terminalUsedHere,
 });

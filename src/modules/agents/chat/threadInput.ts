@@ -1,6 +1,7 @@
 import type { ThreadAgentId } from "@/modules/terminal/lib/leafView";
 import {
   readTerminalScreen,
+  terminalUsedHere,
   writeToSession,
 } from "@/modules/terminal/lib/terminalBridge";
 import { requestTerminalAutomation } from "@/modules/terminal/lib/terminalAutomationBridge";
@@ -109,18 +110,21 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * for a quiet screen, and a working CLI's spinner never stops, so the steer
  * would only land once the turn had ended. The CLI queues what is pasted and
  * reads it at its next step.
+ *
+ * `here`: the user sends it from this window, not a page or a schedule.
  */
 export async function sendThreadMessage(
   spaceId: string,
   leafId: number,
   message: string,
-  { steer = false }: { steer?: boolean } = {},
+  { steer = false, here = true }: { steer?: boolean; here?: boolean } = {},
 ): Promise<void> {
   const remote = remoteForward();
   if (remote) {
     await remote("thread.send", [spaceId, leafId, message, { steer }]);
     return;
   }
+  if (here) terminalUsedHere(leafId);
   if (!steer && !message.includes("\n")) {
     const response = await requestTerminalAutomation("agent_send", {
       workspace: spaceId,

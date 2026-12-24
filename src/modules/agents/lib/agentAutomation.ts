@@ -93,6 +93,8 @@ type ServiceDependencies = {
    * Falls back to getBuffer. */
   getScreen?: (leafId: number) => string | null;
   prepare: (leafId: number) => boolean;
+  /** Gives a terminal of a phone's size room for the message to be typed. */
+  makeRoom?: (leafId: number, message: string) => void;
   /** Why prepare refused a leaf, such as every live terminal buffer in use. */
   unpreparedReason?: (leafId: number) => string;
   write: (leafId: number, data: string) => boolean;
@@ -290,7 +292,9 @@ export function collectWorkspaceAgents(
       .filter(
         ({ id, resume }) =>
           resume.resumeOnStart &&
-          (tab.cold || resumeStatus[id] === "resuming") &&
+          (tab.cold ||
+            resumeStatus[id] === "resuming" ||
+            resumeStatus[id] === "unconfirmed") &&
           !Object.values(sessions).some(
             (session) => session.tabId === tab.id && session.leafId === id,
           ),
@@ -1186,6 +1190,7 @@ export function createAgentAutomationService(deps: ServiceDependencies) {
       deps.prepare(leafId) ? deps.getBuffer(leafId) : null;
     const readPreparedScreen = (leafId: number) =>
       deps.prepare(leafId) ? (deps.getScreen ?? deps.getBuffer)(leafId) : null;
+    deps.makeRoom?.(current.leafId, message.message);
     if (!deps.prepare(current.leafId)) {
       const reason = deps.unpreparedReason?.(current.leafId);
       return automationError(

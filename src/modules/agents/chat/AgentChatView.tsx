@@ -4,6 +4,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useClock } from "@/lib/useClock";
 import { cn } from "@/lib/utils";
 import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
@@ -38,6 +39,7 @@ import {
   type AgentUsage,
   formatTokens,
   limitLabel,
+  currentLimits,
   usageSummary,
   useAgentUsageStore,
 } from "../lib/agentUsage";
@@ -321,7 +323,8 @@ function usageDetail(usage: AgentUsage, now: number): string {
       : "";
     lines.push(`Context: ${formatTokens(usage.contextTokens)}${share}`);
   }
-  for (const limit of usage.limits) lines.push(limitLine(limit, now));
+  for (const limit of currentLimits(usage.limits, now))
+    lines.push(limitLine(limit, now));
   return lines.join("\n");
 }
 
@@ -485,7 +488,8 @@ function ThreadHeader({
   const view =
     TOOL_VIEWS.find((entry) => entry.view === toolView) ?? TOOL_VIEWS[0];
   const usage = useAgentUsageStore((s) => s.byLeaf[leafId]);
-  const usageText = usage ? usageSummary(usage).join(" · ") : null;
+  const now = useClock(60_000);
+  const usageText = usage ? usageSummary(usage, now).join(" · ") : null;
   const modelName = useModelName(agent, model);
   const cliAndModel = [
     displayAgent(agent),
@@ -579,7 +583,7 @@ function ThreadHeader({
       {usageText ? (
         <span
           className="hidden min-w-0 cursor-default truncate text-note text-muted-foreground @[42rem]/thread:inline"
-          title={usage ? usageDetail(usage, Date.now()) : undefined}
+          title={usage ? usageDetail(usage, now) : undefined}
         >
           {usageText}
         </span>
@@ -713,6 +717,7 @@ function EmptyState({
   quiet,
   offline,
   resuming,
+  unconfirmed,
   onShowTerminal,
 }: {
   load: Load;
@@ -724,8 +729,11 @@ function EmptyState({
   offline: boolean;
   /** The agent is being brought back, which can wait for free memory. */
   resuming: boolean;
+  /** It was, and Anbo saw no start: its shell may not tell of one. */
+  unconfirmed: boolean;
   onShowTerminal: () => void;
 }) {
+  const unseen = unconfirmed && load !== "ready";
   return (
     <div className="flex flex-col items-center gap-2 py-16 text-center text-chrome text-muted-foreground">
       <AgentIcon agent={agent} size={22} />
@@ -740,13 +748,14 @@ function EmptyState({
           Bringing {name} back. Its conversation shows here once it runs; when
           several agents start at once, each waits for free memory.
         </span>
-      ) : load === "loading" ? (
+      ) : load === "loading" && !unseen ? (
         <span>Reading {name}'s conversation…</span>
-      ) : quiet ? (
+      ) : quiet || unseen ? (
         <>
           <span>
-            {name} has not answered here yet. Its terminal may say why, such as
-            a sign-in or a usage limit.
+            {unseen
+              ? `Anbo cannot see whether ${name} started. Its terminal shows it.`
+              : `${name} has not answered here yet. Its terminal may say why, such as a sign-in or a usage limit.`}
           </span>
           <button
             type="button"
@@ -903,7 +912,9 @@ export default function AgentChatView(props: Props) {
     [cwd, ranges],
   );
   // A tab whose agent was not started again, or whose agent quit.
-  const resuming = useAgentResumeStatus((s) => s.status[leafId] === "resuming");
+  const resume = useAgentResumeStatus((s) => s.status[leafId]);
+  const resuming = resume === "resuming";
+  const unconfirmed = resume === "unconfirmed" && !session;
   const [graceOver, setGraceOver] = useState(false);
   const ran = useRef(false);
   useEffect(() => {
@@ -918,7 +929,7 @@ export default function AgentChatView(props: Props) {
     );
     return () => clearTimeout(timer);
   }, [session]);
-  const offline = !session && graceOver && !resuming;
+  const offline = !session && graceOver && !resuming && !unconfirmed;
   const status = offline
     ? "Not running"
     : attention
@@ -1517,6 +1528,7 @@ export default function AgentChatView(props: Props) {
                       quiet={quiet}
                       offline={offline}
                       resuming={resuming}
+                      unconfirmed={unconfirmed}
                       onShowTerminal={showTerminal}
                     />
                   ) : null}

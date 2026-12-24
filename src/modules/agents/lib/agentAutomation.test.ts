@@ -1912,6 +1912,16 @@ describe("restored agents that have not resumed", () => {
         { 101: "resuming" },
       ),
     ).toEqual([expect.objectContaining({ status: "resuming" })]);
+    // Nor is one listed as gone whose shell never tells of a start.
+    expect(
+      collectWorkspaceAgents(
+        [restoredTab(false)],
+        {},
+        { id: "space-a", root: "C:/work/alpha" },
+        null,
+        { 101: "unconfirmed" },
+      ),
+    ).toEqual([expect.objectContaining({ status: "resuming" })]);
     // Once its CLI is back the live session speaks for it; after it exits, or
     // when its resume was refused, it is not listed.
     expect(

@@ -38,6 +38,22 @@ export function heldPtySize(ptyId: number): PtySize | null {
   return held.get(ptyId) ?? null;
 }
 
+/** A message this short can be read back in the narrowest of terminals. */
+const SHORT_MESSAGE = 60;
+
+/**
+ * The size a terminal needs before a message is typed into it, or null when
+ * the one it has will do. In the 17 columns a phone gave it, a long message
+ * cannot be read back (coveredSize) and was refused. A phone that still shows
+ * the terminal gives it its size again with the next use.
+ */
+export function roomToType(ptyId: number, message: string): PtySize | null {
+  const size = held.get(ptyId);
+  if (!size || message.length <= SHORT_MESSAGE) return null;
+  const room = coveredSize(size);
+  return room.cols === size.cols && room.rows === size.rows ? null : room;
+}
+
 /** This screen is used again: true when it had been following another. */
 export function releasePtySize(ptyId: number): boolean {
   return held.delete(ptyId);

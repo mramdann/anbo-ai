@@ -7,13 +7,16 @@ import { create } from "zustand";
  * - `resuming`: the tab was warmed and its agent is being brought back (waiting
  *   on the resource guard and/or the resume command). Cleared once the agent
  *   actually shows activity, so a healthy resume never keeps a spinner.
+ * - `unconfirmed`: the resume command went out minutes ago and no start was
+ *   seen. A shell that does not say what runs in it, such as Command Prompt,
+ *   never tells, so the agent may well be running.
  * - `failed`: the resource guard gave up (the classic "some workspaces came
  *   back as a terminal" case). Stays until the agent exits or is relaunched.
  *
  * Keyed by leaf id — the same id the resume orchestration and the tab render
  * both already work with.
  */
-export type AgentResumePhase = "resuming" | "failed";
+export type AgentResumePhase = "resuming" | "unconfirmed" | "failed";
 
 type AgentResumeStatusState = {
   status: Record<number, AgentResumePhase>;

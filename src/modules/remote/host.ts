@@ -855,7 +855,10 @@ async function thread(name: string, args: unknown[]): Promise<unknown> {
         String(args[0]),
         leafArg(args[1], leaves),
         plainText(args[2]),
-        { steer: (args[3] as { steer?: boolean })?.steer === true },
+        {
+          steer: (args[3] as { steer?: boolean })?.steer === true,
+          here: false,
+        },
       );
     case "interrupt":
       return interruptAgent(leafArg(args[0], leaves));

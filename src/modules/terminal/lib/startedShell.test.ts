@@ -67,6 +67,7 @@ it("a thread reads the reason as a sentence", () => {
     ptyIdForLeaf: () => null,
     spawnError: (leafId) => errors[leafId] ?? null,
     retryShellStart: () => false,
+    terminalUsedHere: () => {},
   });
   expect(shellStartError(1)).toBe("Not enough system memory. Retry.");
   expect(shellStartError(2)).toBe("The terminal has not started in Anbo");

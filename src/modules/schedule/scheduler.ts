@@ -371,6 +371,7 @@ export async function runTask(
         leaf,
         // Codex's /new asks where to run in a Git folder; its /clear does not.
         "/clear",
+        { here: false },
       );
       threadActions()?.followFreshSession(leaf, since);
       await delay(1_500);
@@ -379,7 +380,10 @@ export async function runTask(
     update({ note: undefined });
     // This run's own toast names the task and its reply.
     releaseToast = hushAgentToast(leaf);
-    await sendThreadMessage(space.id, leaf, task.prompt, { steer });
+    await sendThreadMessage(space.id, leaf, task.prompt, {
+      steer,
+      here: false,
+    });
     const turn = await watchTurn(leaf, steer);
 
     const ran = actions.leafSession(leaf);
