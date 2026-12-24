@@ -5,11 +5,11 @@
 
 ### Bug Fixes
 
-* **mcp:** an agent opened while the computer stalls gets the right port ([bb7b0f1](https://github.com/mramdann/anbo-ai/commit/bb7b0f1f8656172b5c66987ee0ca8301aeaa40b1))
-* **remote:** a revoked device cannot come back after a restart ([bee4bab](https://github.com/mramdann/anbo-ai/commit/bee4bab49164cb7b2a04f0c8211b6d2a01ef49d8))
-* **remote:** the web page keeps its own zoom and view, and alerts end ([8b40e92](https://github.com/mramdann/anbo-ai/commit/8b40e928d14c2ad650850e0409b857fe7e37f8f3))
-* **threads:** a starting tab no longer takes another tab's conversation ([320ab5b](https://github.com/mramdann/anbo-ai/commit/320ab5b2e223549f0e2550351cc1e6dd749753da))
-* **threads:** a thread fills as its agent begins to work ([434e4e0](https://github.com/mramdann/anbo-ai/commit/434e4e03048f5af5ebc72dc0670875fa16ca2eaf))
+* **threads:** a thread fills as soon as its agent begins to work, also when your first message comes long after the agent was opened. Before, it said "No messages yet" until the agent was done ([434e4e0](https://github.com/mramdann/anbo-ai/commit/434e4e03048f5af5ebc72dc0670875fa16ca2eaf))
+* **threads:** on Windows, agents of the same kind in one folder no longer get each other's conversation, also after a workspace comes back or you clear one of them ([320ab5b](https://github.com/mramdann/anbo-ai/commit/320ab5b2e223549f0e2550351cc1e6dd749753da))
+* **remote:** the web page has its own zoom and its own Code or Threads, so changing them there no longer changes Anbo on the computer. Alerts about agents end after 30 seconds, also while the page is in the background, and as soon as you open the agent ([8b40e92](https://github.com/mramdann/anbo-ai/commit/8b40e928d14c2ad650850e0409b857fe7e37f8f3))
+* **remote:** a paired device you removed cannot come back after a restart ([bee4bab](https://github.com/mramdann/anbo-ai/commit/bee4bab49164cb7b2a04f0c8211b6d2a01ef49d8))
+* **mcp:** an agent opened while the computer stalls gets the right address for Anbo's tools ([bb7b0f1](https://github.com/mramdann/anbo-ai/commit/bb7b0f1f8656172b5c66987ee0ca8301aeaa40b1))
 
 ## [0.49.0](https://github.com/mramdann/anbo-ai/compare/v0.48.1...v0.49.0) (2026-12-23)
 
