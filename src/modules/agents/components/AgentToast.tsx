@@ -11,8 +11,21 @@ type AgentToastArgs = {
   workspace?: string;
   /** The alert sound picked in Settings; the default chirp when absent. */
   sound?: AttentionSoundId;
+  /** The agent's pane: one alert each, until endAgentToast. */
+  leafId?: number;
   onActivate: () => void;
 };
+
+const TOAST_MS = 30_000;
+const shown = new Map<number, string | number>();
+
+/** The agent works again or came into view: its alert has nothing to say. */
+export function endAgentToast(leafId: number): void {
+  const id = shown.get(leafId);
+  if (id === undefined) return;
+  shown.delete(leafId);
+  toast.dismiss(id);
+}
 
 export function showAgentToast({
   agent,
@@ -20,6 +33,7 @@ export function showAgentToast({
   body,
   workspace,
   sound,
+  leafId,
   onActivate,
 }: AgentToastArgs) {
   const hint = shortcutLabel("agent.focusAttention");
@@ -29,7 +43,8 @@ export function showAgentToast({
   void import("../lib/attentionSoundPlayer")
     .then(({ playAttentionSound }) => playAttentionSound(sound))
     .catch(() => {});
-  toast(title, {
+  if (leafId) endAgentToast(leafId);
+  const id = toast(title, {
     description: detail ? (
       hint ? (
         <span className="flex items-center gap-1.5">
@@ -45,10 +60,7 @@ export function showAgentToast({
     icon: <AgentIcon agent={agent} size={18} />,
     action: {
       label: "Open",
-      onClick: (event) => {
-        event?.preventDefault?.();
-        onActivate();
-      },
+      onClick: () => onActivate(),
     },
     // The alert stands for thirty seconds, and Open jumps to the agent, so
     // without this there is no way to put the alert away and stay put.
@@ -62,6 +74,10 @@ export function showAgentToast({
       "--toast-close-button-end": "0",
       "--toast-close-button-transform": "translate(35%, -35%)",
     } as React.CSSProperties,
-    duration: 30_000,
+    duration: TOAST_MS,
   });
+  if (leafId) shown.set(leafId, id);
+  // Sonner's countdown stops while a page is in the background, so a paired
+  // page the user came back to stood full of old alerts (round 205).
+  if (__ANBO_REMOTE__) setTimeout(() => toast.dismiss(id), TOAST_MS);
 }

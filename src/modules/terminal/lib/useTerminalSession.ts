@@ -947,6 +947,14 @@ function takePtySize(leafId: number, s: Session): void {
   }
 }
 
+// Back at the computer, the terminals in view fit its panes again, not only
+// the one pressed: a page made small had left them small here (round 205).
+if (!__ANBO_REMOTE__ && typeof window !== "undefined") {
+  window.addEventListener("focus", () => {
+    for (const [leafId, s] of sessions) takePtySize(leafId, s);
+  });
+}
+
 onPtySizeHeld((ptyId) => {
   const leafId = leafIdForPty(ptyId);
   const size = heldPtySize(ptyId);

@@ -96,3 +96,10 @@ export const SHARED_STORE_FILES: ReadonlySet<string> = new Set([
   "anbo-ai-agents.json",
   "anbo-ai-snippets.json",
 ]);
+
+/** The settings each screen has for itself, though their file is shared: a
+ *  page that zoomed or went to Threads did so on the computer too (r205). */
+export const SCREEN_SETTINGS: ReadonlySet<unknown> = new Set([
+  "agentView",
+  "zoomLevel",
+]);

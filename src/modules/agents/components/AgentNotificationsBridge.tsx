@@ -32,6 +32,7 @@ import type { AgentSession, AgentSignal } from "../lib/types";
 import { useWindowFocus } from "../lib/useWindowFocus";
 import { useAgentStore } from "../store/agentStore";
 import { useManagedAgentsStore } from "../store/managedAgentsStore";
+import { endAgentToast } from "./AgentToast";
 
 /** A turn the status observer could not end as usual goes to Anbo's log. */
 const noteAgentTurn = (message: string) => {
@@ -214,6 +215,21 @@ function handleLifecycleSignal(
   }
 }
 
+/** An agent that works again, or that the user came to see, needs no alert. */
+function useAgentToastEnds(focused: boolean, activeId: number): void {
+  useEffect(() => {
+    const end = () => {
+      for (const s of Object.values(useAgentStore.getState().sessions)) {
+        if (s.phase === "working" || (focused && s.tabId === activeId)) {
+          endAgentToast(s.leafId);
+        }
+      }
+    };
+    end();
+    return useAgentStore.subscribe(end);
+  }, [focused, activeId]);
+}
+
 /**
  * The alerts of a paired device's page. Anbo's window watches the agents and
  * sends what it saw; the page only says when one finished or asks.
@@ -222,6 +238,7 @@ export function MirroredAgentAlerts(props: Omit<AlertCtx, "focused">) {
   const ctx = { ...props, focused: useWindowFocus() };
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
+  useAgentToastEnds(ctx.focused, ctx.activeId);
   useEffect(() => prepareAttentionSound(), []);
   useEffect(
     () =>
@@ -259,6 +276,7 @@ export function AgentNotificationsBridge({
 }) {
   useKeepAwake();
   const focused = useWindowFocus();
+  useAgentToastEnds(focused, activeId);
   const observerRef = useRef(new AgentScreenObserver({ note: noteAgentTurn }));
   const browserRef = useRef(new BrowserTurnObserver());
   const codexRef = useRef<CodexTurnWatch | null>(null);

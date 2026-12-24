@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { toast, shortcutLabel, playAttentionSound } = vi.hoisted(() => ({
-  toast: vi.fn(),
+  toast: Object.assign(vi.fn(), { dismiss: vi.fn() }),
   shortcutLabel: vi.fn(() => "Ctrl+Shift+A"),
   playAttentionSound: vi.fn(),
 }));
@@ -11,7 +11,7 @@ vi.mock("@/modules/shortcuts", () => ({ shortcutLabel }));
 vi.mock("../lib/attentionSoundPlayer", () => ({ playAttentionSound }));
 
 import { renderToStaticMarkup } from "react-dom/server";
-import { showAgentToast } from "./AgentToast";
+import { endAgentToast, showAgentToast } from "./AgentToast";
 
 describe("showAgentToast", () => {
   beforeEach(() => {
@@ -88,7 +88,29 @@ describe("showAgentToast", () => {
     expect(onActivate).not.toHaveBeenCalled();
   });
 
-  it("invokes onActivate and prevents default when action is clicked", () => {
+  it("ends an agent's alert once, and its old one when a new one comes", () => {
+    const alert = (id: string, leafId?: number) => {
+      toast.mockReturnValueOnce(id);
+      showAgentToast({
+        agent: "claude",
+        title: id,
+        leafId,
+        onActivate: vi.fn(),
+      });
+    };
+    alert("asks", 7);
+    alert("other agent", 8);
+    alert("no pane");
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    alert("finished", 7);
+    expect(toast.dismiss.mock.calls).toEqual([["asks"]]);
+    endAgentToast(7);
+    endAgentToast(7);
+    endAgentToast(9);
+    expect(toast.dismiss.mock.calls).toEqual([["asks"], ["finished"]]);
+  });
+
+  it("opens the agent and lets the alert close", () => {
     const onActivate = vi.fn();
     showAgentToast({
       agent: "claude",
@@ -100,7 +122,7 @@ describe("showAgentToast", () => {
     expect(action?.label).toBe("Open");
     const preventDefault = vi.fn();
     action?.onClick?.({ preventDefault } as unknown as React.MouseEvent);
-    expect(preventDefault).toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
     expect(onActivate).toHaveBeenCalledTimes(1);
   });
 });

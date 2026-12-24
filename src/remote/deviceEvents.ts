@@ -4,7 +4,11 @@
  * in the page, except the few changes the computer has to hear as well (a
  * setting, a key, a theme): those go to Anbo, whose echo reaches the page.
  */
-import { remoteEventDenied, SHARED_EMITS } from "@/modules/remote/commands";
+import {
+  remoteEventDenied,
+  SCREEN_SETTINGS,
+  SHARED_EMITS,
+} from "@/modules/remote/commands";
 import { call } from "./connection";
 
 type Listener = { event: string; handler: number };
@@ -22,6 +26,14 @@ function hostHears(event: string): boolean {
   return !remoteEventDenied(event);
 }
 
+/** Whether an event tells of a setting each screen has for itself. */
+function ofThisScreen(event: string, payload: unknown): boolean {
+  return (
+    event === "anbo://prefs-changed" &&
+    SCREEN_SETTINGS.has((payload as { key?: unknown } | null)?.key)
+  );
+}
+
 function deliverLocal(event: string, payload: unknown): void {
   for (const [id, listener] of listeners) {
     if (listener.event !== event) continue;
@@ -32,7 +44,7 @@ function deliverLocal(event: string, payload: unknown): void {
 /** An event Anbo heard for one of this page's listeners. */
 export function deliverEvent(id: number, event: string, payload: unknown) {
   const listener = listeners.get(id);
-  if (!listener) return;
+  if (!listener || ofThisScreen(event, payload)) return;
   run(listener.handler, { event, id, payload });
 }
 
@@ -73,7 +85,7 @@ export function eventCall(
     }
     case "emit":
     case "emit_to":
-      if (SHARED_EMITS.has(event)) {
+      if (SHARED_EMITS.has(event) && !ofThisScreen(event, args.payload)) {
         // Anbo's echo of it reaches this page's own listeners.
         void call("event.emit", { event, payload: args.payload }).catch(
           () => {},

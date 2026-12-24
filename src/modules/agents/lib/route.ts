@@ -79,6 +79,7 @@ export function routeAgentNotification({
         body,
         workspace,
         sound: preferences.agentAttentionSound,
+        leafId,
         onActivate,
       });
     }

@@ -6,13 +6,14 @@
  * (settings, themes, the AI panel's agents) are Anbo's, and the list of
  * workspaces is the computer's: a change to it is made in Anbo.
  */
-import { SHARED_STORE_FILES } from "@/modules/remote/commands";
+import { SCREEN_SETTINGS, SHARED_STORE_FILES } from "@/modules/remote/commands";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import { call } from "./connection";
 
 const PREFIX = "anbo-remote-store:";
 const SPACES_FILE = "anbo-spaces.json";
 const SPACES_KEY = "spaces";
+const SETTINGS_FILE = "anbo-settings.json";
 /** A workspace's saved tabs, in the workspaces file. */
 const TABS_PREFIX = "state:";
 
@@ -95,6 +96,19 @@ function forward(command: string, args: Record<string, unknown>) {
   return call("invoke", { cmd: `plugin:store|${command}`, args });
 }
 
+/** The computer's settings with this page's own over them. A page starts with
+ *  the computer's, and a change there is none of the page's after that. */
+function withOwnSettings(entries: [string, unknown][]): [string, unknown][] {
+  const own = localFile(SETTINGS_FILE);
+  const all = new Map(entries);
+  for (const key of SCREEN_SETTINGS as ReadonlySet<string>) {
+    if (!own.data.has(key)) own.data.set(key, all.get(key) ?? null);
+    all.set(key, own.data.get(key));
+  }
+  persist(own);
+  return [...all];
+}
+
 async function open(path: unknown, options: unknown): Promise<number> {
   const name = baseName(path);
   const rid = nextRid++;
@@ -118,7 +132,17 @@ export async function storeCall(
   const file = byRid.get(Number(args.rid));
   if (!file) throw new Error("That store is closed");
   if (file.kind === "shared") {
-    return forward(command, { ...args, rid: file.hostRid });
+    const settings = file.name === SETTINGS_FILE;
+    if (settings && command === "set" && SCREEN_SETTINGS.has(args.key)) {
+      const own = localFile(SETTINGS_FILE);
+      own.data.set(String(args.key), args.value);
+      persist(own);
+      return null;
+    }
+    const answer = await forward(command, { ...args, rid: file.hostRid });
+    return settings && command === "entries"
+      ? withOwnSettings(answer as [string, unknown][])
+      : answer;
   }
   const key = typeof args.key === "string" ? args.key : "";
   switch (command) {
