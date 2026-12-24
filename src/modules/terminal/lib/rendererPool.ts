@@ -176,6 +176,24 @@ function canFitTerminal(container: HTMLElement): boolean {
   );
 }
 
+/** Whether a terminal's pane can be measured. */
+export function canFitSlot(slot: Slot): boolean {
+  const pane = slot.host.parentElement;
+  return !!pane && canFitTerminal(pane);
+}
+
+/** Whether its pane is one a prompt can be read in. A minimized window is
+ *  about 160 by 28 pixels, and a pane laid out in it would be too. */
+export function slotPaneIsReadable(slot: Slot): boolean {
+  const pane = slot.host.parentElement;
+  return (
+    canFitSlot(slot) &&
+    !!pane &&
+    pane.clientWidth >= 160 &&
+    pane.clientHeight >= 100
+  );
+}
+
 function restoreVisibleSlotsAfterWindowRestore(): void {
   refitVisibleSlots(true);
 }

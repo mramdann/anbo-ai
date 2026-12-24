@@ -72,6 +72,7 @@ import {
   applyScrollback,
   applyTerminalFont,
   applyWebglPreference,
+  canFitSlot,
   configureRendererPool,
   currentLiveBufferLimit,
   discardRetainedSlot,
@@ -90,6 +91,7 @@ import {
   refreshLeafSlot,
   releaseSlot,
   setSlotFocused,
+  slotPaneIsReadable,
   writeSlot,
 } from "./rendererPool";
 import { markChoice } from "./markChoice";
@@ -932,9 +934,10 @@ function takePtySize(leafId: number, s: Session): void {
   const pty = s.pty;
   if (!pty || !s.visibleNow) return;
   const before = heldPtySize(pty.id);
-  if (!before || !releasePtySize(pty.id)) return;
   const slot = getSlotForLeaf(leafId);
-  if (!slot) return;
+  // A pane that cannot be measured would give the PTY one row.
+  if (!before || (slot && !canFitSlot(slot))) return;
+  if (!releasePtySize(pty.id) || !slot) return;
   slot.fitAddon.fit();
   s.cols = slot.lastCols = slot.term.cols;
   s.rows = slot.lastRows = slot.term.rows;
@@ -964,7 +967,9 @@ export function makeRoomToType(leafId: number, message: string): void {
   const pty = s?.pty;
   const room = pty ? roomToType(pty.id, message) : null;
   if (!s || !pty || !room) return;
-  if (s.visibleNow) {
+  const shown = s.visibleNow ? getSlotForLeaf(leafId) : null;
+  // The tab in front, unless Anbo is minimized.
+  if (shown && slotPaneIsReadable(shown)) {
     takePtySize(leafId, s);
     return;
   }

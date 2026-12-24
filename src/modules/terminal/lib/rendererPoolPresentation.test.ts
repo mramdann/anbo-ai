@@ -108,6 +108,23 @@ describe("terminal window restore", () => {
     expect(take).toContain("s.rows = slot.lastRows = slot.term.rows;");
   });
 
+  it("never gives a PTY the size of a pane it cannot measure", () => {
+    // Anbo minimized: a fit there is a few columns by one row.
+    const take = sessionSource.slice(
+      sessionSource.indexOf("function takePtySize"),
+      sessionSource.indexOf("export function terminalUsedHere"),
+    );
+    expect(take.indexOf("!canFitSlot(slot)")).toBeGreaterThan(0);
+    expect(take.indexOf("!canFitSlot(slot)")).toBeLessThan(
+      take.indexOf("releasePtySize("),
+    );
+    const room = sessionSource.slice(
+      sessionSource.indexOf("export function makeRoomToType"),
+      sessionSource.indexOf("void pty.resize(room.cols, room.rows);"),
+    );
+    expect(room).toContain("shown && slotPaneIsReadable(shown)");
+  });
+
   it("repaints a parked terminal without invalidating the shared atlas", () => {
     expect(source).toContain("scheduleRevealRepair(slot, leafId)");
     expect(source).toContain("slot.currentLeafId !== leafId || slot.parked");
