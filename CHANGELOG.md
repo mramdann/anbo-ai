@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.50.0](https://github.com/mramdann/anbo-ai/compare/v0.49.1...v0.50.0) (2026-12-24)
+
+
+### Features
+
+* **usage:** agent usage is one dialog, as in T3 Code ([27e66ac](https://github.com/mramdann/anbo-ai/commit/27e66ac6e0eda6c522778d751b9c4069b73e2b0e))
+
+
+### Bug Fixes
+
+* **threads:** a long message from a narrow window reaches the agent ([df2e290](https://github.com/mramdann/anbo-ai/commit/df2e290f4f539efd5f7bbf0fcdeb0fc9944e015d))
+* **threads:** a long message goes through after a phone used the terminal ([f4bcc16](https://github.com/mramdann/anbo-ai/commit/f4bcc16cf392e59d8efcaafb2f202acf51d2ec7f))
+* **threads:** line breaks hold beside HTML, comments and players ([b090803](https://github.com/mramdann/anbo-ai/commit/b090803cf78d96396edbde99ac068cee27dc5e35))
+* **threads:** lines stay lines, and a waiting agent says so ([3fddc2f](https://github.com/mramdann/anbo-ai/commit/3fddc2f83cc1ec48d569a95200592e7c9f7d112b))
+* **threads:** links and pictures in raw HTML blocks stay ([d015ba5](https://github.com/mramdann/anbo-ai/commit/d015ba52223aa0b22520cb56bb9b51c76df1cb66))
+* **threads:** no terminal takes the size of a pane that cannot be measured ([753cb4c](https://github.com/mramdann/anbo-ai/commit/753cb4c4d9d730d1d9d93825dd92cc91a272cff7))
+* **usage:** limits by account, with the clock, for every CLI ([1d23e09](https://github.com/mramdann/anbo-ai/commit/1d23e09243fc93fabdf1c28956d2193d562dbaba))
+
 ## [0.49.1](https://github.com/mramdann/anbo-ai/compare/v0.49.0...v0.49.1) (2026-12-24)
 
 
