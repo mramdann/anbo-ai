@@ -5,6 +5,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useClock } from "@/lib/useClock";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { Coins01Icon } from "@hugeicons/core-free-icons";
@@ -32,6 +33,7 @@ import {
   type UsageHistoryProgress,
 } from "../lib/agentUsageHistory";
 import { displayAgent } from "../lib/format";
+import type { CustomCliAgent } from "../lib/launcher";
 
 const RANGES = [7, 30, 90] as const;
 type Range = (typeof RANGES)[number];
@@ -198,10 +200,26 @@ function LimitRow({ limit, now }: { limit: PlanLimit; now: number }) {
   );
 }
 
-/** Each CLI's plan limits, from the agents that are open. */
+/** The account a card is of, when it is not the CLI's own: the launchers that
+ *  use its folder, or the folder. */
+function accountName(
+  accountDir: string | null,
+  launchers: CustomCliAgent[],
+): string | null {
+  if (!accountDir) return null;
+  const own = launchers.filter((entry) => entry.accountDir === accountDir);
+  return (
+    own.map((entry) => entry.name).join(", ") ||
+    accountDir.split(/[\\/]/).filter(Boolean).pop() ||
+    accountDir
+  );
+}
+
+/** Each account's plan limits, from the agents that are open. */
 function LimitsBody() {
   const byLeaf = useAgentUsageStore((s) => s.byLeaf);
-  const now = Date.now();
+  const launchers = usePreferencesStore((s) => s.customCliAgents);
+  const now = useClock(30_000);
   const plans = planUsageByAgent(Object.values(byLeaf), now);
   if (plans.length === 0)
     return (
@@ -214,12 +232,17 @@ function LimitsBody() {
     <div className="flex min-h-0 flex-col gap-2 overflow-y-auto panel-scrollbar">
       {plans.map((plan) => (
         <section
-          key={plan.agent}
+          key={`${plan.agent} ${plan.accountDir ?? ""}`}
           className="rounded-md border border-border/60 bg-card px-3 py-2.5 text-[12px]"
         >
           <h3 className="mb-1.5 flex items-center gap-1.5">
             <AgentIcon agent={plan.agent} size={14} className="shrink-0" />
             <span className="font-medium">{displayAgent(plan.agent)}</span>
+            {plan.accountDir ? (
+              <span className="min-w-0 truncate" title={plan.accountDir}>
+                {accountName(plan.accountDir, launchers)}
+              </span>
+            ) : null}
             {plan.plan ? (
               <span className="text-muted-foreground">{plan.plan}</span>
             ) : null}
@@ -237,7 +260,7 @@ function LimitsBody() {
           <div className="grid grid-cols-[minmax(0,9rem)_minmax(3rem,1fr)_auto] gap-x-3 gap-y-1.5">
             {plan.limits.map((limit) => (
               <LimitRow
-                key={limit.label ?? limit.windowMinutes}
+                key={`${limit.label ?? limit.windowMinutes} ${limit.resetsAt} ${limit.usedPercent}`}
                 limit={limit}
                 now={now}
               />
@@ -265,7 +288,12 @@ function HistoryBody({
     [customAgents],
   );
   const accountKey = accountDirs.join("\n");
-  const [history, setHistory] = useState<UsageHistory | null>(null);
+  const [read, setRead] = useState<{
+    days: Range;
+    history: UsageHistory;
+  } | null>(null);
+  // A shorter period read before holds only a part of a longer one.
+  const history = read && read.days >= range ? read.history : null;
   const [progress, setProgress] = useState<UsageHistoryProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -283,7 +311,7 @@ function HistoryBody({
       onProgress: channel,
     })
       .then((value) => {
-        if (current) setHistory(value);
+        if (current) setRead({ days: range, history: value });
       })
       .catch((reason) => {
         if (current) setError(String(reason));

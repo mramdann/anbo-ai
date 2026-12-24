@@ -46,6 +46,8 @@ export type AgentUsage = {
   costUsd?: number | null;
   /** The CLI it is of, which Anbo's watch adds. */
   agent?: string;
+  /** The account folder it runs with, null for the CLI's own. */
+  accountDir?: string | null;
 };
 
 type AgentUsageState = {
@@ -183,9 +185,20 @@ export function limitTimeLeft(limit: PlanLimit, now: number): number | null {
   return Math.max(0, Math.min(1, left)) * 100;
 }
 
-/** One CLI's plan limits, as the session that read them last has them. */
+/** The limits as they stand at `now`: a window that has reset since it was
+ *  read counts as unused until it is read again. */
+export function currentLimits(limits: PlanLimit[], now: number): PlanLimit[] {
+  return limits.map((limit) =>
+    limit.resetsAt !== null && limit.resetsAt * 1000 <= now
+      ? { ...limit, usedPercent: 0, resetsAt: null }
+      : limit,
+  );
+}
+
+/** One account's plan limits, as the session that read them last has them. */
 export type PlanUsage = {
   agent: string;
+  accountDir: string | null;
   plan: string | null;
   limits: PlanLimit[];
   /** When they were read, Unix milliseconds. */
@@ -193,10 +206,9 @@ export type PlanUsage = {
 };
 
 /**
- * The plan limits of each CLI with a session open, the shortest window
- * first. A plan's limits are its account's, the same in each session, so the
- * newest read stands for all; a window that has reset since counts as
- * unused until it is read again.
+ * The plan limits of each CLI's accounts with a session open, the shortest
+ * window first. A plan's limits are its account's, the same in each session,
+ * so the newest read stands for all.
  */
 export function planUsageByAgent(
   usages: AgentUsage[],
@@ -205,23 +217,21 @@ export function planUsageByAgent(
   const newest = new Map<string, AgentUsage>();
   for (const usage of usages) {
     if (!usage.agent || usage.limits.length === 0) continue;
-    const seen = newest.get(usage.agent);
+    const account = `${usage.agent}\n${usage.accountDir ?? ""}`;
+    const seen = newest.get(account);
     if (!seen || (usage.limitsAt ?? 0) > (seen.limitsAt ?? 0))
-      newest.set(usage.agent, usage);
+      newest.set(account, usage);
   }
   return [...newest.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([agent, usage]) => ({
-      agent,
+    .map(([, usage]) => ({
+      agent: usage.agent ?? "",
+      accountDir: usage.accountDir ?? null,
       plan: usage.plan,
       at: usage.limitsAt,
-      limits: [...usage.limits]
-        .sort((a, b) => a.windowMinutes - b.windowMinutes)
-        .map((limit) =>
-          limit.resetsAt !== null && limit.resetsAt * 1000 <= now
-            ? { ...limit, usedPercent: 0, resetsAt: null }
-            : limit,
-        ),
+      limits: currentLimits(usage.limits, now).sort(
+        (a, b) => a.windowMinutes - b.windowMinutes,
+      ),
     }));
 }
 
@@ -230,14 +240,14 @@ export function planUsageByAgent(
  * context now, the cost at API prices, and the plan limit
  * closest to running out. Empty when nothing has been counted yet.
  */
-export function usageSummary(usage: AgentUsage): string[] {
+export function usageSummary(usage: AgentUsage, now = Date.now()): string[] {
   const used = usage.models.reduce(
     (sum, entry) => sum + totalTokens(entry.tokens),
     0,
   );
   if (used === 0 && usage.limits.length === 0) return [];
   const cost = usageCost(usage);
-  const tightest = usage.limits.reduce<PlanLimit | null>(
+  const tightest = currentLimits(usage.limits, now).reduce<PlanLimit | null>(
     (worst, limit) =>
       worst === null || limit.usedPercent > worst.usedPercent ? limit : worst,
     null,

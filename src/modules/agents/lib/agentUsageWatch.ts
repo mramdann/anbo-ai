@@ -2,11 +2,7 @@ import type { Tab } from "@/modules/tabs";
 import { ptyIdForLeaf } from "@/modules/terminal";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { type AgentUsage, useAgentUsageStore } from "./agentUsage";
-import { collectAgentResumeLeaves } from "./resume";
-
-/** CLIs whose usage Anbo reads: from the transcript (Claude, Codex) or from
- *  the session's database (OpenCode, Antigravity). */
-const READABLE = new Set(["claude", "codex", "opencode", "antigravity"]);
+import { collectAgentResumeLeaves, USAGE_AGENTS } from "./resume";
 
 /** How long to wait before looking again at a leaf that could not be watched. */
 const RETRY_MS = 3000;
@@ -69,7 +65,7 @@ export class AgentUsageWatch {
         const sessionId = leaf.resume.sessionId;
         const ptyId = ptyIdForLeaf(leaf.id);
         const cwd = leaf.cwd ?? tab.cwd;
-        if (!READABLE.has(agent) || !sessionId || !cwd) continue;
+        if (!USAGE_AGENTS.has(agent) || !sessionId || !cwd) continue;
         if (ptyId === null) {
           this.scheduleRetry(leaf.id, true);
           continue;
@@ -84,7 +80,9 @@ export class AgentUsageWatch {
         const channel = new Channel<AgentUsage>();
         channel.onmessage = (usage) => {
           if (this.entries.get(leaf.id)?.key === key)
-            useAgentUsageStore.getState().set(leaf.id, { ...usage, agent });
+            useAgentUsageStore
+              .getState()
+              .set(leaf.id, { ...usage, agent, accountDir });
         };
         void invoke("anbo_watch_agent_usage", {
           key,

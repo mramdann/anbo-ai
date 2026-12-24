@@ -279,6 +279,29 @@ describe("plan usage by agent", () => {
     expect(limitTimeLeft(limit(0, 75), now)).toBeNull();
   });
 
+  it("keeps two accounts of one CLI apart", () => {
+    const plans = planUsageByAgent(
+      [
+        at("claude", 5, 10),
+        { ...at("claude", 9, 60), accountDir: "C:/u/.claude-work" },
+        { ...at("claude", 7, 40), accountDir: "C:/u/.claude-work" },
+      ],
+      now,
+    );
+    expect(
+      plans.map((p) => [p.accountDir, p.at, p.limits[0].usedPercent]),
+    ).toEqual([
+      [null, 5, 10],
+      ["C:/u/.claude-work", 9, 60],
+    ]);
+  });
+
+  it("leaves a window that has reset out of the header's tightest limit", () => {
+    const read = at("claude", 1, 90, -60);
+    expect(usageSummary(read, now).slice(-1)[0]).toBe("7d 55% left");
+    expect(usageSummary(read, now - 120_000).slice(-1)[0]).toBe("5h 10% left");
+  });
+
   it("counts a window that has reset since as unused", () => {
     const [plan] = planUsageByAgent([at("claude", 1, 80, -60)], now);
     expect(plan.limits[0]).toEqual({

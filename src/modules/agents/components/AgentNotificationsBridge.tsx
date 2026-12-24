@@ -23,6 +23,7 @@ import { BrowserTurnObserver } from "../lib/browserTurnObserver";
 import { codexTurnEvidence } from "../lib/codexTurnEvidence";
 import type { AgentCheckpointWatch } from "../lib/agentCheckpointWatch";
 import type { AgentUsageWatch } from "../lib/agentUsageWatch";
+import { USAGE_AGENTS } from "../lib/resume";
 import type { CodexTurnWatch } from "../lib/codexTurnWatch";
 import { displayAgentInstance, formatAgentDuration } from "../lib/format";
 import { maybeTriggerManagedReview } from "../lib/review";
@@ -59,14 +60,20 @@ type Ctx = AlertCtx & {
   onExit: Exit;
 };
 
-/** A restored Claude or Codex leaf whose session is known: worth a usage watch. */
-function hasReadableResume(tab: Tab): boolean {
+/** CLIs whose turns get a checkpoint. */
+const CHECKPOINT_AGENTS: ReadonlySet<string> = new Set(["claude", "codex"]);
+
+/** One of `agents` runs, or a restored leaf of one knows its session. */
+const hasAgentOf = (agents: ReadonlySet<string>, tabs: Tab[]) =>
+  Object.values(useAgentStore.getState().sessions).some((s) =>
+    agents.has(s.agent),
+  ) || tabs.some((tab) => hasResumeOf(agents, tab));
+
+function hasResumeOf(agents: ReadonlySet<string>, tab: Tab): boolean {
   if (tab.kind !== "terminal" || tab.private) return false;
   const walk = (node: typeof tab.paneTree): boolean =>
     node.kind === "leaf"
-      ? !!node.agentResume?.sessionId &&
-        (node.agentResume.agent === "claude" ||
-          node.agentResume.agent === "codex")
+      ? !!node.agentResume?.sessionId && agents.has(node.agentResume.agent)
       : node.children.some(walk);
   return walk(tab.paneTree);
 }
@@ -326,25 +333,25 @@ export function AgentNotificationsBridge({
       alive = false;
     };
   }, [tabs]);
-  // Usage meters: one transcript watch per Claude or Codex leaf whose
-  // session is known; turn checkpoints for the same agents. The modules load
-  // with the first such agent.
+  // Usage: one watch per leaf whose CLI Anbo can read and whose session is
+  // known; turn checkpoints for Claude and Codex. Each module loads with the
+  // first agent it is for.
   useEffect(() => {
     let alive = true;
     checkpointRef.current?.sync(tabs);
     if (usageRef.current) usageRef.current.sync(tabs);
-    else if (
-      isTauri() &&
-      (Object.values(useAgentStore.getState().sessions).some(
-        (s) => s.agent === "claude" || s.agent === "codex",
-      ) ||
-        tabs.some(hasReadableResume))
-    ) {
+    else if (isTauri() && hasAgentOf(USAGE_AGENTS, tabs)) {
       void import("../lib/agentUsageWatch").then(({ AgentUsageWatch }) => {
         if (!alive) return;
         usageRef.current ??= new AgentUsageWatch();
         usageRef.current.sync(ctxRef.current.tabs);
       });
+    }
+    if (
+      !checkpointRef.current &&
+      isTauri() &&
+      hasAgentOf(CHECKPOINT_AGENTS, tabs)
+    ) {
       void import("../lib/agentCheckpointWatch").then(
         ({ AgentCheckpointWatch }) => {
           if (!alive) return;

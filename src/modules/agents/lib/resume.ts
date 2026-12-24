@@ -9,12 +9,7 @@ import {
 } from "./launcher";
 
 export type ResumableAgentId =
-  | "claude"
-  | "codex"
-  | "antigravity"
-  | "pi"
-  | "opencode"
-  | "kimi";
+  "claude" | "codex" | "antigravity" | "pi" | "opencode" | "kimi";
 
 export type PersistedAgentResume = {
   agent: ResumableAgentId;
@@ -388,6 +383,15 @@ export function isUnverifiedAgentResume(resume: PersistedAgentResume): boolean {
     resume.sessionBinding !== "explicit"
   );
 }
+
+/** CLIs whose usage Anbo reads: from the transcript (Claude, Codex) or from
+ *  the session's database (OpenCode, Antigravity). */
+export const USAGE_AGENTS: ReadonlySet<string> = new Set([
+  "claude",
+  "codex",
+  "opencode",
+  "antigravity",
+]);
 
 export function collectAgentResumeLeaves(tree: PaneNode): AgentResumeLeaf[] {
   if (tree.kind === "leaf") {
