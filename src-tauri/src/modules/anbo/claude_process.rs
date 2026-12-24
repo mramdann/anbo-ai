@@ -29,11 +29,11 @@ struct Record {
 pub(super) enum Owned {
     /// The session of the tab's own Claude.
     Session(String),
-    /// The tab's Claude has written nothing under the session it names. These
-    /// are the sessions of the other processes: none of them is the tab's.
-    NotYet(HashSet<String>),
-    /// Nothing on record for the tab's processes: an older Claude, or a system
-    /// where only the tab's shell is known.
+    /// The tab's Claude has written nothing under the session it names, or is
+    /// still starting: whatever else is in the folder is another's.
+    NotYet,
+    /// Claude keeps no such files (an older one), or only the tab's shell is
+    /// known and not what runs in it.
     Unknown,
 }
 
@@ -70,23 +70,15 @@ pub(super) fn find(
     since_ts: u64,
     claimed: &HashSet<String>,
 ) -> Owned {
-    let (own, others): (Vec<Record>, Vec<Record>) = records(running)
+    records(running)
         .into_iter()
-        .partition(|record| pids.contains(&record.pid));
-    let own: Vec<Record> = own
-        .into_iter()
+        .filter(|record| pids.contains(&record.pid) && !claimed.contains(&record.session_id))
         .filter(|record| {
             record
                 .kind
                 .as_deref()
                 .is_none_or(|kind| kind == "interactive")
         })
-        .collect();
-    if own.is_empty() {
-        return Owned::Unknown;
-    }
-    own.into_iter()
-        .filter(|record| !claimed.contains(&record.session_id))
         .filter_map(|record| {
             let file = transcripts.join(format!("{}.jsonl", record.session_id));
             let at = session_activity_ms(&file).filter(|at| *at >= since_ts)?;
@@ -94,7 +86,13 @@ pub(super) fn find(
         })
         .max()
         .map_or_else(
-            || Owned::NotYet(others.into_iter().map(|record| record.session_id).collect()),
+            || {
+                if pids.len() > 1 && running.is_dir() {
+                    Owned::NotYet
+                } else {
+                    Owned::Unknown
+                }
+            },
             |(_, id)| Owned::Session(id),
         )
 }
@@ -154,8 +152,11 @@ mod tests {
         folders.runs(10, OURS, "interactive");
         folders.runs(20, THEIRS, "interactive");
         folders.wrote(THEIRS);
-        let others = HashSet::from([THEIRS.to_string()]);
-        assert_eq!(folders.find(&[10], 0, &[]), Owned::NotYet(others));
+        assert_eq!(folders.find(&[9, 10], 0, &[]), Owned::NotYet);
+        // Still starting: no file of its own yet.
+        assert_eq!(folders.find(&[29, 30], 0, &[]), Owned::NotYet);
+        // The shell alone is known (macOS, Linux).
+        assert_eq!(folders.find(&[29], 0, &[]), Owned::Unknown);
     }
 
     #[test]
@@ -163,27 +164,23 @@ mod tests {
         let folders = Folders::new();
         folders.runs(10, OURS, "interactive");
         folders.wrote(OURS);
-        assert_eq!(
-            folders.find(&[10], u64::MAX, &[]),
-            Owned::NotYet(HashSet::new())
-        );
-        assert_eq!(
-            folders.find(&[10], 0, &[OURS]),
-            Owned::NotYet(HashSet::new())
-        );
+        assert_eq!(folders.find(&[9, 10], u64::MAX, &[]), Owned::NotYet);
+        assert_eq!(folders.find(&[9, 10], 0, &[OURS]), Owned::NotYet);
     }
 
     #[test]
-    fn what_claude_did_not_write_for_the_tab_says_nothing() {
+    fn what_claude_did_not_write_for_the_tab_names_no_session() {
         let folders = Folders::new();
-        assert_eq!(folders.find(&[10], 0, &[]), Owned::Unknown);
         folders.runs(20, THEIRS, "interactive");
         folders.runs(10, OURS, "print");
         folders.wrote(OURS);
-        assert_eq!(folders.find(&[10], 0, &[]), Owned::Unknown);
+        assert_eq!(folders.find(&[9, 10], 0, &[]), Owned::NotYet);
+        // Read while it was being written.
         std::fs::write(folders.0.path().join("sessions/10.json"), "{").unwrap();
-        assert_eq!(folders.find(&[10], 0, &[]), Owned::Unknown);
+        assert_eq!(folders.find(&[9, 10], 0, &[]), Owned::NotYet);
         folders.runs(10, "../../elsewhere", "interactive");
-        assert_eq!(folders.find(&[10], 0, &[]), Owned::Unknown);
+        assert_eq!(folders.find(&[9, 10], 0, &[]), Owned::NotYet);
+        std::fs::remove_dir_all(folders.0.path().join("sessions")).unwrap();
+        assert_eq!(folders.find(&[9, 10], 0, &[]), Owned::Unknown);
     }
 }

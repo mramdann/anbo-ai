@@ -196,8 +196,8 @@ pub fn find_claude_session_in(
     })
 }
 
-/// The session of the Claude that runs among `pids`, a tab's processes. Without
-/// a record of it, the folder's newest one that no tab has.
+/// The session of the Claude that runs among `pids`, a tab's processes. Where
+/// Claude does not say, the folder's newest one that no tab has.
 fn find_claude_session_of(
     projects: &Path,
     cwd: &str,
@@ -214,10 +214,7 @@ fn find_claude_session_of(
             log::info!("[anbo] discover claude → sesi {id} (its own process, cwd={cwd})");
             Some(id)
         }
-        Owned::NotYet(mut others) => {
-            others.extend(claimed.iter().cloned());
-            find_claude_session_in(projects, cwd, since_ts, &others)
-        }
+        Owned::NotYet => None,
         Owned::Unknown => find_claude_session_in(projects, cwd, since_ts, claimed),
     }
 }
@@ -378,9 +375,9 @@ fn codex_sessions_since(
 }
 
 /// The session of the tab whose processes are `pids`. Codex holds the rollout it
-/// writes open, and from its start a lock named after its session, so where
-/// `holders` can tell, the tab gets its own Codex's session and never the one
-/// that another Codex in the folder has just begun (round 204).
+/// writes open, so where `holders` can tell, the tab gets its own Codex's
+/// session and never the one that another Codex in the folder has just begun
+/// (round 204).
 fn find_codex_session_of(
     sessions: &Path,
     cwd: &str,
@@ -389,56 +386,29 @@ fn find_codex_session_of(
     pids: &[u32],
     holders: impl Fn(&Path) -> Result<Vec<u32>, ()>,
 ) -> Option<String> {
-    let mut free = None;
-    // The shell alone: what runs in the tab is not known.
-    let known = pids.len() > 1;
-    for (_, id, path) in codex_sessions_since(sessions, cwd, since_ts, claimed) {
-        let held_by = if known {
-            holders(&path).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if held_by.iter().any(|pid| pids.contains(pid)) {
-            log::info!("[anbo] discovered Codex session {id} (its own process, cwd={cwd})");
-            return Some(id);
-        }
-        if held_by.is_empty() && free.is_none() {
-            free = Some(id);
+    let found = codex_sessions_since(sessions, cwd, since_ts, claimed);
+    // Codex keeps the locks next to `sessions`; an older one has none. With the
+    // shell alone, what runs in the tab is not known.
+    let mut told = pids.len() > 1 && sessions.with_file_name("thread-writer-locks").is_dir();
+    if told {
+        for (_, id, path) in &found {
+            match holders(path) {
+                Ok(held_by) if held_by.iter().any(|pid| pids.contains(pid)) => {
+                    log::info!("[anbo] discovered Codex session {id} (its own process, cwd={cwd})");
+                    return Some(id.clone());
+                }
+                Ok(_) => {}
+                Err(()) => told = false,
+            }
         }
     }
-    let id = free?;
-    if known && holds_codex_lock(sessions, pids, holders) {
-        // Its session is still to be written: this one was another Codex's.
+    if told {
+        // None is its own yet: whatever else is in the folder is another's.
         return None;
     }
+    let (_, id, _) = found.into_iter().next()?;
     log::info!("[anbo] discovered Codex session {id} (cwd={cwd})");
     Some(id)
-}
-
-/// Locks looked at, the newest: a Codex that was killed leaves its own behind.
-const CODEX_LOCK_LIMIT: usize = 512;
-
-fn holds_codex_lock(
-    sessions: &Path,
-    pids: &[u32],
-    holders: impl Fn(&Path) -> Result<Vec<u32>, ()>,
-) -> bool {
-    // Codex keeps the locks next to `sessions`.
-    let Ok(entries) = std::fs::read_dir(sessions.with_file_name("thread-writer-locks")) else {
-        return false;
-    };
-    let mut locks: Vec<_> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let named = path.extension()? == "lock" && is_uuid(path.file_stem()?.to_str()?);
-            named.then_some((entry.metadata().ok()?.modified().ok()?, path))
-        })
-        .collect();
-    locks.sort_unstable_by(|a, b| b.cmp(a));
-    locks.iter().take(CODEX_LOCK_LIMIT).any(|(_, path)| {
-        holders(path).is_ok_and(|held_by| held_by.iter().any(|pid| pids.contains(pid)))
-    })
 }
 
 fn read_file_tail(path: &Path, max_bytes: u64) -> Option<String> {
@@ -944,7 +914,8 @@ fn find_kimi_session(
 enum KimiOwned {
     /// The session the tab's own Kimi is in.
     Session(String),
-    /// None yet; these are the sessions other processes are or were in.
+    /// None yet; these are sessions of a Kimi that notes who is in them, so
+    /// another's.
     Others(HashSet<String>),
 }
 
@@ -955,7 +926,8 @@ fn kimi_home() -> Option<PathBuf> {
 }
 
 /// Reads `session_index.jsonl` (one line a session, with its folder) and each
-/// session's `presence/<pid>-<uuid>.json`. A Kimi of before 2.10 has none.
+/// session's `presence/<pid>-<uuid>.json`. The folder stays when Kimi ends; a
+/// Kimi of before 2.10 makes none.
 fn kimi_session_of(
     home: &Path,
     cwd: &str,
@@ -991,24 +963,24 @@ fn kimi_session_of(
         let Ok(present) = std::fs::read_dir(entry.session_dir.join("presence")) else {
             continue;
         };
-        for file in present.flatten() {
-            let Some(pid) = file
-                .file_name()
-                .to_str()
-                .and_then(|name| name.split_once('-')?.0.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            // A killed Kimi leaves its file, and Windows uses its pid again.
-            let at = file.metadata().ok().and_then(|m| metadata_activity_ms(&m));
-            match at.filter(|at| pids.contains(&pid) && *at >= since_ts) {
-                Some(at) if !claimed.contains(&entry.session_id) => {
-                    own = own.max(Some((at, entry.session_id.clone())));
-                }
-                Some(_) => {}
-                None => {
-                    others.insert(entry.session_id.clone());
-                }
+        // A killed Kimi leaves its file, and Windows uses its pid again.
+        let at = present
+            .flatten()
+            .filter(|file| {
+                file.file_name()
+                    .to_str()
+                    .and_then(|name| name.split_once('-')?.0.parse().ok())
+                    .is_some_and(|pid| pids.contains(&pid))
+            })
+            .filter_map(|file| metadata_activity_ms(&file.metadata().ok()?))
+            .filter(|at| *at >= since_ts)
+            .max();
+        match at {
+            Some(at) if !claimed.contains(&entry.session_id) => {
+                own = own.max(Some((at, entry.session_id)));
+            }
+            _ => {
+                others.insert(entry.session_id);
             }
         }
     }
@@ -1286,16 +1258,19 @@ mod tests {
         let both = [(OURS, 11), (THEIRS, 22)];
         assert_eq!(find(&[10, 11], &both).as_deref(), Some(OURS));
         assert_eq!(find(&[20, 22], &both).as_deref(), Some(THEIRS));
-        // A third tab, no message sent yet: neither is its own.
+        // A third tab, no message sent yet: neither is its own, nor is one whose
+        // Codex has ended.
         assert_eq!(find(&[30, 33], &both), None);
-        // Another's that has ended is held by nobody. A Codex that holds a lock
-        // has a session of its own to come; an older one has no lock.
-        assert_eq!(find(&[30, 33], &[(OURS, 11)]).as_deref(), Some(THEIRS));
-        let third = "33333333-2222-4333-8444-555555555555";
-        std::fs::write(locks.join(format!("{third}.lock")), "").unwrap();
-        assert_eq!(find(&[30, 33], &[(OURS, 11), (third, 33)]), None);
-        // Only the shell is known (not Windows): the newest, as before.
+        assert_eq!(find(&[30, 33], &[(OURS, 11)]), None);
+        // The newest, as before: only the shell is known (macOS, Linux), nobody
+        // says who holds a file, or a Codex that holds none.
         assert_eq!(find(&[30], &both).as_deref(), Some(THEIRS));
+        let untold = |pids: &[u32]| {
+            find_codex_session_of(&sessions, &cwd, 0, &HashSet::new(), pids, |_| Err(()))
+        };
+        assert_eq!(untold(&[30, 33]).as_deref(), Some(THEIRS));
+        std::fs::remove_dir(&locks).unwrap();
+        assert_eq!(find(&[30, 33], &[]).as_deref(), Some(THEIRS));
     }
 
     #[test]
@@ -1336,7 +1311,7 @@ mod tests {
         );
         assert_eq!(
             find(&cwd, 0, std::slice::from_ref(&ours), &[10, 11]),
-            others(&[&theirs])
+            others(&[&ours, &theirs])
         );
         assert_eq!(find("/elsewhere", 0, &[], &[10, 11]), others(&[]));
         assert_eq!(find(&cwd, 0, &[], &[10]), others(&[]));
