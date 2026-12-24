@@ -46,6 +46,10 @@ static HTTP_STATE: Mutex<Endpoint> = Mutex::new(Endpoint {
 /// The port the endpoint last listened on in this run, 0 before the first.
 static LAST_PORT: AtomicU16 = AtomicU16::new(0);
 
+/// Held by each test that changes the endpoint's shared state.
+#[cfg(test)]
+pub(super) static STATE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpState {
@@ -161,9 +165,14 @@ pub async fn agent_url() -> String {
 }
 
 async fn settle() {
-    // A bind resolves in milliseconds; the deadline only bounds a stuck runtime.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while status().state == McpState::Starting && tokio::time::Instant::now() < deadline {
+    // A bind resolves in milliseconds; the limit only bounds a stuck runtime.
+    // Looks are counted, not time: on a machine that stood still for two
+    // seconds the wait was over before the bind could go on, and the agent got
+    // the usual port while the endpoint took another.
+    for _ in 0..100 {
+        if status().state != McpState::Starting {
+            return;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -857,15 +866,19 @@ mod tests {
         }
     }
 
-    // The only test that touches the endpoint's shared state.
     #[tokio::test]
     async fn an_agent_set_up_during_a_bind_gets_the_port_the_bind_ends_on() {
+        let _alone = STATE_TEST.lock().await;
         let fallback = fallback_ports(usual_addr().port()).next().unwrap();
         assert_eq!(agent_url().await, usual_url());
 
         set_state(McpState::Starting, None, None);
         let bind = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            // A machine that stands still for longer than an agent waits (this
+            // test has one thread): the time passed, the bind did not go on.
+            std::thread::sleep(Duration::from_millis(2_300));
+            tokio::time::sleep(Duration::from_millis(60)).await;
             LAST_PORT.store(fallback, Ordering::SeqCst);
             set_state(McpState::Listening, Some(fallback), None);
         });

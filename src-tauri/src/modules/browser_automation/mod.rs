@@ -254,11 +254,13 @@ pub fn on_exit() {
 
 #[cfg(test)]
 mod tests {
-    use super::{on_exit, registry, snapshot};
+    use super::{http, on_exit, registry, snapshot};
     use std::sync::Arc;
 
     #[test]
     fn shutdown_clears_browser_locks_and_snapshot_generations() {
+        // It ends the endpoint too.
+        let _alone = http::STATE_TEST.blocking_lock();
         let first_lock = registry::get_tab_lock(991_339);
         assert!(snapshot::get_next_generation(991_339) > 0);
         on_exit();
