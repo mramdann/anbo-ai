@@ -152,11 +152,44 @@ export function limitLabel(limit: PlanLimit): string {
   return limit.label || limitWindowLabel(limit.windowMinutes);
 }
 
+/** A limit's name in full, for the usage dialog. */
+export function limitTitle(limit: PlanLimit): string {
+  if (limit.label) return limit.label;
+  if (limit.windowMinutes === 7 * 1440) return "Weekly";
+  if (limit.windowMinutes === 30 * 1440) return "Monthly";
+  if (limit.windowMinutes > 0 && limit.windowMinutes % 60 === 0)
+    return `${limit.windowMinutes / 60}-hour`;
+  return limitWindowLabel(limit.windowMinutes);
+}
+
+/** "resets in 2h 5m", or null when the CLI does not say when. */
+export function limitResetsIn(limit: PlanLimit, now: number): string | null {
+  if (limit.resetsAt === null) return null;
+  const minutes = Math.round((limit.resetsAt * 1000 - now) / 60_000);
+  if (minutes <= 0) return "resets now";
+  if (minutes < 60) return `resets in ${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `resets in ${hours}h ${minutes % 60}m`;
+  return `resets in ${Math.round(hours / 24)}d`;
+}
+
+/**
+ * How much of a limit's window is still to come, 0 to 100: where its bar
+ * would stand if it were spent evenly. Null without a window or a reset.
+ */
+export function limitTimeLeft(limit: PlanLimit, now: number): number | null {
+  if (limit.resetsAt === null || limit.windowMinutes <= 0) return null;
+  const left = (limit.resetsAt * 1000 - now) / (limit.windowMinutes * 60_000);
+  return Math.max(0, Math.min(1, left)) * 100;
+}
+
 /** One CLI's plan limits, as the session that read them last has them. */
 export type PlanUsage = {
   agent: string;
   plan: string | null;
   limits: PlanLimit[];
+  /** When they were read, Unix milliseconds. */
+  at: number | null;
 };
 
 /**
@@ -181,6 +214,7 @@ export function planUsageByAgent(
     .map(([agent, usage]) => ({
       agent,
       plan: usage.plan,
+      at: usage.limitsAt,
       limits: [...usage.limits]
         .sort((a, b) => a.windowMinutes - b.windowMinutes)
         .map((limit) =>
@@ -192,8 +226,8 @@ export function planUsageByAgent(
 }
 
 /**
- * The short form of an agent's usage, as the title bar meter and the agents
- * list show it: the context now, the cost at API prices, and the plan limit
+ * The short form of an agent's usage, as a thread's header shows it: the
+ * context now, the cost at API prices, and the plan limit
  * closest to running out. Empty when nothing has been counted yet.
  */
 export function usageSummary(usage: AgentUsage): string[] {
@@ -212,7 +246,7 @@ export function usageSummary(usage: AgentUsage): string[] {
     usage.contextTokens > 0 ? `${formatTokens(usage.contextTokens)} ctx` : null,
     cost.usd > 0 ? `${cost.complete ? "" : "≥"}${formatUsd(cost.usd)}` : null,
     tightest
-      ? `${limitLabel(tightest)} ${Math.round(tightest.usedPercent)}%`
+      ? `${limitLabel(tightest)} ${Math.round(Math.max(0, 100 - tightest.usedPercent))}% left`
       : null,
   ].filter((part): part is string => part !== null);
 }

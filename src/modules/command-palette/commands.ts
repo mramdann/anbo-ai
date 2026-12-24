@@ -151,7 +151,7 @@ export function createCommandItems(
     },
     {
       id: "agentUsage.open",
-      title: "Agent usage: tokens and cost by day",
+      title: "Agent usage: cost, tokens and plan limits",
       group: "View",
       keywords: [
         "usage",

@@ -11,7 +11,17 @@ import { Coins01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
-import { formatTokens, formatUsd } from "../lib/agentUsage";
+import { AgentIcon } from "../lib/agentIcon";
+import {
+  formatTokens,
+  formatUsd,
+  limitResetsIn,
+  limitTimeLeft,
+  limitTitle,
+  type PlanLimit,
+  planUsageByAgent,
+  useAgentUsageStore,
+} from "../lib/agentUsage";
 import {
   type DayTotal,
   formatBytes,
@@ -21,9 +31,21 @@ import {
   type UsageHistory,
   type UsageHistoryProgress,
 } from "../lib/agentUsageHistory";
+import { displayAgent } from "../lib/format";
 
 const RANGES = [7, 30, 90] as const;
 type Range = (typeof RANGES)[number];
+
+const METRICS = [
+  ["cost", "Cost"],
+  ["tokens", "Tokens"],
+  ["limits", "Limits"],
+] as const;
+type Metric = (typeof METRICS)[number][0];
+
+/** What the dialog showed last, until Anbo closes. */
+let lastMetric: Metric = "limits";
+let lastRange: Range = 30;
 
 /** Validated against Anbo's light and dark dialog surfaces (3:1 or more). */
 const BAR = "bg-[#257de0] dark:bg-[#338ced]";
@@ -34,6 +56,43 @@ function costText(totals: Totals): string {
   return `${formatUsd(totals.usd)}${totals.complete ? "" : "+"}`;
 }
 
+/** One of a few choices, as T3's segmented switches. */
+function Choice<T extends string | number>({
+  legend,
+  options,
+  value,
+  onChange,
+}: {
+  legend: string;
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <fieldset className="m-0 flex min-w-0 items-center gap-0.5 rounded-lg border border-border/60 p-0.5">
+      <legend className="sr-only">{legend}</legend>
+      {options.map(([option, label]) => (
+        <button
+          key={option}
+          type="button"
+          aria-pressed={value === option}
+          onClick={() => onChange(option)}
+          className={cn(
+            "h-6 rounded-md px-2.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
+            value === option && "bg-accent text-foreground",
+          )}
+        >
+          {label}
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
+/**
+ * The agents' usage as T3 Code's Usage page shows it (round 206): cost and
+ * tokens over a period, and what is left of each plan's limits.
+ */
 export default function AgentUsageHistoryDialog({
   open,
   onOpenChange,
@@ -41,7 +100,8 @@ export default function AgentUsageHistoryDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [range, setRange] = useState<Range>(30);
+  const [range, setRange] = useState<Range>(lastRange);
+  const [metric, setMetric] = useState<Metric>(lastMetric);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[85vh] flex-col gap-3 sm:max-w-3xl">
@@ -51,22 +111,150 @@ export default function AgentUsageHistoryDialog({
             Agent usage
           </DialogTitle>
           <DialogDescription>
-            What Claude Code and Codex used, read from their transcripts on this
-            computer. Costs are estimates at API prices, not a plan's bill.
+            {metric === "limits"
+              ? "What is left of each agent's plan, as the agent last reported it."
+              : "What Claude Code and Codex used, read from their transcripts on this computer. Costs are estimates at API prices, not a plan's bill."}
           </DialogDescription>
         </DialogHeader>
-        {open ? <HistoryBody range={range} onRange={setRange} /> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Choice
+            legend="Show"
+            options={METRICS}
+            value={metric}
+            onChange={(value) => {
+              lastMetric = value;
+              setMetric(value);
+            }}
+          />
+          {metric === "limits" ? null : (
+            <Choice
+              legend="Period"
+              options={RANGES.map((days) => [days, `${days} days`] as const)}
+              value={range}
+              onChange={(value) => {
+                lastRange = value;
+                setRange(value);
+              }}
+            />
+          )}
+        </div>
+        {!open ? null : metric === "limits" ? (
+          <LimitsBody />
+        ) : (
+          <HistoryBody range={range} metric={metric} />
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
+/** One window of a plan: what is left, its bar, and when it resets. */
+function LimitRow({ limit, now }: { limit: PlanLimit; now: number }) {
+  const left = Math.round(Math.max(0, Math.min(100, 100 - limit.usedPercent)));
+  const timeLeft = limitTimeLeft(limit, now);
+  const resets = limitResetsIn(limit, now);
+  const title = limitTitle(limit);
+  const even =
+    timeLeft === null ? "" : `, ${Math.round(timeLeft)}% of the window left`;
+  return (
+    <>
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="truncate text-muted-foreground">{title}</span>
+        <span className="ml-auto shrink-0 font-medium tabular-nums">
+          {left}% left
+        </span>
+      </span>
+      <span
+        role="img"
+        aria-label={`${title}: ${left}% left${even}`}
+        title={
+          timeLeft === null
+            ? undefined
+            : `${left}% left${even}. The line is where even spending would be.`
+        }
+        className="relative h-3 self-center"
+      >
+        <span className="absolute inset-0 overflow-hidden rounded-full bg-foreground/10">
+          <span
+            className={cn(
+              "block h-full rounded-full",
+              left <= 5 ? "bg-destructive" : left <= 20 ? "bg-amber-500" : BAR,
+            )}
+            style={{ width: `${left}%` }}
+          />
+        </span>
+        {timeLeft === null ? null : (
+          <span
+            aria-hidden
+            className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
+            style={{ left: `clamp(2px, ${timeLeft}%, calc(100% - 2px))` }}
+          />
+        )}
+      </span>
+      <span className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
+        {resets ?? ""}
+      </span>
+    </>
+  );
+}
+
+/** Each CLI's plan limits, from the agents that are open. */
+function LimitsBody() {
+  const byLeaf = useAgentUsageStore((s) => s.byLeaf);
+  const now = Date.now();
+  const plans = planUsageByAgent(Object.values(byLeaf), now);
+  if (plans.length === 0)
+    return (
+      <p className="py-10 text-center text-[12px] text-muted-foreground">
+        No limits yet. They show here once an agent that is open has reported
+        them; an agent on an API key has none.
+      </p>
+    );
+  return (
+    <div className="flex min-h-0 flex-col gap-2 overflow-y-auto panel-scrollbar">
+      {plans.map((plan) => (
+        <section
+          key={plan.agent}
+          className="rounded-md border border-border/60 bg-card px-3 py-2.5 text-[12px]"
+        >
+          <h3 className="mb-1.5 flex items-center gap-1.5">
+            <AgentIcon agent={plan.agent} size={14} className="shrink-0" />
+            <span className="font-medium">{displayAgent(plan.agent)}</span>
+            {plan.plan ? (
+              <span className="text-muted-foreground">{plan.plan}</span>
+            ) : null}
+            {plan.at === null ? null : (
+              <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                Read{" "}
+                {new Date(plan.at).toLocaleString([], {
+                  weekday: "short",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+              </span>
+            )}
+          </h3>
+          <div className="grid grid-cols-[minmax(0,9rem)_minmax(3rem,1fr)_auto] gap-x-3 gap-y-1.5">
+            {plan.limits.map((limit) => (
+              <LimitRow
+                key={limit.label ?? limit.windowMinutes}
+                limit={limit}
+                now={now}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 function HistoryBody({
   range,
-  onRange,
+  metric,
 }: {
   range: Range;
-  onRange: (range: Range) => void;
+  metric: "cost" | "tokens";
 }) {
   const customAgents = usePreferencesStore((s) => s.customCliAgents);
   const accountDirs = useMemo(
@@ -112,36 +300,16 @@ function HistoryBody({
 
   return (
     <div className="flex min-h-0 flex-col gap-3 overflow-y-auto panel-scrollbar">
-      <fieldset className="m-0 flex min-w-0 items-center gap-1 border-0 p-0">
-        <legend className="sr-only">Range</legend>
-        {RANGES.map((days) => (
-          <button
-            key={days}
-            type="button"
-            aria-pressed={range === days}
-            onClick={() => onRange(days)}
-            className={cn(
-              "h-7 rounded-md px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-              range === days && "bg-accent text-foreground",
-            )}
-          >
-            {days} days
-          </button>
-        ))}
-        {progress && progress.totalBytes > 0 && !history ? (
-          <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">
-            Reading transcripts: {formatBytes(progress.readBytes)} of{" "}
-            {formatBytes(progress.totalBytes)}
-          </span>
-        ) : null}
-      </fieldset>
       {error ? (
         <p className="text-[12px] text-destructive">
           Could not read the transcripts: {error}
         </p>
       ) : !summary ? (
         <p className="py-10 text-center text-[12px] text-muted-foreground">
-          Reading transcripts…
+          Reading transcripts
+          {progress && progress.totalBytes > 0
+            ? `: ${formatBytes(progress.readBytes)} of ${formatBytes(progress.totalBytes)}`
+            : "…"}
         </p>
       ) : (
         <>
@@ -164,7 +332,7 @@ function HistoryBody({
               value={summary.total.requests.toLocaleString()}
             />
           </div>
-          <DayBars days={summary.days} />
+          <DayBars days={summary.days} metric={metric} />
           <div className="grid gap-3 sm:grid-cols-2">
             <GroupTable title="By workspace" groups={summary.byWorkspace} />
             <GroupTable title="By model" groups={summary.byModel} />
@@ -210,10 +378,16 @@ function dayLabel(day: string): string {
   });
 }
 
-/** One bar per day: cost, or tokens when no model in range has a price. */
-function DayBars({ days }: { days: DayTotal[] }) {
+/** One bar per day: tokens, or cost when a model in range has a price. */
+function DayBars({
+  days,
+  metric,
+}: {
+  days: DayTotal[];
+  metric: "cost" | "tokens";
+}) {
   const [hovered, setHovered] = useState<number | null>(null);
-  const byCost = days.some((day) => day.usd > 0);
+  const byCost = metric === "cost" && days.some((day) => day.usd > 0);
   const value = (day: DayTotal) => (byCost ? day.usd : day.tokens);
   const max = Math.max(...days.map(value), 0);
   const shown = hovered === null ? null : days[hovered];
@@ -309,7 +483,10 @@ function GroupTable({
         ) : (
           groups.map((group) => (
             <tr key={group.key} className="border-t border-border/40">
-              <td className="max-w-0 truncate py-1 pr-2" title={group.key}>
+              <td
+                className="w-full max-w-0 truncate py-1 pr-2"
+                title={group.key}
+              >
                 {group.label}
               </td>
               <td className="py-1 pr-2 text-right tabular-nums text-muted-foreground">

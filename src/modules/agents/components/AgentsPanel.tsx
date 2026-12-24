@@ -30,7 +30,6 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { discardDraft, useUnsentDrafts } from "../chat/threadDrafts";
 import { AgentIcon } from "../lib/agentIcon";
-import { usageSummary, useAgentUsageStore } from "../lib/agentUsage";
 import { agentStatusLabel, nextDurationTickMs } from "../lib/bell";
 import { displayAgent, displayAgentInstance } from "../lib/format";
 import type { AgentLaunchRequest } from "../lib/launcher";
@@ -310,9 +309,7 @@ function AgentRow({
   onActivate: (tabId: number, leafId: number) => void;
 }) {
   const { session, thread } = row;
-  const usage = useAgentUsageStore((s) => s.byLeaf[row.leafId]);
   const worktree = useLeafWorktree(row.leafId);
-  const summary = usage ? usageSummary(usage) : [];
   const meta = useThreadMeta((s) => s.meta[row.key]);
   const autoTitle = useThreadMeta((s) => s.autoTitles[row.key]);
   const title = threadTitle(meta, autoTitle);
@@ -436,11 +433,6 @@ function AgentRow({
               title={worktree.path}
             >
               {worktree.branch}
-            </span>
-          ) : null}
-          {summary.length > 0 ? (
-            <span className="col-span-2 col-start-2 truncate text-note tabular-nums text-muted-foreground/80">
-              {summary.join(" · ")}
             </span>
           ) : null}
           {hit ? (
@@ -623,7 +615,7 @@ const PAST_PAGE = 20;
 /**
  * The sidebar's agents view (round 167), a thread list since round 174:
  * every agent working in this workspace by the name Anbo gave it, with what
- * it is doing and what it has used, sorted as T3 sorts threads (pinned,
+ * it is doing, sorted as T3 sorts threads (pinned,
  * working, ready, snoozed), a search through names and what was said, and
  * the folder's earlier Claude and Codex sessions to open again.
  */
@@ -871,8 +863,7 @@ export function AgentsPanel({
       <div className="panel-scrollbar min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
         {!anyOpen && !text ? (
           <p className="px-2 pt-1 pb-2 text-chrome leading-relaxed text-muted-foreground">
-            No agents here yet. Launch one to see its name, what it is doing and
-            what it has used.
+            No agents here yet. Launch one to see its name and what it is doing.
           </p>
         ) : null}
         {sections.pinned.length > 0 ? (

@@ -3,11 +3,11 @@ import { useShortcutLabel } from "@/modules/shortcuts";
 import {
   Activity01Icon,
   Calendar03Icon,
+  DashboardSpeed01Icon,
   GitBranchIcon,
   Settings01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactNode } from "react";
 
 type Props = {
   /** The workspace's git branch, or null outside a repository. */
@@ -15,11 +15,11 @@ type Props = {
   changedCount: number;
   onOpenChanges: () => void;
   onOpenScheduledTasks: () => void;
+  /** What the agents used and what is left of their plans. */
+  onOpenAgentUsage: () => void;
   /** The Task Manager: memory and CPU by workspace. */
   onOpenTaskManager: () => void;
   onOpenSettings: () => void;
-  /** The agents' usage, above the row (SidebarUsage). */
-  usage?: ReactNode;
 };
 
 // Round 194: a size up, the user's word ("gedein lagi").
@@ -70,69 +70,82 @@ function ScheduledTasksButton({ onOpen }: { onOpen: () => void }) {
 
 /**
  * The sidebar's foot (round 183): the branch with its changed files, which
- * opens Changes, and the places the status bar used to hold.
+ * opens Changes, and the places the status bar used to hold. The agents'
+ * usage is a button here and a dialog of its own, as T3 has it: bars of each
+ * plan's limits stood above this row once (0.48.0) and the user found them
+ * ugly.
  */
 export function SidebarFooter({
   branch,
   changedCount,
   onOpenChanges,
   onOpenScheduledTasks,
+  onOpenAgentUsage,
   onOpenTaskManager,
   onOpenSettings,
-  usage,
 }: Props) {
   const kUsage = useShortcutLabel("usage.open");
   const kSettings = useShortcutLabel("settings.open");
   return (
-    <>
-      {usage}
-      <div className="flex h-10 shrink-0 items-center gap-0.5 border-t border-border/60 px-1.5">
-        {branch ? (
-          <button
-            type="button"
-            onClick={onOpenChanges}
-            title="Source Control"
-            className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-chrome text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            <HugeiconsIcon
-              icon={GitBranchIcon}
-              size={15}
-              strokeWidth={1.75}
-              className="shrink-0"
-            />
-            <span className="truncate">{branch}</span>
-            {changedCount > 0 ? (
-              <span className="shrink-0 tabular-nums text-muted-foreground/80">
-                · {changedCount}
-              </span>
-            ) : null}
-          </button>
-        ) : null}
-        <span className="min-w-1 flex-1" />
-        <ScheduledTasksButton onOpen={onOpenScheduledTasks} />
+    <div className="flex h-10 shrink-0 items-center gap-0.5 border-t border-border/60 px-1.5">
+      {branch ? (
         <button
           type="button"
-          onClick={onOpenTaskManager}
-          aria-label="Task Manager"
-          title={
-            kUsage
-              ? `Task Manager: memory and CPU by workspace · ${kUsage}`
-              : "Task Manager: memory and CPU by workspace"
-          }
-          className={ICON}
+          onClick={onOpenChanges}
+          title="Source Control"
+          className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-chrome text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <HugeiconsIcon icon={Activity01Icon} size={17} strokeWidth={1.75} />
+          <HugeiconsIcon
+            icon={GitBranchIcon}
+            size={15}
+            strokeWidth={1.75}
+            className="shrink-0"
+          />
+          <span className="truncate">{branch}</span>
+          {changedCount > 0 ? (
+            <span className="shrink-0 tabular-nums text-muted-foreground/80">
+              · {changedCount}
+            </span>
+          ) : null}
         </button>
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          aria-label="Settings"
-          title={kSettings ? `Settings · ${kSettings}` : "Settings"}
-          className={ICON}
-        >
-          <HugeiconsIcon icon={Settings01Icon} size={17} strokeWidth={1.75} />
-        </button>
-      </div>
-    </>
+      ) : null}
+      <span className="min-w-1 flex-1" />
+      <ScheduledTasksButton onOpen={onOpenScheduledTasks} />
+      <button
+        type="button"
+        onClick={onOpenAgentUsage}
+        aria-label="Agent usage"
+        title="Agent usage: cost, tokens and plan limits"
+        className={ICON}
+      >
+        <HugeiconsIcon
+          icon={DashboardSpeed01Icon}
+          size={17}
+          strokeWidth={1.75}
+        />
+      </button>
+      <button
+        type="button"
+        onClick={onOpenTaskManager}
+        aria-label="Task Manager"
+        title={
+          kUsage
+            ? `Task Manager: memory and CPU by workspace · ${kUsage}`
+            : "Task Manager: memory and CPU by workspace"
+        }
+        className={ICON}
+      >
+        <HugeiconsIcon icon={Activity01Icon} size={17} strokeWidth={1.75} />
+      </button>
+      <button
+        type="button"
+        onClick={onOpenSettings}
+        aria-label="Settings"
+        title={kSettings ? `Settings · ${kSettings}` : "Settings"}
+        className={ICON}
+      >
+        <HugeiconsIcon icon={Settings01Icon} size={17} strokeWidth={1.75} />
+      </button>
+    </div>
   );
 }

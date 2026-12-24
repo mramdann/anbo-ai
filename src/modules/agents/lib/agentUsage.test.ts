@@ -25,6 +25,9 @@ import {
   formatTokens,
   limitLabel,
   limitWindowLabel,
+  limitResetsIn,
+  limitTimeLeft,
+  limitTitle,
   planUsageByAgent,
   usageCost,
   usageSummary,
@@ -137,7 +140,7 @@ describe("agent usage cost", () => {
         ...usage("x", { output: 1 }),
         limits: [pool, { ...pool, label: "Claude", usedPercent: 5 }],
       }),
-    ).toContain("Gemini 25%");
+    ).toContain("Gemini 75% left");
   });
 });
 
@@ -152,7 +155,7 @@ describe("agent usage watch", () => {
     expect(starts).toHaveLength(1);
     expect(starts[0].args).toMatchObject({ agent: "claude", sessionId: "s1" });
     state.channels[0].onmessage(usage("claude-opus-5-5", { output: 3 }));
-    // The CLI goes with it, for the plan windows at the sidebar's foot.
+    // The CLI goes with it, for the plan windows in the usage dialog.
     expect(useAgentUsageStore.getState().byLeaf[11]?.agent).toBe("claude");
     watch.sync([]);
     expect(useAgentUsageStore.getState().byLeaf[11]).toBeUndefined();
@@ -255,6 +258,25 @@ describe("plan usage by agent", () => {
       [300, 60],
       [10080, 30],
     ]);
+  });
+
+  it("says when the limits were read, how long is left, and names them", () => {
+    const [plan] = planUsageByAgent([at("claude", 9, 60)], now);
+    expect(plan.at).toBe(9);
+    const limit = (windowMinutes: number, inMinutes: number | null) => ({
+      windowMinutes,
+      usedPercent: 10,
+      resetsAt: inMinutes === null ? null : now / 1000 + inMinutes * 60,
+    });
+    expect(limitTitle(limit(300, null))).toBe("5-hour");
+    expect(limitTitle(limit(10080, null))).toBe("Weekly");
+    expect(limitTitle(limit(43200, null))).toBe("Monthly");
+    expect(limitTitle({ ...limit(0, null), label: "Gemini" })).toBe("Gemini");
+    expect(limitResetsIn(limit(300, 125), now)).toBe("resets in 2h 5m");
+    expect(limitResetsIn(limit(300, null), now)).toBeNull();
+    expect(limitTimeLeft(limit(300, 75), now)).toBeCloseTo(25);
+    expect(limitTimeLeft(limit(300, 900), now)).toBe(100);
+    expect(limitTimeLeft(limit(0, 75), now)).toBeNull();
   });
 
   it("counts a window that has reset since as unused", () => {
