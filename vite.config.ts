@@ -33,7 +33,7 @@ const analyze = process.env.ANALYZE === "true";
 const inspectGraph = process.env.INSPECT === "true";
 
 // https://vite.dev/config/
-export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
+export default defineConfig(async ({ command, mode }): Promise<UserConfig> => ({
   plugins: [
     babel({
       presets: [reactCompilerPreset({ target: "19" })],
@@ -82,6 +82,20 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         import.meta.dirname,
         "./src/modules/lsp/lib/protocolShim.ts",
       ),
+      // Since 4.5.1 the icons' entry is one 7 MB module with every icon in
+      // it, so all the icons Anbo uses land in one chunk that both windows
+      // load at startup (+19 KiB gzip). The entry with one module per icon
+      // is still in the package; the build takes that one, and an icon stays
+      // in the chunk that shows it. Dev keeps the single file: it is quicker
+      // to pre-bundle.
+      ...(command === "build"
+        ? {
+            "@hugeicons/core-free-icons": path.resolve(
+              import.meta.dirname,
+              "./node_modules/@hugeicons/core-free-icons/dist/esm/index.barrel.js",
+            ),
+          }
+        : {}),
     },
   },
   build: {
