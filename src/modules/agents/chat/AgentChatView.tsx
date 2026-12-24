@@ -712,6 +712,7 @@ function EmptyState({
   agent,
   quiet,
   offline,
+  resuming,
   onShowTerminal,
 }: {
   load: Load;
@@ -721,6 +722,8 @@ function EmptyState({
   quiet: boolean;
   /** No agent runs in this tab. */
   offline: boolean;
+  /** The agent is being brought back, which can wait for free memory. */
+  resuming: boolean;
   onShowTerminal: () => void;
 }) {
   return (
@@ -731,6 +734,11 @@ function EmptyState({
           {load === "loading"
             ? `${name}'s conversation shows here once its terminal runs.`
             : `No messages, and ${name} is not running in this tab.`}
+        </span>
+      ) : resuming && load !== "ready" ? (
+        <span>
+          Bringing {name} back. Its conversation shows here once it runs; when
+          several agents start at once, each waits for free memory.
         </span>
       ) : load === "loading" ? (
         <span>Reading {name}'s conversation…</span>
@@ -1508,6 +1516,7 @@ export default function AgentChatView(props: Props) {
                       agent={agent}
                       quiet={quiet}
                       offline={offline}
+                      resuming={resuming}
                       onShowTerminal={showTerminal}
                     />
                   ) : null}

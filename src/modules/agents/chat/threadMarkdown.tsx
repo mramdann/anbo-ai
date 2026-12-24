@@ -42,6 +42,7 @@ export const ThreadCwd = createContext<string | null>(null);
 
 type HastNode = {
   type: string;
+  value?: string;
   tagName?: string;
   properties?: Record<string, unknown>;
   children?: HastNode[];
@@ -66,6 +67,54 @@ const hidden = (value: unknown): string | null =>
 function walk(node: HastNode, visit: (element: HastNode) => void) {
   if (node.type === "element") visit(node);
   for (const child of node.children ?? []) walk(child, visit);
+}
+
+const BLOCKS =
+  /^(address|article|blockquote|dd|details|div|dl|dt|figure|h[1-6]|hr|li|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)$/;
+
+/** Inline content beside a line break: a break next to a block is only how
+ *  the Markdown was laid out. */
+const isInline = (node: HastNode | undefined): node is HastNode =>
+  !!node &&
+  (node.type === "text" ||
+    (node.type === "element" && !BLOCKS.test(node.tagName ?? "")));
+
+/**
+ * A line an agent ended stays ended, as T3 shows it: Markdown joins the lines
+ * of a paragraph, so an answer of one word a line came out as one row. Runs
+ * before raw HTML is read, whose own line breaks mean nothing.
+ */
+function rehypeKeepLineBreaks() {
+  const visit = (node: HastNode) => {
+    if (node.tagName === "pre" || node.tagName === "code" || !node.children)
+      return;
+    const children = node.children;
+    node.children = children.flatMap((child, index) => {
+      if (child.type !== "text" || !child.value?.includes("\n")) {
+        visit(child);
+        return [child];
+      }
+      const before = children[index - 1];
+      const lines = child.value.split("\n");
+      return lines.flatMap((line, at): HastNode[] => {
+        const text = line ? [{ ...child, value: line }] : [];
+        if (at === 0) return text;
+        const after =
+          lines.slice(at).some(Boolean) || isInline(children[index + 1]);
+        const broken =
+          at === 1 &&
+          !lines[0] &&
+          (!isInline(before) || before.tagName === "br");
+        return after && !broken
+          ? [
+              { type: "element", tagName: "br", properties: {}, children: [] },
+              ...text,
+            ]
+          : text;
+      });
+    });
+  };
+  return visit;
 }
 
 /** Before the sanitizer: a local file's address goes as a fragment. */
@@ -115,6 +164,7 @@ function rehypeTagLocalFiles() {
  */
 const { raw, harden, ...between } = defaultRehypePlugins;
 export const threadRehypePlugins = [
+  rehypeKeepLineBreaks,
   raw,
   rehypeHideLocalFiles,
   ...Object.values(between),
