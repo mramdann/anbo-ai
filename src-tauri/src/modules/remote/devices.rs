@@ -214,9 +214,9 @@ pub fn authenticate(token: &str, address: Option<String>) -> Option<DeviceView> 
     let written = book.seen_written.get(&id).copied().unwrap_or(0);
     if now.saturating_sub(written) > SEEN_WRITE_MS {
         book.seen_written.insert(id, now);
-        let devices = book.devices.clone();
-        drop(book);
-        save(&devices);
+        // With the list still held: written after it was let go, an old copy
+        // could put back a device revoked meanwhile.
+        save(&book.devices);
     }
     Some(view)
 }
