@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.49.1](https://github.com/mramdann/anbo-ai/compare/v0.49.0...v0.49.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **mcp:** an agent opened while the computer stalls gets the right port ([bb7b0f1](https://github.com/mramdann/anbo-ai/commit/bb7b0f1f8656172b5c66987ee0ca8301aeaa40b1))
+* **remote:** a revoked device cannot come back after a restart ([bee4bab](https://github.com/mramdann/anbo-ai/commit/bee4bab49164cb7b2a04f0c8211b6d2a01ef49d8))
+* **remote:** the web page keeps its own zoom and view, and alerts end ([8b40e92](https://github.com/mramdann/anbo-ai/commit/8b40e928d14c2ad650850e0409b857fe7e37f8f3))
+* **threads:** a starting tab no longer takes another tab's conversation ([320ab5b](https://github.com/mramdann/anbo-ai/commit/320ab5b2e223549f0e2550351cc1e6dd749753da))
+* **threads:** a thread fills as its agent begins to work ([434e4e0](https://github.com/mramdann/anbo-ai/commit/434e4e03048f5af5ebc72dc0670875fa16ca2eaf))
+
 ## [0.49.0](https://github.com/mramdann/anbo-ai/compare/v0.48.1...v0.49.0) (2026-12-23)
 
 
