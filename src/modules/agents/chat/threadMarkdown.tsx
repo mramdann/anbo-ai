@@ -72,45 +72,95 @@ function walk(node: HastNode, visit: (element: HastNode) => void) {
 const BLOCKS =
   /^(address|article|blockquote|dd|details|div|dl|dt|figure|h[1-6]|hr|li|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)$/;
 
+/** The tag a node is of: an element's, or the one raw HTML opens or closes. */
+const tagOf = (node: HastNode): string | undefined =>
+  node.type === "raw"
+    ? /^<\/?([a-z][\w.:-]*)/i.exec(node.value ?? "")?.[1].toLowerCase()
+    : node.tagName;
+
 /** Inline content beside a line break: a break next to a block is only how
- *  the Markdown was laid out. */
-const isInline = (node: HastNode | undefined): node is HastNode =>
-  !!node &&
-  (node.type === "text" ||
-    (node.type === "element" && !BLOCKS.test(node.tagName ?? "")));
+ *  the Markdown was laid out. Raw HTML counts by its tag, and a placeholder
+ *  such as <name> reads as one. */
+const isInline = (node: HastNode | undefined): node is HastNode => {
+  if (!node) return false;
+  if (node.type === "text") return true;
+  const tag = tagOf(node);
+  return !!tag && !BLOCKS.test(tag);
+};
+
+const isComment = (node: HastNode) =>
+  node.type === "raw" &&
+  /^<!--(?:(?!-->)[\s\S])*-->\s*$/.test(node.value ?? "");
+
+/** Without comments, which the sanitizer drops: the text on both sides of one
+ *  is one text, and a line of its own leaves no row. */
+function withoutComments(children: HastNode[]): HastNode[] {
+  if (!children.some(isComment)) return children;
+  const kept: HastNode[] = [];
+  for (const child of children) {
+    if (isComment(child)) continue;
+    const last = kept[kept.length - 1];
+    if (child.type === "text" && last?.type === "text") {
+      const value = `${last.value ?? ""}${child.value ?? ""}`;
+      kept[kept.length - 1] = {
+        ...last,
+        value: value.replace(/\n\s*\n/g, "\n"),
+      };
+    } else kept.push(child);
+  }
+  return kept;
+}
+
+const isBreak = (node: HastNode | undefined) => !!node && tagOf(node) === "br";
+
+const VERBATIM = /<(\/?)(?:pre|code)(?=[\s/>])/gi;
 
 /**
  * A line an agent ended stays ended, as T3 shows it: Markdown joins the lines
  * of a paragraph, so an answer of one word a line came out as one row. Runs
- * before raw HTML is read, whose own line breaks mean nothing.
+ * before raw HTML is read, whose own line breaks mean nothing. The line break
+ * stays in the text too, where it parts two words when no row comes of it:
+ * the HTML parser drops a <br> after a <select> or a <title>.
  */
 function rehypeKeepLineBreaks() {
   const visit = (node: HastNode) => {
     if (node.tagName === "pre" || node.tagName === "code" || !node.children)
       return;
-    const children = node.children;
+    const children = withoutComments(node.children);
+    // Raw <pre> and <code> still open: what is in them keeps its own lines.
+    let verbatim = 0;
     node.children = children.flatMap((child, index) => {
-      if (child.type !== "text" || !child.value?.includes("\n")) {
+      if (child.type === "raw") {
+        for (const [, closes] of (child.value ?? "").matchAll(VERBATIM))
+          verbatim = Math.max(0, verbatim + (closes ? -1 : 1));
+        return [child];
+      }
+      if (verbatim > 0) return [child];
+      // Between the blocks of a document there is only layout.
+      if (
+        child.type !== "text" ||
+        node.type === "root" ||
+        !child.value?.includes("\n")
+      ) {
         visit(child);
         return [child];
       }
       const before = children[index - 1];
+      const after = children[index + 1];
       const lines = child.value.split("\n");
       return lines.flatMap((line, at): HastNode[] => {
-        const text = line ? [{ ...child, value: line }] : [];
-        if (at === 0) return text;
-        const after =
-          lines.slice(at).some(Boolean) || isInline(children[index + 1]);
-        const broken =
-          at === 1 &&
-          !lines[0] &&
-          (!isInline(before) || before.tagName === "br");
-        return after && !broken
+        if (at === 0) return line ? [{ ...child, value: line }] : [];
+        const more = lines.slice(at).some(Boolean);
+        const ended =
+          at === 1 && !lines[0] && (!isInline(before) || isBreak(before));
+        const row = more || (isInline(after) && !isBreak(after));
+        const text = { ...child, value: `\n${line}` };
+        return row && !ended
           ? [
               { type: "element", tagName: "br", properties: {}, children: [] },
-              ...text,
+              text,
             ]
-          : text;
+          : [text];
       });
     });
   };

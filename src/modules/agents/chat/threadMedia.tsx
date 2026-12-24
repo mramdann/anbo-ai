@@ -88,7 +88,8 @@ function OpenInEditor({ path }: { path: string }) {
  * agent wrote it as an image, or in a message the user sent with it. A file
  * the page may not show (gone, or outside the folders Anbo has open) stays a
  * chip, which says why; a `quiet` one, which the text names already, shows
- * nothing then, nor while it loads.
+ * nothing then, nor while it loads. All of it is inline, a player as wide as
+ * the row: a line break after a block would leave an empty row.
  */
 export function LocalMedia({
   path,
@@ -114,7 +115,7 @@ export function LocalMedia({
     return (
       <span
         className={cn(
-          "my-1 block animate-pulse rounded-md bg-muted/40",
+          "my-1 inline-block max-w-full animate-pulse rounded-md bg-muted/40 align-top",
           kind === "audio" ? "h-9 w-64" : "h-32 w-48",
         )}
       />
@@ -122,7 +123,7 @@ export function LocalMedia({
   }
   if (kind === "video") {
     return (
-      <span className="my-1 flex max-w-full flex-col items-start gap-0.5">
+      <span className="my-1 inline-flex w-full flex-col items-start gap-0.5 align-top">
         {/* biome-ignore lint/a11y/useMediaCaption: the agent's or the user's own file, with no captions to offer */}
         <video
           src={url}
@@ -136,7 +137,7 @@ export function LocalMedia({
   }
   if (kind === "audio") {
     return (
-      <span className="my-1 flex max-w-full flex-wrap items-center gap-2">
+      <span className="my-1 inline-flex w-full flex-wrap items-center gap-2 align-top">
         {/* biome-ignore lint/a11y/useMediaCaption: as above */}
         <audio
           src={url}

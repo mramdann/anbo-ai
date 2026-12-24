@@ -33,7 +33,7 @@ describe("thread markdown", () => {
     (html(markdown).match(/<br\/>/g) ?? []).length;
 
   it("keeps each line an agent ended on its own row", () => {
-    expect(html("1\n2\n3")).toMatch(/1<br\/>2<br\/>3/);
+    expect(html("1\n2\n3")).toMatch(/1<br\/>\n2<br\/>\n3/);
     expect(breaks("**one**\n**two**\nthree `x`\nfour")).toBe(3);
     expect(breaks("- first\n  more\n- **a**\n  **b**")).toBe(2);
     expect(breaks("> quoted\n> again")).toBe(1);
@@ -49,6 +49,60 @@ describe("thread markdown", () => {
     expect(
       breaks("text\n\n<details>\n<summary>s</summary>\nx\n</details>"),
     ).toBe(0);
+  });
+
+  it("parts the words beside raw HTML or a placeholder at a line's end", () => {
+    const text = (markdown: string) =>
+      html(markdown)
+        .replace(/<br\/>/g, "|")
+        .replace(/<[^>]+>/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    expect(text("Press <kbd>Ctrl+C</kbd>\nto stop.")).toBe(
+      "Press Ctrl+C| to stop.",
+    );
+    expect(text("Press\n<kbd>Ctrl+C</kbd> to stop.")).toBe(
+      "Press| Ctrl+C to stop.",
+    );
+    expect(text("a Promise<string>\nwhen it ends")).toBe(
+      "a Promise| when it ends",
+    );
+    expect(text("a <b>bold</b>\n<a href='https://x.dev'>link</a>")).toBe(
+      "a bold| link",
+    );
+    expect(text("one <!-- note -->\ntwo")).toBe("one | two");
+    // The HTML parser takes no <br> there.
+    expect(text("Use a <select> element\nfor the list.")).toMatch(
+      /element \|? ?for the list/,
+    );
+    // A break the agent wrote itself is the row's end, not one more row.
+    for (const broken of ["one<br>\ntwo", "one\n<br>two", "one<br/>\ntwo"])
+      expect(breaks(broken)).toBe(1);
+    expect(text("one\n<br>two")).toBe("one |two");
+    // Beside a raw block there is no row to end, but still two words.
+    expect(text("one <div>x</div>\ntwo")).toMatch(/x ?two/);
+  });
+
+  it("keeps the lines of raw code as they are", () => {
+    const code = "see <pre><code>\na\nb\n</code></pre> it\nends";
+    expect(breaks(code)).toBe(1);
+    expect(html(code)).toMatch(/a\s*(<[^>]*>|\s)*b/);
+    expect(breaks("run <code>a\nb</code> now\nthen")).toBe(1);
+    expect(html("Output: <pre>a\nb</pre>")).toContain("a\nb");
+    // Not a tag of code, only named like one.
+    expect(breaks("app@<pre-release>\nthen\nend")).toBe(2);
+    expect(breaks("one <!-- <code> -->\ntwo\nthree")).toBe(2);
+  });
+
+  it("leaves no empty row where a comment stood", () => {
+    expect(breaks("- <!-- note -->\n  text")).toBe(0);
+    expect(breaks("- one\n  <!-- note -->\n  two")).toBe(1);
+  });
+
+  it("leaves no empty row after a player or a picture that loads", () => {
+    const out = html("![clip](C:/x/demo.mp4)\ntext");
+    expect(out).toContain("inline-block");
+    expect(out).not.toMatch(/my-1 (block|flex) /);
   });
 
   it("opens local file links instead of blocking them", () => {

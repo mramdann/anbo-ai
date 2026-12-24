@@ -6,6 +6,10 @@ import { MarkdownCode, MarkdownPre, markdownCodeText } from "./markdown-code";
 import { MessageResponse } from "./message";
 
 describe("markdownCodeText", () => {
+  it("reads a line break as one", () => {
+    expect(markdownCodeText(["a", <br key="b" />, "b"])).toBe("a\nb");
+  });
+
   it("preserves text nested inside React children for HTML-wrapped code blocks", async () => {
     const React = await import("react");
 

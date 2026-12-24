@@ -18,6 +18,7 @@ export function markdownCodeText(children?: ReactNode): string {
     return children.map((child) => markdownCodeText(child)).join("");
   }
   if (isValidElement<{ children?: ReactNode }>(children)) {
+    if (children.type === "br") return "\n";
     return markdownCodeText(children.props.children);
   }
   return "";
@@ -69,9 +70,13 @@ export function MarkdownPre({
   children?: ReactNode;
   node?: unknown;
 }) {
-  return isValidElement(children)
-    ? cloneElement(children as ReactElement<{ "data-block"?: string }>, {
-        "data-block": "true",
-      })
-    : children;
+  if (isValidElement(children)) {
+    return cloneElement(
+      children as ReactElement<{ "data-block"?: string }>,
+      { "data-block": "true" },
+    );
+  }
+  // A <pre> written as HTML, with no <code> in it.
+  const code = markdownCodeText(children).replace(/^\n|\n$/g, "");
+  return code ? <ChatCodeBlock code={code} lang={null} /> : null;
 }
