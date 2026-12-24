@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.50.0](https://github.com/mramdann/anbo-ai/compare/v0.49.1...v0.50.0) (2026-12-24)
+
+
+### Features
+
+* **usage:** agent usage has one window of its own, opened from a button at the bottom of the sidebar: cost, tokens and what is left of each plan's limits. The bars above that row and the usage in the list of agents are gone ([27e66ac](https://github.com/mramdann/anbo-ai/commit/27e66ac6e0eda6c522778d751b9c4069b73e2b0e), [1d23e09](https://github.com/mramdann/anbo-ai/commit/1d23e09243fc93fabdf1c28956d2193d562dbaba))
+
+
+### Bug Fixes
+
+* **threads:** a long message sent from a narrow window, such as the web page on a phone, reaches Claude and Codex. Before, it was taken back with "none of the message showed in its terminal in time" ([df2e290](https://github.com/mramdann/anbo-ai/commit/df2e290f4f539efd5f7bbf0fcdeb0fc9944e015d), [f4bcc16](https://github.com/mramdann/anbo-ai/commit/f4bcc16cf392e59d8efcaafb2f202acf51d2ec7f), [753cb4c](https://github.com/mramdann/anbo-ai/commit/753cb4c4d9d730d1d9d93825dd92cc91a272cff7))
+* **threads:** an answer written one item a line keeps its lines. Before, they ran together into one row ([3fddc2f](https://github.com/mramdann/anbo-ai/commit/3fddc2f83cc1ec48d569a95200592e7c9f7d112b), [b090803](https://github.com/mramdann/anbo-ai/commit/b090803cf78d96396edbde99ac068cee27dc5e35), [d015ba5](https://github.com/mramdann/anbo-ai/commit/d015ba52223aa0b22520cb56bb9b51c76df1cb66))
+* **threads:** while an agent waits to come back after you resume a workspace, its thread says so instead of "No messages yet" ([3fddc2f](https://github.com/mramdann/anbo-ai/commit/3fddc2f83cc1ec48d569a95200592e7c9f7d112b))
+
 ## [0.49.1](https://github.com/mramdann/anbo-ai/compare/v0.49.0...v0.49.1) (2026-12-24)
 
 
