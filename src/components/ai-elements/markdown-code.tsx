@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Children,
   cloneElement,
   isValidElement,
   type ReactElement,
@@ -76,7 +77,16 @@ export function MarkdownPre({
       { "data-block": "true" },
     );
   }
-  // A <pre> written as HTML, with no <code> in it.
+  // A <pre> written as HTML, with no <code> in it. Links, pictures and other
+  // tags in it stay what they are.
+  const all = Children.toArray(children);
+  if (all.some((child) => isValidElement(child) && child.type !== "br")) {
+    return (
+      <pre className="my-2 overflow-x-auto whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed">
+        {children}
+      </pre>
+    );
+  }
   const code = markdownCodeText(children).replace(/^\n|\n$/g, "");
   return code ? <ChatCodeBlock code={code} lang={null} /> : null;
 }

@@ -69,6 +69,18 @@ describe("MarkdownPre", () => {
     ).toMatch(direct);
   });
 
+  it("keeps the links and lines of a <pre> written as HTML", () => {
+    const markup = renderToStaticMarkup(
+      <MessageResponse>
+        {'<pre>\n<a href="https://x.dev/a">A</a> | <a href="https://x.dev/b">B</a>\nlast\n</pre>'}
+      </MessageResponse>,
+    );
+    expect(markup).toMatch(/<pre class="[^"]*whitespace-pre-wrap/);
+    // Streamdown draws a link as a button that asks first.
+    expect(markup.match(/<(?:a|button)[^>]*data-streamdown="link"/g)).toHaveLength(2);
+    expect(markup).toContain("\nlast");
+  });
+
   it("still tells a fence without a language from inline code", () => {
     const markup = renderToStaticMarkup(
       <MessageResponse>{`${FENCE}\n\ndan \`npm test\``}</MessageResponse>,
