@@ -135,6 +135,7 @@ function PaneLeaf(props: Props) {
           leafId={node.id}
           visible={tabVisible}
           focused={focused}
+          covered={!!thread}
           initialCwd={node.cwd}
           blocks={blocks}
           ref={b.setRef}

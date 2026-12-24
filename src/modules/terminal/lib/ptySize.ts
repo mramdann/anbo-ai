@@ -7,6 +7,23 @@
  */
 export type PtySize = { cols: number; rows: number };
 
+/** The least size of a terminal behind its thread (round 206): the size a PTY
+ *  starts with. */
+const COVERED_LEAST: PtySize = { cols: 80, rows: 24 };
+
+/**
+ * The size of a terminal its thread covers. Nobody sees it there, but the CLI
+ * draws in it and Anbo reads what it drew. In a pane 17 columns wide Claude
+ * scrolled a long message inside its own box, so Anbo saw only a part of it
+ * and took it back as not typed.
+ */
+export function coveredSize(pane: PtySize): PtySize {
+  return {
+    cols: Math.max(pane.cols, COVERED_LEAST.cols),
+    rows: Math.max(pane.rows, COVERED_LEAST.rows),
+  };
+}
+
 const held = new Map<number, PtySize>();
 let heldListener: ((ptyId: number) => void) | null = null;
 let takenListener: ((ptyId: number, size: PtySize) => void) | null = null;

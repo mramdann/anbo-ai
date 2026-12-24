@@ -17,7 +17,7 @@ import { type FontWeight, Terminal } from "@xterm/xterm";
 import { shouldCursorBlink } from "./cursorBlink";
 import { shownTerminalMayTakeFocus } from "./focusGuard";
 import { terminalReadlineSequence } from "./keymap";
-import { heldScale } from "./ptySize";
+import { coveredSize, heldScale } from "./ptySize";
 import { shouldRepairWebglFrame } from "./rendererRepairPolicy";
 import { shouldShowTerminalScrollbar } from "./scrollbarVisibility";
 import {
@@ -50,6 +50,8 @@ export type SlotAdapter = {
   isLeafBlocks(leafId: number): boolean;
   isLeafBusy(leafId: number): boolean;
   isLeafVisible(leafId: number): boolean;
+  /** Its agent's thread is shown over the terminal. */
+  isLeafCovered(leafId: number): boolean;
   storeSnapshot(leafId: number, out: SerializeOutput): void;
 };
 
@@ -506,7 +508,16 @@ function createSlot(): Slot {
     host.style.transform = next === 1 ? "" : `scale(${next})`;
     host.style.transformOrigin = "0 0";
   };
-  fitAddon.proposeDimensions = () => heldSize() ?? propose();
+  fitAddon.proposeDimensions = () => {
+    const held = heldSize();
+    if (held) return held;
+    const pane = propose();
+    return pane &&
+      slot.currentLeafId !== null &&
+      adapter?.isLeafCovered(slot.currentLeafId)
+      ? coveredSize(pane)
+      : pane;
+  };
   fitAddon.fit = () => {
     const size = heldSize();
     if (!size) {
@@ -1549,6 +1560,16 @@ export function refreshLeafSlot(leafId: number): void {
   }
   repaintSlot(slot);
   if (wasParked) scheduleRevealRepair(slot, leafId);
+}
+
+/** A thread came over the terminal or left it: the pane is the same, the size
+ *  it asks for is not. One out of view is fitted when it shows. */
+export function refitLeafSlot(leafId: number): void {
+  const slot = slots.find((s) => s.currentLeafId === leafId);
+  const container = slot?.host.parentElement;
+  if (!slot || slot.parked || !container || !canFitTerminal(container)) return;
+  slot.fitAddon.fit();
+  syncPtySize(slot, leafId);
 }
 
 export function disposeLeafSlot(leafId: number): void {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  coveredSize,
   focusReportHeldBack,
   heldPtySize,
   heldScale,
@@ -24,6 +25,20 @@ describe("who speaks for a shared terminal's focus", () => {
       expect(focusReportHeldBack(9, data)).toBe(false);
     }
     expect(heldPtySize(9)).toEqual({ cols: 80, rows: 24 });
+  });
+});
+
+describe("a terminal behind its thread", () => {
+  it("is never smaller than a PTY starts, whatever its pane", () => {
+    expect(coveredSize({ cols: 17, rows: 45 })).toEqual({ cols: 80, rows: 45 });
+    expect(coveredSize({ cols: 120, rows: 9 })).toEqual({
+      cols: 120,
+      rows: 24,
+    });
+    expect(coveredSize({ cols: 119, rows: 35 })).toEqual({
+      cols: 119,
+      rows: 35,
+    });
   });
 });
 

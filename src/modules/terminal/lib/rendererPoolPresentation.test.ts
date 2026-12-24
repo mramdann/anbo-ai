@@ -75,6 +75,29 @@ describe("terminal window restore", () => {
     ).toContain("return { cols: slot.term.cols, rows: slot.term.rows }");
   });
 
+  it("fits a terminal again when its thread comes over it or leaves", () => {
+    // Another screen's size still comes first; then the thread's least size.
+    const propose = sourceBetween(
+      "fitAddon.proposeDimensions = () => {",
+      "fitAddon.fit = () => {",
+    );
+    expect(propose.indexOf("if (held) return held;")).toBeGreaterThan(-1);
+    expect(propose.indexOf("coveredSize(pane)")).toBeGreaterThan(
+      propose.indexOf("if (held) return held;"),
+    );
+    const refit = sourceBetween(
+      "export function refitLeafSlot",
+      "export function disposeLeafSlot",
+    );
+    expect(refit).toContain("slot.fitAddon.fit()");
+    expect(refit).toContain("syncPtySize(slot, leafId)");
+    expect(refit).toContain("slot.parked");
+    // The first fit of a terminal already behind its thread has to know.
+    expect(sessionSource.indexOf("s.coveredNow = covered;")).toBeLessThan(
+      sessionSource.indexOf("s.visibleNow = visible;"),
+    );
+  });
+
   it("repaints a parked terminal without invalidating the shared atlas", () => {
     expect(source).toContain("scheduleRevealRepair(slot, leafId)");
     expect(source).toContain("slot.currentLeafId !== leafId || slot.parked");

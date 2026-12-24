@@ -85,6 +85,7 @@ import {
   parkLeafSlot,
   poolSize,
   poolSlotStats,
+  refitLeafSlot,
   refreshLeafSlot,
   releaseSlot,
   setSlotFocused,
@@ -109,6 +110,8 @@ type Session = {
   shellExited: boolean;
   callbacks: Callbacks;
   visibleNow: boolean;
+  /** Its agent's thread is shown over it. */
+  coveredNow: boolean;
   focusedNow: boolean;
   disposed: boolean;
   ready: Promise<void>;
@@ -1062,6 +1065,9 @@ configureRendererPool({
   isLeafVisible(leafId) {
     return sessions.get(leafId)?.visibleNow ?? false;
   },
+  isLeafCovered(leafId) {
+    return sessions.get(leafId)?.coveredNow ?? false;
+  },
   storeSnapshot(leafId, out) {
     const s = sessions.get(leafId);
     if (!s) return;
@@ -1089,6 +1095,7 @@ function ensureSession(
     shellExited: false,
     callbacks: {},
     visibleNow: false,
+    coveredNow: false,
     focusedNow: false,
     disposed: false,
     ready: Promise.resolve(),
@@ -1660,6 +1667,7 @@ type Options = {
   container: React.RefObject<HTMLDivElement | null>;
   visible: boolean;
   focused?: boolean;
+  covered?: boolean;
   initialCwd?: string;
   blocks?: boolean;
   onSearchReady?: (addon: SearchAddon) => void;
@@ -1672,6 +1680,7 @@ export function useTerminalSession({
   container,
   visible,
   focused = true,
+  covered = false,
   initialCwd,
   blocks = false,
   onSearchReady,
@@ -1767,6 +1776,14 @@ export function useTerminalSession({
   useEffect(() => {
     applyBackgroundActive(bgActive);
   }, [bgActive]);
+
+  // Before the terminal is bound below, so its first fit knows.
+  useEffect(() => {
+    const s = sessions.get(leafId);
+    if (!s || s.coveredNow === covered) return;
+    s.coveredNow = covered;
+    refitLeafSlot(leafId);
+  }, [leafId, covered]);
 
   useEffect(() => {
     const s = sessions.get(leafId);

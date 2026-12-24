@@ -29,6 +29,8 @@ type Props = {
   visible: boolean;
   /** This leaf is the active pane within its tab — receives auto-focus. */
   focused?: boolean;
+  /** Its agent's thread is shown over it. */
+  covered?: boolean;
   initialCwd?: string;
   /** Enable command-block decorations (OSC 133) for this terminal. */
   blocks?: boolean;
@@ -43,6 +45,7 @@ export const TerminalPane = memo(
       leafId,
       visible,
       focused = true,
+      covered = false,
       initialCwd,
       blocks = false,
       onSearchReady,
@@ -60,6 +63,7 @@ export const TerminalPane = memo(
       container: containerRef,
       visible,
       focused,
+      covered,
       initialCwd,
       blocks,
       onSearchReady: (a) => onSearchReady?.(leafId, a),
