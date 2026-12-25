@@ -4,6 +4,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { joinBeat } from "@/lib/beat";
 import { cn } from "@/lib/utils";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import {
@@ -96,11 +97,12 @@ function StatusRow({
       >
         {idle ? (
           <span
+            ref={attention ? joinBeat : undefined}
             className={cn(
               "size-1.5 rounded-full bg-primary",
               // Only the blocked one beats: a finished agent is not asking for
               // anything, and a list of pulsing dots would say nothing at all.
-              attention && "animate-pulse",
+              attention && "anbo-beat",
             )}
           />
         ) : null}

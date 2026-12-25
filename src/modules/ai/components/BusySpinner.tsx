@@ -9,14 +9,22 @@ const SPOKES = [1, 0.86, 0.72, 0.58, 0.46, 0.36, 0.28, 0.2];
  * eight times a second. It can stand for minutes, which a smoothly rotating
  * icon paid for at the display's frame rate (see `joinTurn`).
  */
-export function BusySpinner({ className }: { className?: string }) {
+export function BusySpinner({
+  className,
+  decorative,
+}: {
+  className?: string;
+  /** The text beside it says what runs: nothing is announced. */
+  decorative?: boolean;
+}) {
   return (
     <svg
       ref={joinTurn}
       viewBox="0 0 24 24"
       fill="none"
-      role="status"
-      aria-label="Working"
+      {...(decorative
+        ? { "aria-hidden": true }
+        : { role: "status", "aria-label": "Working" })}
       className={cn("anbo-turn size-4 shrink-0", className)}
     >
       {SPOKES.map((opacity, index) => (

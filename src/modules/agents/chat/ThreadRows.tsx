@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { BusySpinner } from "@/modules/ai/components/BusySpinner";
 import {
   Alert02Icon,
   ArrowLeft01Icon,
@@ -7,7 +8,6 @@ import {
   ComputerTerminal01Icon,
   FileEditIcon,
   GitBranchIcon,
-  Loading03Icon,
   PauseIcon,
   PlayIcon,
   StopIcon,
@@ -19,7 +19,6 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { type ChatItem, relativeSummary } from "./chatItems";
-import { fileName, joinPath, mediaUrl, openFileRef } from "./threadFiles";
 import {
   exitCodeOf,
   isSignInError,
@@ -27,6 +26,7 @@ import {
   searchGroups,
   usageLimitOf,
 } from "./threadExtras";
+import { fileName, joinPath, mediaUrl, openFileRef } from "./threadFiles";
 
 // ---------------------------------------------------------------- images
 
@@ -585,11 +585,7 @@ export function BackgroundLine({
         aria-expanded={open}
         className="flex items-center gap-1.5 text-left text-muted-foreground hover:text-foreground"
       >
-        <HugeiconsIcon
-          icon={Loading03Icon}
-          size={12}
-          className="shrink-0 motion-safe:animate-spin"
-        />
+        <BusySpinner decorative className="size-3" />
         <span className="min-w-0 truncate">
           Running in the background ·{" "}
           <span className="font-mono text-note">

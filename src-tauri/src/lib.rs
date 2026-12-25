@@ -715,6 +715,7 @@ pub fn run() {
             anbo::transcript::anbo_watch_agent_usage,
             anbo::transcript::anbo_unwatch_agent_usage,
             anbo::chat::anbo_watch_agent_chat,
+            anbo::chat::anbo_earlier_agent_chat,
             anbo::chat::anbo_unwatch_agent_chat,
             anbo::chat::anbo_watch_agent_subchat,
             anbo::chat::anbo_chat_save_attachment,

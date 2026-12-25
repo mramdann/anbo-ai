@@ -13,9 +13,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { joinBeat } from "@/lib/beat";
 import { cn } from "@/lib/utils";
 import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
+import type { ThreadAgentId } from "@/modules/terminal/lib/leafView";
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -51,7 +53,6 @@ import {
   ThreadMenuItems,
   type ThreadMenuTarget,
 } from "./ThreadMenus";
-import type { ThreadAgentId } from "@/modules/terminal/lib/leafView";
 
 /** A pane of this workspace with an agent's thread, running or not. */
 export type LeafThread = {
@@ -193,6 +194,7 @@ function StatusDot({ session }: { session: AgentSession | null }) {
   const working = !attention && session?.status === "working";
   return (
     <span
+      ref={working ? joinBeat : undefined}
       aria-hidden
       className={cn(
         "size-2 shrink-0 rounded-full",
@@ -201,7 +203,7 @@ function StatusDot({ session }: { session: AgentSession | null }) {
           : attention
             ? "bg-primary"
             : working
-              ? "bg-amber-500 shadow-[0_0_0_3px] shadow-amber-500/20 motion-safe:animate-pulse"
+              ? "bg-amber-500 shadow-[0_0_0_3px] shadow-amber-500/20 anbo-beat"
               : "bg-emerald-500",
       )}
     />

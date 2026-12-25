@@ -26,7 +26,7 @@ use crate::modules::{
 const CHUNK: usize = 1024 * 1024;
 /// A record longer than this is skipped whole (Claude writes pasted images
 /// inline); usage records are a few KB.
-const LINE_LIMIT: usize = 8 * 1024 * 1024;
+pub(super) const LINE_LIMIT: usize = 8 * 1024 * 1024;
 /// The first read of an old transcript runs at about 20 MB/s and one at a time,
 /// so resuming a workspace with long sessions does not crowd the disk.
 const FIRST_SCAN_PAUSE: Duration = Duration::from_millis(50);
@@ -42,6 +42,8 @@ static FIRST_SCAN: Mutex<()> = Mutex::new(());
 pub(crate) trait LineSink {
     /// The file was rewritten from the start: forget what was read.
     fn reset(&mut self);
+    /// Where in the file the next [`LineSink::line`] begins.
+    fn at(&mut self, _offset: u64) {}
     fn line(&mut self, line: &[u8]);
 }
 
@@ -109,8 +111,10 @@ impl Follower {
     }
 
     fn feed(&mut self, mut bytes: &[u8], sink: &mut dyn LineSink) {
+        let fed = self.offset;
         while let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
             let head = &bytes[..end];
+            sink.at(fed.saturating_sub((bytes.len() + self.pending.len()) as u64));
             if self.discarding {
                 self.discarding = false;
             } else if self.pending.is_empty() {

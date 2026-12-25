@@ -9,11 +9,11 @@ import { cn } from "@/lib/utils";
 import { useLeafWorktree } from "@/modules/agents/lib/agentWorktree";
 import { COMPACT_CONTENT } from "@/modules/explorer/lib/menuItemClass";
 import { useScheduledTasks } from "@/modules/schedule/scheduleStore";
+import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
   readTerminalScreen,
   shellStartError,
 } from "@/modules/terminal/lib/terminalBridge";
-import { useLeafView } from "@/modules/terminal/lib/leafView";
 import {
   ComputerTerminal01Icon,
   GitBranchIcon,
@@ -37,9 +37,9 @@ import { AgentIcon } from "../lib/agentIcon";
 import { readAgentScreen } from "../lib/agentScreenClassifier";
 import {
   type AgentUsage,
+  currentLimits,
   formatTokens,
   limitLabel,
-  currentLimits,
   usageSummary,
   useAgentUsageStore,
 } from "../lib/agentUsage";
@@ -94,11 +94,13 @@ import {
   sameState,
   type TerminalPrompt,
 } from "./terminalPrompt";
+import { ThreadAwake, useThreadAwake } from "./threadAwake";
 import {
   type TurnChanges,
   useTurnRanges,
   useTurnRevert,
 } from "./threadChanges";
+import { queueOf } from "./threadDrafts";
 import { type CliProblem, cliProblemOf, liveTailOf } from "./threadExtras";
 import { runInTerminalBeside } from "./threadFiles";
 import {
@@ -152,7 +154,9 @@ function useTerminalScreen(
     model: string;
     effort?: string;
   } | null>(null);
+  const awake = useThreadAwake();
   useEffect(() => {
+    if (!awake) return;
     if (!active) {
       setPrompt(null);
       setProblem(null);
@@ -186,7 +190,7 @@ function useTerminalScreen(
     read();
     const timer = setInterval(read, PROMPT_POLL_MS);
     return () => clearInterval(timer);
-  }, [leafId, active, claude, agent, footerOf]);
+  }, [leafId, active, claude, agent, footerOf, awake]);
   return { prompt, mode, problem, footer };
 }
 
@@ -218,7 +222,16 @@ function useStuckScreen(
     };
     setStuck(false);
   }, [leafId, running]);
+  const awake = useThreadAwake();
+  const rested = useRef(false);
   useEffect(() => {
+    if (!awake) {
+      rested.current = true;
+      return;
+    }
+    // A screen not looked at for a while has not been seen standing still.
+    if (rested.current) last.current.since = Date.now();
+    rested.current = false;
     if (!running) return;
     const read = () => {
       const now = last.current;
@@ -246,7 +259,7 @@ function useStuckScreen(
     read();
     const timer = setInterval(read, 600);
     return () => clearInterval(timer);
-  }, [leafId, agent, running, attention, working]);
+  }, [leafId, agent, running, attention, working, awake]);
   return stuck;
 }
 
@@ -258,7 +271,8 @@ const TAIL_POLL_MS = 1_000;
  * of the answer being written: the transcript has a message only once it is
  * whole.
  */
-function useLiveTail(leafId: number, agent: ThreadAgent, working: boolean) {
+function useLiveTail(leafId: number, agent: ThreadAgent, busy: boolean) {
+  const working = useThreadAwake() && busy;
   const [tail, setTail] = useState<{
     status: string | null;
     lines: string[];
@@ -778,11 +792,30 @@ function EmptyState({
 /** How long a sent message may go unanswered before the thread says so. */
 const QUIET_AFTER_MS = 15_000;
 
-export default function AgentChatView(props: Props) {
-  const { leafId, spaceId, agent, cwd, className } = props;
+/**
+ * A thread, which rests while nobody sees it (`ThreadAwake`). One with a
+ * message waiting for the agent's turn to end, or in the middle of a rewind,
+ * keeps working out of sight: that message has to go out.
+ */
+export default function AgentChatView({
+  visible = true,
+  ...props
+}: Props & { visible?: boolean }) {
+  const [held, setHeld] = useState(() => queueOf(props.leafId).length > 0);
+  return (
+    <ThreadAwake.Provider value={visible || held}>
+      <ThreadView {...props} visible={visible} onHold={setHeld} />
+    </ThreadAwake.Provider>
+  );
+}
+
+function ThreadView(
+  props: Props & { visible: boolean; onHold: (held: boolean) => void },
+) {
+  const { leafId, spaceId, agent, cwd, className, visible, onHold } = props;
   const session = useAgentStore((s) => s.sessions[leafId]);
   const showTerminalFor = useLeafView((s) => s.showTerminal);
-  const { list, load } = useChatTranscript(props, session?.startedAt);
+  const { list, load, earlier } = useChatTranscript(props, session?.startedAt);
   // A new session in the same tab (after /clear): the one before stays
   // readable above a "New session" divider. A fork's first session is not a
   // move.
@@ -939,7 +972,7 @@ export default function AgentChatView(props: Props) {
         : session?.status === "waiting"
           ? "Ready"
           : (session?.status ?? "Starting");
-  const { scroller, away, onScroll, toEnd, restore } = useStickToBottom();
+  const { scroller, away, onScroll, toEnd, restore, hold } = useStickToBottom();
   // The thread opens where the user left it, once its rows are in.
   const restored = useRef(false);
   const filled = list.items.length > 0;
@@ -980,6 +1013,11 @@ export default function AgentChatView(props: Props) {
     files?: File[];
   } | null>(null);
   const [rewinding, setRewinding] = useState(false);
+  const [queueHeld, setQueueHeld] = useState(() => queueOf(leafId).length > 0);
+  useEffect(
+    () => onHold(queueHeld || rewinding),
+    [onHold, queueHeld, rewinding],
+  );
   // Edit from here and Fork from here go through Claude Code's own /rewind;
   // Codex has no such menu to drive yet.
   const branch = useMemo<BranchActions | undefined>(() => {
@@ -1440,6 +1478,10 @@ export default function AgentChatView(props: Props) {
       }}
       onCopy={copyAsMarkdown}
       aria-label={`Thread with ${name}`}
+      // Out of sight nothing in it is styled, laid out, painted or animated:
+      // one shimmer in a hidden workspace had the whole window drawn at the
+      // display rate (round 212). Its scroll place and state stay.
+      style={visible ? undefined : { contentVisibility: "hidden" }}
       className={cn(
         "@container/thread relative flex min-h-0 flex-row bg-background",
         className,
@@ -1505,13 +1547,25 @@ export default function AgentChatView(props: Props) {
                 <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-5 px-5 py-5">
                   {list.truncated || hidden > 0 ? (
                     <div className="flex justify-center">
-                      {hidden > 0 ? (
+                      {hidden > 0 || earlier.can ? (
                         <button
                           type="button"
-                          onClick={() => setShown((count) => count + PAGE)}
+                          disabled={!hidden && earlier.state === "loading"}
+                          onClick={() => {
+                            const more = () => {
+                              hold();
+                              setShown((count) => count + PAGE);
+                            };
+                            if (hidden > 0) more();
+                            else earlier.load(more);
+                          }}
                           className="rounded-md px-2 py-1 text-note text-muted-foreground hover:bg-accent hover:text-foreground"
                         >
-                          Show earlier messages
+                          {hidden > 0 || earlier.state === "idle"
+                            ? "Show earlier messages"
+                            : earlier.state === "loading"
+                              ? "Reading earlier messages…"
+                              : "Could not read them. Try again"}
                         </button>
                       ) : (
                         <span className="text-note text-muted-foreground">
@@ -1682,6 +1736,7 @@ export default function AgentChatView(props: Props) {
                 onClaudeMode={(next) => setClaudeMode(leafId, next)}
                 history={history}
                 insert={insert}
+                onQueue={setQueueHeld}
                 offline={offline}
                 compactHint={compactHint}
                 onSideChat={sideChats ? openSideChat : undefined}

@@ -3,16 +3,16 @@ import { threadActions } from "@/modules/agents/lib/threadActions";
 import { useThreadTarget } from "@/modules/agents/lib/threadTarget";
 import { remoteForward } from "@/modules/remote/forward";
 import { useSpaces } from "@/modules/spaces/lib/useSpaces";
-import { readPromptGhost } from "@/modules/terminal/lib/terminalBridge";
 import { setThreadDropHandler } from "@/modules/terminal/lib/leafView";
+import { readPromptGhost } from "@/modules/terminal/lib/terminalBridge";
 import {
   ArrowUp02Icon,
   Attachment01Icon,
-  Folder01Icon,
   Cancel01Icon,
   Comment01Icon,
   ComputerTerminal01Icon,
   File01Icon,
+  Folder01Icon,
   Image01Icon,
   Loading03Icon,
   MusicNote01Icon,
@@ -36,8 +36,17 @@ import {
 } from "./composerMentions";
 import { clearCommand, isClearCommand, useFreshSessions } from "./freshSession";
 import { ModelPicker } from "./ModelPicker";
-import { SnapshotButton } from "./windowSnapshot";
 import { useClaudeCatalog } from "./modelChoices";
+import { PermissionPicker } from "./PermissionPicker";
+import {
+  reviewLabel,
+  useLeafReviewComments,
+  useReviewComments,
+  withReviews,
+} from "./reviewComments";
+import { sideQuestion } from "./sideChat";
+import type { ClaudeMode } from "./terminalPrompt";
+import { useThreadAwake } from "./threadAwake";
 import {
   draftOf,
   keepDraft,
@@ -49,16 +58,7 @@ import {
   stashOf,
   useUnsentDrafts,
 } from "./threadDrafts";
-import { PermissionPicker } from "./PermissionPicker";
 import { mediaKindOf, openFileRef } from "./threadFiles";
-import {
-  reviewLabel,
-  useLeafReviewComments,
-  useReviewComments,
-  withReviews,
-} from "./reviewComments";
-import { AttachmentThumb } from "./threadMedia";
-import type { ClaudeMode } from "./terminalPrompt";
 import {
   type Attachment,
   attachmentFor,
@@ -72,7 +72,8 @@ import {
   sendThreadMessage,
   type ThreadAgent,
 } from "./threadInput";
-import { sideQuestion } from "./sideChat";
+import { AttachmentThumb } from "./threadMedia";
+import { SnapshotButton } from "./windowSnapshot";
 
 /** A browser's file picker: what the remote page attaches with. */
 function pickLocalFiles(): Promise<File[]> {
@@ -154,6 +155,7 @@ export function ThreadComposer({
   history,
   insert,
   offline = false,
+  onQueue,
   compactHint = false,
   onSideChat,
   sessionId = null,
@@ -193,6 +195,8 @@ export function ThreadComposer({
   /** No agent runs in this tab: a message would reach its shell, which would
    *  run it as a command, so nothing is sent. */
   offline?: boolean;
+  /** Whether a message waits here for the agent's turn to end. */
+  onQueue: (waiting: boolean) => void;
   /** The session sat idle a long while with a large context: compacting
    *  first saves reading it all again. */
   compactHint?: boolean;
@@ -243,7 +247,9 @@ export function ThreadComposer({
   const [ghost, setGhost] = useState<string | null>(null);
   const putAway = useRef<string | null>(null);
   const empty = text === "";
+  const awake = useThreadAwake();
   useEffect(() => {
+    if (!awake) return;
     if (agent !== "claude" || working || waiting || offline || !empty) {
       setGhost(null);
       return;
@@ -255,7 +261,7 @@ export function ThreadComposer({
     look();
     const timer = setInterval(look, 1500);
     return () => clearInterval(timer);
-  }, [agent, working, waiting, offline, empty, leafId]);
+  }, [agent, working, waiting, offline, empty, leafId, awake]);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -330,6 +336,8 @@ export function ThreadComposer({
     [leafId, text, attachments],
   );
   useEffect(() => keepQueue(leafId, queue), [leafId, queue]);
+  const queueWaits = queue.length > 0 || afterCompact !== null || sending;
+  useEffect(() => onQueue(queueWaits), [onQueue, queueWaits]);
   useEffect(() => keepStash(leafId, stash), [leafId, stash]);
 
   // Stop turns into Force stop when the agent goes on after it.

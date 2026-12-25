@@ -3,7 +3,15 @@ import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { applyBatch, type ChatBatch, type ChatList } from "./chatItems";
+import {
+  applyBatch,
+  type ChatBatch,
+  type ChatList,
+  type EarlierPage,
+  earlierFrom,
+  prependEarlier,
+} from "./chatItems";
+import { useThreadAwake } from "./threadAwake";
 import type { ThreadAgent } from "./threadInput";
 
 /** What a thread view gets from its pane. */
@@ -30,11 +38,23 @@ export type TranscriptSource = Pick<
 
 export type Load = "loading" | "ready" | "waiting";
 
+/** Loading the messages from before the ones a thread holds. */
+export type Earlier = {
+  /** There are some, and they can be loaded here. */
+  can: boolean;
+  state: "idle" | "loading" | "failed";
+  /** `shown` runs right before they join the list. */
+  load: (shown: () => void) => void;
+};
+
+const NOTHING: ChatList = { items: [], truncated: false };
+
 /**
  * Follows a transcript while mounted: the session's own, or with `subagent`
  * the transcript of the subagent that tool call started. The watch is started
  * again when the agent's process changes, since closing a PTY ends its
- * watches.
+ * watches. While the thread rests (`ThreadAwake`) what comes in is kept and
+ * not drawn; only a new title is, for the Agents list.
  */
 export function useChatTranscript(
   props: TranscriptSource,
@@ -43,20 +63,36 @@ export function useChatTranscript(
 ) {
   const { leafId, agent, accountDir, cwd } = props;
   const sessionId = props.sessionId ?? props.forkedFrom ?? null;
-  const [list, setList] = useState<ChatList>({ items: [], truncated: false });
+  const awake = useThreadAwake();
+  const [list, setList] = useState<ChatList>(NOTHING);
   const [load, setLoad] = useState<Load>("loading");
+  const [earlierState, setEarlierState] = useState<Earlier["state"]>("idle");
+  const latest = useRef<ChatList>(NOTHING);
+  const drawing = useRef(awake);
+  const show = useRef((next: ChatList) => {
+    const before = latest.current;
+    latest.current = next;
+    if (drawing.current || next.info?.title !== before.info?.title)
+      setList(next);
+  }).current;
+  // Before the paint, so a thread that shows again never shows an old list.
+  useLayoutEffect(() => {
+    drawing.current = awake;
+    if (awake) setList(latest.current);
+  }, [awake]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: processKey restarts the watch on purpose
   useEffect(() => {
+    setEarlierState("idle");
     if (!cwd || !sessionId) {
-      setList({ items: [], truncated: false });
+      show(NOTHING);
       setLoad("waiting");
       return;
     }
     let disposed = false;
     let key: string | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    setList({ items: [], truncated: false });
+    show(NOTHING);
     setLoad("loading");
 
     const start = (attempt: number) => {
@@ -77,7 +113,7 @@ export function useChatTranscript(
       const channel = new Channel<ChatBatch>();
       channel.onmessage = (batch) => {
         if (disposed || key !== current) return;
-        setList((previous) => applyBatch(previous, batch));
+        show(applyBatch(latest.current, batch));
         setLoad("ready");
       };
       const watch = subagent
@@ -126,7 +162,32 @@ export function useChatTranscript(
     };
   }, [leafId, agent, sessionId, accountDir, cwd, processKey, subagent]);
 
-  return { list, load };
+  const earlier: Earlier = {
+    can: !subagent && earlierFrom(list) !== null,
+    state: earlierState,
+    load: (shown) => {
+      const held = latest.current;
+      const before = earlierFrom(held);
+      if (before === null || earlierState === "loading") return;
+      setEarlierState("loading");
+      invoke<EarlierPage>("anbo_earlier_agent_chat", {
+        cwd,
+        agent,
+        sessionId,
+        accountDir,
+        before,
+      })
+        .then((page) => {
+          setEarlierState("idle");
+          // Another session, or a rewind, since: that page fits no longer.
+          if (earlierFrom(latest.current) !== before) return;
+          shown();
+          show(prependEarlier(latest.current, page));
+        })
+        .catch(() => setEarlierState("failed"));
+    },
+  };
+  return { list, load, earlier };
 }
 
 /** Keeps a scroller at its bottom while the user has not scrolled up. */
@@ -134,10 +195,15 @@ export function useStickToBottom() {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [away, setAway] = useState(false);
+  const fromEnd = useRef<number | null>(null);
   // After every render: while stuck to the end, new rows stay in view.
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (element && stick.current) element.scrollTop = element.scrollHeight;
+    if (!element) return;
+    if (fromEnd.current !== null)
+      element.scrollTop = element.scrollHeight - fromEnd.current;
+    else if (stick.current) element.scrollTop = element.scrollHeight;
+    fromEnd.current = null;
   });
   return {
     scroller,
@@ -154,6 +220,11 @@ export function useStickToBottom() {
       setAway(false);
       const element = scroller.current;
       if (element) element.scrollTop = element.scrollHeight;
+    },
+    /** Rows join on top at the next render: what is in view stays there. */
+    hold: () => {
+      const element = scroller.current;
+      if (element) fromEnd.current = element.scrollHeight - element.scrollTop;
     },
     /** Puts the scroller back where the user left it. */
     restore: (top: number) => {

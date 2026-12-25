@@ -127,8 +127,11 @@ impl OutputLog {
             }
             let front = self.chunks.pop_front().expect("front chunk exists");
             // Only output no channel was handed counts as dropped here; the
-            // UI finds by itself what it was handed and does not hold.
-            self.dropped += front.end().saturating_sub(self.sent.max(front.offset));
+            // UI finds by itself what it was handed and does not hold. What
+            // it says it holds was handed over: its word can come back before
+            // `mark_sent` notes the send (round 212).
+            let reached = self.sent.max(self.taken).max(front.offset);
+            self.dropped += front.end().saturating_sub(reached);
             self.start = self.chunks.front().map_or(self.end, |next| next.offset);
         }
     }
@@ -274,6 +277,17 @@ mod tests {
         log.taken_upto(11);
         assert_eq!(log.taken, 13);
         assert_eq!(log.chunks.len(), 1, "a chunk stays until all of it is held");
+    }
+
+    #[test]
+    fn output_the_ui_holds_before_the_send_is_noted_is_not_dropped() {
+        let mut log = OutputLog::default();
+        log.push(b"screen");
+        log.taken_upto(6);
+        assert_eq!(log.chunks.len(), 0);
+        assert_eq!(log.take_dropped(), 0);
+        log.mark_sent(6);
+        assert_eq!(log.unsent(), None);
     }
 
     #[test]

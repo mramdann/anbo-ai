@@ -1,7 +1,3 @@
-import { GitCompareIcon, UndoIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,8 +23,13 @@ import {
   useCheckpointVersions,
 } from "@/modules/agents/lib/checkpoints";
 import { ptyIdForLeaf } from "@/modules/terminal/lib/terminalBridge";
+import { GitCompareIcon, UndoIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import type { Turn } from "./chatItems";
 import type { TurnOption } from "./ThreadDiffPanel";
+import { useThreadAwake } from "./threadAwake";
 
 /**
  * A thread's turns and the checkpoints Anbo took around them (round 177):
@@ -67,8 +68,10 @@ export function useTurnRanges(
     cwd ? (s.versions[cwd] ?? 0) : 0,
   );
   const [all, setAll] = useState<Checkpoint[]>([]);
+  const awake = useThreadAwake();
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new checkpoint reads the list again
   useEffect(() => {
+    if (!awake) return;
     if (!cwd) {
       setAll([]);
       return;
@@ -80,7 +83,7 @@ export function useTurnRanges(
     return () => {
       alive = false;
     };
-  }, [cwd, version]);
+  }, [cwd, version, awake]);
 
   return useMemo(() => {
     const ranges = new Map<string, TurnRange>();

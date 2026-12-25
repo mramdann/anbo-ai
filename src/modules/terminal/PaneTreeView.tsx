@@ -3,6 +3,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { SearchAddon } from "@xterm/addon-search";
 import { Fragment, lazy, Suspense } from "react";
@@ -109,6 +110,7 @@ function PaneLeaf(props: Props) {
             accountDir={resume.accountDir ?? null}
             tabName={tabName}
             cwd={node.cwd ?? tabCwd ?? null}
+            visible={tabVisible}
             className="absolute inset-0 z-10"
           />
         </Suspense>
@@ -127,8 +129,14 @@ function PaneLeaf(props: Props) {
         </div>
       ) : null}
       <div
-        className="relative min-h-0 w-full flex-1"
-        style={thread ? { visibility: "hidden" } : undefined}
+        // Not drawn under a thread either: xterm rests while its element is
+        // skipped and draws itself whole when it shows. A busy agent's covered
+        // terminal cost the GPU a third of a core (round 212). The element
+        // around it keeps its size, so the shell's rows and columns follow.
+        className={cn(
+          "relative min-h-0 w-full flex-1",
+          thread && "invisible [&_.xterm]:[content-visibility:hidden]",
+        )}
         aria-hidden={thread || undefined}
       >
         <TerminalPane

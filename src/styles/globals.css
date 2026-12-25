@@ -1082,7 +1082,16 @@ html *::-webkit-scrollbar {
 
 /* Text shimmer loop (replaces motion background-position animation). Driven by
  * --shimmer-duration / --shimmer-spread set inline per instance. */
-@keyframes anbo-shimmer {
+@keyframes anbo-shimmer-a {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+/* The same crossing under a second name: a change of name starts it over. */
+@keyframes anbo-shimmer-b {
   from {
     background-position: 100% center;
   }
@@ -1106,7 +1115,13 @@ html *::-webkit-scrollbar {
       var(--color-muted-foreground),
       var(--color-muted-foreground)
     );
-  animation: anbo-shimmer var(--shimmer-duration, 2s) linear infinite;
+  background-position: 0% center;
+}
+.anbo-shimmer[data-pass="a"] {
+  animation: anbo-shimmer-a var(--shimmer-duration, 1.4s) linear 1;
+}
+.anbo-shimmer[data-pass="b"] {
+  animation: anbo-shimmer-b var(--shimmer-duration, 1.4s) linear 1;
 }
 
 /* A light sweeping left to right across a solid control. The update button is
@@ -1235,9 +1250,8 @@ html *::-webkit-scrollbar {
   .anbo-reveal {
     transition: none;
   }
-  .anbo-shimmer {
+  .anbo-shimmer[data-pass] {
     animation: none;
-    background-position: 0% center;
   }
   .anbo-sheen[data-pass]::before,
   .anbo-sheen[data-pass]::after {

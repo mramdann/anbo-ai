@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 import { scrollSidewaysOnWheel } from "@/lib/wheelSideways";
+import { BusySpinner } from "@/modules/ai/components/BusySpinner";
 import {
   AlertCircleIcon,
   ArrowLeft01Icon,
@@ -7,7 +8,6 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
-  Loading03Icon,
   QuoteDownIcon,
   SentIcon,
   StopIcon,
@@ -34,6 +34,7 @@ import {
 } from "./sideChat";
 import type { DiffSource, TurnOption } from "./ThreadDiffPanel";
 import { ThreadTimeline, useNow } from "./ThreadTimeline";
+import { useThreadAwake } from "./threadAwake";
 import {
   ScrollToEnd,
   type ThreadProps,
@@ -117,8 +118,10 @@ function useSubagentOverview(
   const [byId, setById] = useState<Map<string, SubagentSummary>>(
     () => new Map(),
   );
+  const awake = useThreadAwake();
   // A new subagent (count) reads the list again.
   useEffect(() => {
+    if (!awake) return;
     if (!active || !cwd || !sessionId || props.agent !== "claude" || !count)
       return;
     let disposed = false;
@@ -143,7 +146,7 @@ function useSubagentOverview(
       disposed = true;
       clearInterval(timer);
     };
-  }, [active, cwd, sessionId, accountDir, props.agent, running, count]);
+  }, [awake, active, cwd, sessionId, accountDir, props.agent, running, count]);
   return byId;
 }
 
@@ -281,17 +284,16 @@ function SubagentRow({
               : "text-muted-foreground",
         )}
       >
-        <HugeiconsIcon
-          icon={
-            item.status === "error"
-              ? AlertCircleIcon
-              : running
-                ? Loading03Icon
-                : CheckmarkCircle02Icon
-          }
-          size={13}
-          className={running ? "motion-safe:animate-spin" : undefined}
-        />
+        {running ? (
+          <BusySpinner decorative className="size-[13px]" />
+        ) : (
+          <HugeiconsIcon
+            icon={
+              item.status === "error" ? AlertCircleIcon : CheckmarkCircle02Icon
+            }
+            size={13}
+          />
+        )}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-body text-foreground">
@@ -338,11 +340,11 @@ function SideChatRow({
         className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
       >
         <span className="grid size-4 shrink-0 place-items-center text-muted-foreground">
-          <HugeiconsIcon
-            icon={run?.running ? Loading03Icon : BubbleChatAddIcon}
-            size={13}
-            className={run?.running ? "motion-safe:animate-spin" : undefined}
-          />
+          {run?.running ? (
+            <BusySpinner decorative className="size-[13px]" />
+          ) : (
+            <HugeiconsIcon icon={BubbleChatAddIcon} size={13} />
+          )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-body text-foreground">
@@ -543,11 +545,7 @@ function SideChatView({
               </div>
             ) : running ? (
               <div className="flex items-center gap-1.5 text-chrome text-muted-foreground">
-                <HugeiconsIcon
-                  icon={Loading03Icon}
-                  size={12}
-                  className="motion-safe:animate-spin"
-                />
+                <BusySpinner decorative className="size-3" />
                 Thinking…
               </div>
             ) : null}

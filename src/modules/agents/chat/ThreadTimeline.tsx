@@ -1,5 +1,6 @@
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
+import { BusySpinner } from "@/modules/ai/components/BusySpinner";
 import { currentWorkspaceEnv } from "@/modules/workspace/env";
 import {
   ArrowDown01Icon,
@@ -14,7 +15,6 @@ import {
   FloppyDiskIcon,
   GitForkIcon,
   Globe02Icon,
-  Loading03Icon,
   McpServerIcon,
   NoteIcon,
   PencilEdit02Icon,
@@ -53,6 +53,7 @@ import {
   SteerBubble,
   ToolDetail,
 } from "./ThreadRows";
+import { useThreadAwake } from "./threadAwake";
 import { ChangesRow, type TurnChanges } from "./threadChanges";
 import { commandProgram } from "./threadExtras";
 import { mediaKindOf, openFileRef } from "./threadFiles";
@@ -98,12 +99,13 @@ function ToolName({ tool }: { tool: string | undefined }) {
 /** A clock that ticks once a second while `on`. */
 export function useNow(on: boolean): number {
   const [now, setNow] = useState(() => Date.now());
+  const ticking = useThreadAwake() && on;
   useEffect(() => {
-    if (!on) return;
+    if (!ticking) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
-  }, [on]);
+  }, [ticking]);
   return now;
 }
 
@@ -405,20 +407,14 @@ function DiffLines({ meta, cwd }: { meta: EditMeta; cwd: string | null }) {
 }
 
 function StatusIcon({ status }: { status: ChatItem["status"] }) {
-  const icon =
-    status === "running"
-      ? Loading03Icon
-      : status === "error"
-        ? Cancel01Icon
-        : Tick02Icon;
+  if (status === "running")
+    return <BusySpinner decorative className="size-3 text-muted-foreground" />;
   return (
     <HugeiconsIcon
-      icon={icon}
+      icon={status === "error" ? Cancel01Icon : Tick02Icon}
       size={12}
       className={cn(
         "shrink-0",
-        status === "running" &&
-          "text-muted-foreground motion-safe:animate-spin",
         status === "error" && "text-destructive",
         status === "done" && "text-muted-foreground/60",
       )}
@@ -529,11 +525,15 @@ function WorkGroup({
         aria-expanded={open}
         className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-chrome text-muted-foreground hover:bg-accent/60 hover:text-foreground"
       >
-        <HugeiconsIcon
-          icon={running ? Loading03Icon : KIND_ICON[tool]}
-          size={13}
-          className={cn("shrink-0", running && "motion-safe:animate-spin")}
-        />
+        {running ? (
+          <BusySpinner decorative className="size-[13px]" />
+        ) : (
+          <HugeiconsIcon
+            icon={KIND_ICON[tool]}
+            size={13}
+            className="shrink-0"
+          />
+        )}
         <span>{groupTitle(tool, items)}</span>
         {failed ? (
           <span className="text-destructive">{failed} failed</span>
@@ -592,11 +592,11 @@ export function SubagentCard({
       className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-left hover:bg-accent/50"
     >
       <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
-        <HugeiconsIcon
-          icon={running ? Loading03Icon : Robot01Icon}
-          size={13}
-          className={running ? "motion-safe:animate-spin" : undefined}
-        />
+        {running ? (
+          <BusySpinner decorative className="size-[13px]" />
+        ) : (
+          <HugeiconsIcon icon={Robot01Icon} size={13} />
+        )}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-body text-foreground">

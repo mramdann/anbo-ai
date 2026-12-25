@@ -1,4 +1,4 @@
-import { joinBeat } from "@/lib/beat";
+import { joinBeat, joinTurn } from "@/lib/beat";
 import { AgentIcon } from "@/modules/agents/lib/agentIcon";
 import {
   type AgentResumePhase,
@@ -223,7 +223,11 @@ function AgentTabIcon({
     >
       <AgentIcon agent={agent} size={pixels} tone="brand" />
       {resumePhase === "resuming" ? (
-        <span className="absolute -right-1 -bottom-1 size-2 animate-spin rounded-full border-[1.5px] border-primary border-t-transparent ring-1 ring-background" />
+        // Agents that wait for memory to resume stand like this for minutes.
+        <span
+          ref={joinTurn}
+          className="anbo-turn absolute -right-1 -bottom-1 size-2 rounded-full border-[1.5px] border-primary border-t-transparent ring-1 ring-background"
+        />
       ) : resumePhase === "failed" ? (
         <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-destructive ring-1 ring-background" />
       ) : badgeClass ? (

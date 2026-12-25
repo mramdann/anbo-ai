@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { BusySpinner } from "@/modules/ai/components/BusySpinner";
 import { readTerminalScreen } from "@/modules/terminal/lib/terminalBridge";
 import {
   AlertCircleIcon,
@@ -8,7 +9,6 @@ import {
   CheckListIcon,
   CircleIcon,
   ComputerTerminal01Icon,
-  Loading03Icon,
   SecurityCheckIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -27,6 +27,7 @@ import {
   optionKey,
   type TerminalPrompt,
 } from "./terminalPrompt";
+import { useThreadAwake } from "./threadAwake";
 import {
   answerQuestion,
   answerTerminalPrompt,
@@ -76,23 +77,23 @@ export function TodoCard({ todos }: { todos: TodoMeta }) {
               key={at}
               className="flex min-w-0 items-start gap-2 text-chrome"
             >
-              <HugeiconsIcon
-                icon={
-                  todo.status === "completed"
-                    ? Tick02Icon
-                    : todo.status === "in_progress"
-                      ? Loading03Icon
-                      : CircleIcon
-                }
-                size={12}
-                className={cn(
-                  "mt-0.5 shrink-0",
-                  todo.status === "completed" && "text-emerald-400",
-                  todo.status === "in_progress" &&
-                    "text-foreground motion-safe:animate-spin",
-                  todo.status === "pending" && "text-muted-foreground",
-                )}
-              />
+              {todo.status === "in_progress" ? (
+                <BusySpinner
+                  decorative
+                  className="mt-0.5 size-3 text-foreground"
+                />
+              ) : (
+                <HugeiconsIcon
+                  icon={todo.status === "completed" ? Tick02Icon : CircleIcon}
+                  size={12}
+                  className={cn(
+                    "mt-0.5 shrink-0",
+                    todo.status === "completed"
+                      ? "text-emerald-400"
+                      : "text-muted-foreground",
+                  )}
+                />
+              )}
               <span
                 className={cn(
                   "min-w-0",
@@ -626,10 +627,12 @@ export function ScreenCard({
   onShowTerminal: () => void;
 }) {
   const [screen, setScreen] = useState(() => screenEnd(leafId));
+  const awake = useThreadAwake();
   useEffect(() => {
+    if (!awake) return;
     const timer = setInterval(() => setScreen(screenEnd(leafId)), 400);
     return () => clearInterval(timer);
-  }, [leafId]);
+  }, [leafId, awake]);
   const press = (key: ScreenKey | null, text?: string) =>
     void pressScreenKey(leafId, key, text)
       .catch(() => false)

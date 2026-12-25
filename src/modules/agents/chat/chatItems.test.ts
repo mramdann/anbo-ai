@@ -5,20 +5,28 @@ import {
   CHAT_KEEP,
   type ChatItem,
   type ChatList,
+  earlierFrom,
   formatDuration,
   groupRows,
   groupTitle,
   latestTodos,
   modelLabel,
   pendingQuestion,
+  prependEarlier,
   relativeSummary,
   toolKind,
+  WHOLE_KEEP,
 } from "./chatItems";
 
 const empty: ChatList = { items: [], truncated: false };
 
 function item(id: string, kind: ChatItem["kind"] = "assistant"): ChatItem {
   return { id, kind, text: id };
+}
+
+/** An item with a place in its transcript, a hundred bytes a record. */
+function at(n: number): ChatItem {
+  return { ...item(`m${n}`), pos: n * 100 };
 }
 
 describe("applyBatch", () => {
@@ -48,11 +56,98 @@ describe("applyBatch", () => {
       list = applyBatch(list, {
         reset: false,
         truncated: false,
-        items: [item(`m${index}`)],
+        items: [at(index)],
       });
     expect(list.items).toHaveLength(CHAT_KEEP);
     expect(list.items[0].id).toBe("m3");
     expect(list.truncated).toBe(true);
+    // Earlier ones load from the place of the first item held.
+    expect(earlierFrom(list)).toBe(300);
+  });
+
+  it("drops the items of one record together", () => {
+    const items = Array.from({ length: CHAT_KEEP + 1 }, (_, n) => at(n));
+    items[1] = { ...items[1], pos: 0 };
+    items[2] = { ...items[2], pos: 0 };
+    const list = applyBatch(empty, { reset: true, truncated: false, items });
+    expect(list.items[0].id).toBe("m3");
+    expect(earlierFrom(list)).toBe(300);
+  });
+
+  it("holds a session that comes whole, which has nowhere to load from", () => {
+    const items = Array.from({ length: CHAT_KEEP * 3 }, (_, n) =>
+      item(`w${n}`),
+    );
+    const list = applyBatch(empty, { reset: true, truncated: false, items });
+    expect(list.items).toHaveLength(CHAT_KEEP * 3);
+    expect(list.truncated).toBe(false);
+    expect(WHOLE_KEEP).toBeGreaterThan(CHAT_KEEP * 3);
+    expect(earlierFrom({ ...list, truncated: true })).toBeNull();
+  });
+});
+
+describe("earlier messages", () => {
+  const recent = applyBatch(empty, {
+    reset: true,
+    truncated: true,
+    items: Array.from({ length: CHAT_KEEP }, (_, n) => at(n + 1000)),
+    model: "opus",
+  });
+
+  it("go on top, and stay while the thread goes on", () => {
+    const page = [at(998), at(999)];
+    let list = prependEarlier(recent, {
+      items: page,
+      before: 99_000,
+      more: true,
+    });
+    expect(list.items.slice(0, 3).map((entry) => entry.id)).toEqual([
+      "m998",
+      "m999",
+      "m1000",
+    ]);
+    expect(list.model).toBe("opus");
+    expect(earlierFrom(list)).toBe(99_000);
+    for (let n = 0; n < CHAT_KEEP; n += 1)
+      list = applyBatch(list, {
+        reset: false,
+        truncated: false,
+        items: [at(n + 1000 + CHAT_KEEP)],
+      });
+    expect(list.items[0].id).toBe("m998");
+    // Past that the oldest go, and load again from where the list begins.
+    list = applyBatch(list, {
+      reset: false,
+      truncated: false,
+      items: [at(9000)],
+    });
+    expect(list.items[0].id).toBe("m999");
+    expect(earlierFrom(list)).toBe(99_900);
+  });
+
+  it("end at the start of the session", () => {
+    const list = prependEarlier(recent, {
+      items: [at(1)],
+      before: 0,
+      more: false,
+    });
+    expect(list.truncated).toBe(false);
+    expect(earlierFrom(list)).toBeNull();
+  });
+
+  it("go on past a page that had nothing to show", () => {
+    const list = prependEarlier(recent, { items: [], before: 50, more: true });
+    expect(list.items).toHaveLength(CHAT_KEEP);
+    expect(earlierFrom(list)).toBe(50);
+  });
+
+  it("leave with a reset, as after a rewind", () => {
+    const list = applyBatch(
+      prependEarlier(recent, { items: [at(1)], before: 100, more: true }),
+      { reset: true, truncated: true, items: [at(1000)] },
+    );
+    expect(list.items).toHaveLength(1);
+    expect(earlierFrom(list)).toBe(100_000);
   });
 });
 

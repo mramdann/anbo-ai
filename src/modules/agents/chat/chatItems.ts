@@ -94,6 +94,8 @@ export type ChatItem = {
   images?: string[];
   /** An MCP tool's arguments, as indented JSON. */
   input?: string;
+  /** Where its record begins in the transcript file. */
+  pos?: number;
 };
 
 /** What the transcript says about the session as a whole. */
@@ -134,10 +136,53 @@ export type ChatList = {
   /** What the agent may do without asking, as its transcript last said. */
   mode?: string;
   info?: ThreadInfo;
+  /** Where the earlier messages to load next end, once some were loaded. */
+  before?: number;
+  /** Items to hold, once earlier messages were loaded on top. */
+  keep?: number;
 };
 
 /** Items the view holds at most; the oldest go first. */
 export const CHAT_KEEP = 600;
+/** The same for an agent whose session comes whole (OpenCode, Antigravity):
+ *  its items have no place in a file to load earlier ones from. */
+export const WHOLE_KEEP = 5_000;
+
+/** How many items go from the front so at most `keep` stay. The items of one
+ *  record go together: the first one's place is where earlier ones end. */
+function overflow(items: ChatItem[], keep?: number): number {
+  const most = keep ?? (items[0]?.pos === undefined ? WHOLE_KEEP : CHAT_KEEP);
+  let drop = Math.max(0, items.length - most);
+  const gone = items[drop - 1]?.pos;
+  while (gone !== undefined && items[drop]?.pos === gone) drop += 1;
+  return drop;
+}
+
+/** A page of messages from before the ones a thread holds. */
+export type EarlierPage = { items: ChatItem[]; before: number; more: boolean };
+
+/** Where the messages before the ones held end; null when none can load. */
+export function earlierFrom(list: ChatList): number | null {
+  if (!list.truncated) return null;
+  return list.before ?? list.items[0]?.pos ?? null;
+}
+
+/** Puts a page of earlier messages on top. They stay while the thread goes
+ *  on: the list may hold that many more. */
+export function prependEarlier(list: ChatList, page: EarlierPage): ChatList {
+  const known = new Set(list.items.map((item) => item.id));
+  const items = [
+    ...page.items.filter((item) => !known.has(item.id)),
+    ...list.items,
+  ];
+  return {
+    ...list,
+    items,
+    truncated: page.more,
+    before: page.before,
+    keep: items.length + CHAT_KEEP,
+  };
+}
 
 /**
  * Applies a batch: a reset replaces the list, otherwise an item replaces the
@@ -150,7 +195,7 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
   const mode = batch.mode ?? (batch.reset ? undefined : list.mode);
   const info = batch.info ?? (batch.reset ? undefined : list.info);
   if (batch.reset) {
-    const items = batch.items.slice(-CHAT_KEEP);
+    const items = batch.items.slice(overflow(batch.items));
     return {
       items,
       truncated: batch.truncated || items.length < batch.items.length,
@@ -179,7 +224,7 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
       items[at] = item;
     }
   }
-  const dropped = Math.max(0, items.length - CHAT_KEEP);
+  const dropped = overflow(items, list.keep);
   return {
     items: dropped ? items.slice(dropped) : items,
     truncated: list.truncated || dropped > 0,
@@ -187,6 +232,8 @@ export function applyBatch(list: ChatList, batch: ChatBatch): ChatList {
     effort,
     mode,
     info,
+    before: dropped ? undefined : list.before,
+    keep: list.keep,
   };
 }
 

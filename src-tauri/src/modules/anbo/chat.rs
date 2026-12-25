@@ -8,7 +8,7 @@
 //! user types in the chat view goes to the terminal like any other input.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{ipc::Channel, Manager};
 
-use super::transcript::{transcript_path, Follower, LineSink};
+use super::transcript::{transcript_path, Follower, LineSink, LINE_LIMIT};
 
 #[path = "chat_snapshot.rs"]
 pub(crate) mod snapshot;
@@ -30,6 +30,17 @@ use crate::modules::{
 const TAIL_BYTES: u64 = 8 * 1024 * 1024;
 /// Items a watch remembers, and so the most the first batch carries.
 const KEEP_ITEMS: usize = 400;
+/// Items one page of earlier messages carries at most, and the fewest it
+/// looks for before it stops reading further back.
+const PAGE_ITEMS: usize = 200;
+const PAGE_FEWEST: usize = 80;
+/// How far back a page reads: twice as far each time it found too little,
+/// since one screenshot in a transcript is a megabyte and one row.
+const PAGE_BYTES: u64 = 8 * 1024 * 1024;
+const PAGE_BYTES_MOST: u64 = 64 * 1024 * 1024;
+/// Read past a page's end, for the results of the calls it ends with and for
+/// a rewind of its last prompts.
+const PAGE_AHEAD: u64 = 1024 * 1024;
 /// Tool calls whose result can still mark them finished.
 const KEEP_CALLS: usize = 512;
 /// Typed prompts whose parents are kept to find a rewind: a session's last
@@ -102,6 +113,10 @@ pub struct ChatItem {
     /// An MCP tool's arguments, as indented JSON.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// Where the item's record begins in the transcript: earlier messages
+    /// are asked for from the first item's place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pos: Option<u64>,
 }
 
 impl ChatItem {
@@ -117,6 +132,7 @@ impl ChatItem {
             meta: None,
             images: Vec::new(),
             input: None,
+            pos: None,
         }
     }
 }
@@ -205,6 +221,10 @@ enum Cli {
 pub(crate) struct ChatReader {
     cli: Cli,
     items: VecDeque<ChatItem>,
+    /// Items it holds at most.
+    keep: usize,
+    /// Where the record being read begins.
+    pos: Option<u64>,
     /// The sequence number of `items[0]`.
     base: u64,
     next: u64,
@@ -260,6 +280,8 @@ impl ChatReader {
         Some(Self {
             cli,
             items: VecDeque::new(),
+            keep: KEEP_ITEMS,
+            pos: None,
             base: 0,
             next: 0,
             calls: HashMap::new(),
@@ -553,13 +575,23 @@ impl ChatReader {
         }
     }
 
-    fn push(&mut self, item: ChatItem) -> u64 {
+    fn push(&mut self, mut item: ChatItem) -> u64 {
+        item.pos = self.pos;
         let seq = self.next;
         self.next += 1;
         self.items.push_back(item);
-        if self.items.len() > KEEP_ITEMS {
-            self.items.pop_front();
+        if self.items.len() > self.keep {
+            let gone = self.items.pop_front().and_then(|item| item.pos);
             self.base += 1;
+            // The rest of that record goes with it: the first item's place is
+            // where earlier messages end.
+            while gone.is_some()
+                && self.items.len() > 1
+                && self.items.front().is_some_and(|item| item.pos == gone)
+            {
+                self.items.pop_front();
+                self.base += 1;
+            }
             self.truncated = true;
         }
         self.changed.push(seq);
@@ -1447,6 +1479,10 @@ impl LineSink for ChatReader {
         };
     }
 
+    fn at(&mut self, offset: u64) {
+        self.pos = Some(offset);
+    }
+
     fn line(&mut self, line: &[u8]) {
         // Cheap tests first: most lines of a long session are tool output or
         // bookkeeping the view does not show.
@@ -2085,6 +2121,139 @@ fn tail_start(path: &Path) -> std::io::Result<(u64, bool)> {
         }
         offset += got as u64;
     }
+}
+
+/// Messages from before the ones a thread holds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierPage {
+    pub items: Vec<ChatItem>,
+    /// Where the page after this one ends.
+    pub before: u64,
+    /// The transcript has more before it.
+    pub more: bool,
+}
+
+/// Where the first whole record at or after `offset` begins.
+fn record_start(file: &mut std::fs::File, offset: u64) -> std::io::Result<u64> {
+    if offset == 0 {
+        return Ok(0);
+    }
+    // From the byte before, so a record that begins right here counts.
+    file.seek(SeekFrom::Start(offset - 1))?;
+    let mut at = offset - 1;
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let got = file.read(&mut buffer)?;
+        if got == 0 {
+            return Ok(at);
+        }
+        if let Some(end) = buffer[..got].iter().position(|byte| *byte == b'\n') {
+            return Ok(at + end as u64 + 1);
+        }
+        at += got as u64;
+    }
+}
+
+/// The last messages of `path` whose records begin before `before`.
+fn earlier_page(path: &Path, agent: &str, before: u64) -> Result<EarlierPage, String> {
+    let fail = |e: std::io::Error| e.to_string();
+    let mut file = std::fs::File::open(path).map_err(fail)?;
+    let len = file.metadata().map_err(fail)?.len();
+    let before = before.min(len);
+    let mut window = PAGE_BYTES;
+    loop {
+        let start = record_start(&mut file, before.saturating_sub(window))
+            .map_err(fail)?
+            .min(before);
+        let mut reader = ChatReader::for_agent(agent).ok_or("no chat reader for this agent")?;
+        reader.keep = usize::MAX;
+        // Ids made from the sequence never meet those of the watch, which
+        // count from zero, nor another page's.
+        reader.base = (1 << 40) + start;
+        reader.next = reader.base;
+        file.seek(SeekFrom::Start(start)).map_err(fail)?;
+        let mut lines = BufReader::with_capacity(256 * 1024, &mut file);
+        let (mut at, mut line) = (start, Vec::new());
+        while at < before.saturating_add(PAGE_AHEAD).min(len) {
+            line.clear();
+            let got = lines.read_until(b'\n', &mut line).map_err(fail)?;
+            if got == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            if got <= LINE_LIMIT {
+                reader.at(at);
+                reader.line(line.trim_ascii_end());
+            }
+            at += got as u64;
+        }
+        let mut items: Vec<ChatItem> = reader
+            .items
+            .into_iter()
+            .filter(|item| item.pos.is_some_and(|pos| pos < before))
+            .collect();
+        if items.len() < PAGE_FEWEST && start > 0 && window < PAGE_BYTES_MOST {
+            window *= 2;
+            continue;
+        }
+        // One record longer than the most a page reads is stepped over.
+        let mut from = if start == before {
+            before.saturating_sub(window)
+        } else {
+            start
+        };
+        if items.len() > PAGE_ITEMS {
+            let mut cut = items.len() - PAGE_ITEMS;
+            // Whole records only, as the next page ends where this begins.
+            while cut > 0 && items[cut - 1].pos == items[cut].pos {
+                cut -= 1;
+            }
+            items.drain(..cut);
+            from = items[0].pos.unwrap_or(start);
+        }
+        for item in &mut items {
+            // The conversation went on after it, so nothing here still runs.
+            if item.status == Some(ToolStatus::Running) {
+                item.status = Some(ToolStatus::Done);
+            }
+        }
+        return Ok(EarlierPage {
+            items,
+            before: from,
+            more: from > 0,
+        });
+    }
+}
+
+/// The messages of a Claude Code or Codex session from before `before`, the
+/// place of the first item a thread holds, for its "Show earlier messages".
+/// Without a place: from before where a watch begins.
+#[tauri::command]
+pub async fn anbo_earlier_agent_chat(
+    app: tauri::AppHandle,
+    cwd: String,
+    agent: String,
+    session_id: String,
+    account_dir: Option<String>,
+    before: Option<u64>,
+) -> Result<EarlierPage, String> {
+    let account = super::resume::resolve_account_dir(account_dir.as_deref())?;
+    let cwd = authorize_existing_path(
+        &app.state::<WorkspaceRegistry>(),
+        &cwd,
+        &WorkspaceEnv::Local,
+    )?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = transcript_path(&agent, &cwd, &session_id, account.as_deref())
+            .ok_or("exact workspace session not found")?;
+        let before = match before {
+            Some(before) => before,
+            None => tail_start(&path).map_err(|e| e.to_string())?.0,
+        };
+        earlier_page(&path, &agent, before)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 struct ChatWatch {
@@ -3261,6 +3430,101 @@ mod tests {
         assert_eq!(start % record.len() as u64, 0);
         assert!(std::fs::metadata(&big).unwrap().len() - start <= TAIL_BYTES);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A transcript of `turns` prompts, each with a command and its result,
+    /// an answer of two parts, and `pad` bytes of tool output.
+    fn long_transcript(path: &Path, turns: usize, pad: usize) {
+        let mut out = String::new();
+        for n in 0..turns {
+            for record in [
+                serde_json::json!({"type":"user","uuid":format!("u{n}"),"parentUuid":format!("p{n}"),
+                    "origin":{"kind":"human"},"message":{"role":"user","content":format!("prompt {n}")}}),
+                serde_json::json!({"type":"assistant","uuid":format!("a{n}"),"message":{"content":[
+                    {"type":"text","text":format!("one {n}")},{"type":"text","text":format!("two {n}")},
+                    {"type":"tool_use","id":format!("t{n}"),"name":"Bash","input":{"command":format!("echo {n}")}}]}}),
+                serde_json::json!({"type":"user","uuid":format!("r{n}"),"message":{"content":[
+                    {"type":"tool_result","tool_use_id":format!("t{n}"),"is_error":n % 7 == 0,"content":"x".repeat(pad)}]}}),
+            ] {
+                out.push_str(&record.to_string());
+                out.push('\n');
+            }
+        }
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn whole_thread(path: &Path) -> Vec<(ChatKind, String, Option<ToolStatus>)> {
+        let (start, truncated) = tail_start(path).unwrap();
+        let mut reader = ChatReader::for_agent("claude").unwrap();
+        reader.truncated = truncated;
+        Follower::starting_at(start)
+            .read(path, None, &mut reader)
+            .unwrap();
+        let batch = reader.take_batch().unwrap();
+        let (mut items, mut more) = (batch.items, batch.truncated);
+        let mut pages = 0;
+        while more {
+            let before = items[0].pos.expect("a transcript's items have a place");
+            let page = earlier_page(path, "claude", before).unwrap();
+            assert!(page.before < before, "a page always goes further back");
+            assert!(page.items.len() <= PAGE_ITEMS + 4);
+            more = page.more;
+            items = page.items.into_iter().chain(items).collect();
+            pages += 1;
+            assert!(pages < 100);
+        }
+        let mut ids: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
+        ids.sort();
+        let count = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "no id comes twice");
+        items
+            .into_iter()
+            .map(|item| (item.kind, item.text, item.status))
+            .collect()
+    }
+
+    #[test]
+    fn earlier_pages_reach_the_start_with_nothing_missing_or_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        // Small records: the item limit cuts. Large ones: the byte limit does.
+        for (turns, pad) in [(500, 10), (90, 300 * 1024)] {
+            let path = dir.path().join(format!("{turns}.jsonl"));
+            long_transcript(&path, turns, pad);
+            let items = whole_thread(&path);
+            let expected: Vec<_> = (0..turns)
+                .flat_map(|n| {
+                    let status = if n % 7 == 0 {
+                        ToolStatus::Error
+                    } else {
+                        ToolStatus::Done
+                    };
+                    [
+                        (ChatKind::User, format!("prompt {n}"), None),
+                        (ChatKind::Assistant, format!("one {n}"), None),
+                        (ChatKind::Assistant, format!("two {n}"), None),
+                        (ChatKind::Tool, format!("echo {n}"), Some(status)),
+                    ]
+                })
+                .collect();
+            assert_eq!(items, expected, "{turns} turns");
+        }
+    }
+
+    #[test]
+    fn a_page_leaves_nothing_running_and_a_short_file_has_no_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.jsonl");
+        let call = serde_json::json!({"type":"assistant","uuid":"a","message":{"content":[
+            {"type":"tool_use","id":"t","name":"Bash","input":{"command":"sleep"}}]}});
+        std::fs::write(&path, format!("{call}\n")).unwrap();
+        let page = earlier_page(&path, "claude", u64::MAX).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].status, Some(ToolStatus::Done));
+        assert!(!page.more);
+        let none = earlier_page(&path, "claude", 0).unwrap();
+        assert!(none.items.is_empty() && !none.more);
+        assert!(earlier_page(&path, "opencode", 0).is_err());
     }
 
     /// Reads the tail of a real transcript and prints how many items of each

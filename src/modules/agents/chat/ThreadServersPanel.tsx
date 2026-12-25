@@ -1,3 +1,6 @@
+import { cn } from "@/lib/utils";
+import { openLink } from "@/modules/browser/openLink";
+import { ptyIdForLeaf } from "@/modules/terminal/lib/terminalBridge";
 import {
   Copy01Icon,
   Globe02Icon,
@@ -7,9 +10,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
-import { openLink } from "@/modules/browser/openLink";
-import { ptyIdForLeaf } from "@/modules/terminal/lib/terminalBridge";
+import { useThreadAwake } from "./threadAwake";
 
 /**
  * The servers an agent started (round 177), as T3's servers panel: each port
@@ -173,8 +174,10 @@ export function ThreadServersPanel({
   const [now, setNow] = useState(() => Date.now());
   const [tick, setTick] = useState(0);
 
+  const awake = useThreadAwake();
   // biome-ignore lint/correctness/useExhaustiveDependencies: tick reads it again after a stop
   useEffect(() => {
+    if (!awake) return;
     let alive = true;
     let timer: number | undefined;
     const read = async () => {
@@ -213,7 +216,7 @@ export function ThreadServersPanel({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [leafId, name, tick]);
+  }, [leafId, name, tick, awake]);
 
   const stop = (row: ListeningPort) => {
     const id = ptyIdForLeaf(leafId);

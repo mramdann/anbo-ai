@@ -1,8 +1,14 @@
 "use client";
 
+import { passesEvery } from "@/lib/beat";
 import { cn } from "@/lib/utils";
 import type { CSSProperties, ElementType } from "react";
 import { createElement, memo, useMemo } from "react";
+
+/** The light crosses the text once in this long and rests in between: one
+ *  that never stopped drew the window at the display rate for as long as an
+ *  agent worked (round 212). */
+const crossing = passesEvery(4_800);
 
 export interface TextShimmerProps {
   children: string;
@@ -16,7 +22,7 @@ const ShimmerComponent = ({
   children,
   as: Component = "p",
   className,
-  duration = 2,
+  duration = 1.4,
   spread = 2,
 }: TextShimmerProps) => {
   const dynamicSpread = useMemo(
@@ -27,6 +33,7 @@ const ShimmerComponent = ({
   return createElement(
     Component,
     {
+      ref: crossing,
       className: cn(
         "anbo-shimmer relative inline-block bg-clip-text text-transparent",
         className

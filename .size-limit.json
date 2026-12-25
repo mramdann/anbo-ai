@@ -4,7 +4,7 @@
     "path": [
       "dist/assets/*.js"
     ],
-    "limit": "2940 KB",
+    "limit": "2941 KB",
     "gzip": true
   },
   {
@@ -12,7 +12,7 @@
     "path": [
       "dist/remote/assets/*.js"
     ],
-    "limit": "2863 KB",
+    "limit": "2864 KB",
     "gzip": true
   }
 ]
