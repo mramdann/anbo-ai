@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.50.1](https://github.com/mramdann/anbo-ai/compare/v0.50.0...v0.50.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ai:** Stop ends the command the built-in agent is running, with everything it started, and the conversation goes on with the next message; in Yolo a stopped command used to leave it with "Tool result is missing" for good ([789fcad](https://github.com/mramdann/anbo-ai/commit/789fcad172cb92cbd8aa3acfdb2625db71fcaec2))
+* **deps:** AI SDK 7.1.16, tokio 1.55, notify 9.0.1 and mio 1.2.6 under the app, react-resizable-panels 4.27.7 for the side panels and the CodeMirror 4.25.15 packages in the editor ([61c9578](https://github.com/mramdann/anbo-ai/commit/61c95780089f1bdebeca4e70ba8ae77c0d02a9cb), [b883ece](https://github.com/mramdann/anbo-ai/commit/b883ecedd25f02085e536bb24f9eef2e1445a393))
+
 ## [0.50.0](https://github.com/mramdann/anbo-ai/compare/v0.49.1...v0.50.0) (2026-12-24)
 
 
