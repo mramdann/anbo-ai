@@ -141,7 +141,7 @@
     "babel-plugin-react-compiler": "^1.0.0",
     "knip": "^6.57.0",
     "material-icon-theme": "5.41.0",
-    "oxc-parser": "^0.163.0",
+    "oxc-parser": "^0.164.0",
     "react-compiler-healthcheck": "^1.0.0",
     "react-scan": "^0.5.7",
     "rollup-plugin-visualizer": "^7.3.0",
