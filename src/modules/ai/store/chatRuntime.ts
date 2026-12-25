@@ -11,7 +11,7 @@ import { createContextAwareTransport } from "../lib/transport";
 import { createRunToolContext } from "../lib/runContext";
 import { noteRun } from "../lib/runs";
 import { currentWorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
-import { withAsksDenied } from "../lib/asks";
+import { withAsksDenied, withCutCallsClosed } from "../lib/asks";
 import {
   chats,
   hasKeyForModel,
@@ -120,11 +120,16 @@ function makeChat(sessionId: string): Chat<UIMessage> {
   const initialMessages = seedMessages.get(sessionId);
   seedMessages.delete(sessionId);
 
-  return new Chat<UIMessage>({
+  const chat = new Chat<UIMessage>({
     id: sessionId,
     transport,
     messages: initialMessages,
     sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
+    onFinish: ({ isAbort, isError }) => {
+      if (!isAbort && !isError) return;
+      const kept = withCutCallsClosed(chat.messages);
+      if (kept !== chat.messages) chat.messages = kept;
+    },
     onError: (e) => {
       useChatStore.getState().patchSessionMeta(sessionId, {
         status: "error",
@@ -132,6 +137,7 @@ function makeChat(sessionId: string): Chat<UIMessage> {
       });
     },
   });
+  return chat;
 }
 
 /**

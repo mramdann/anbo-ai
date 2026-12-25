@@ -1,6 +1,11 @@
 import { convertToModelMessages, type UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
-import { countPendingAsks, holdsAsk, withAsksDenied } from "./asks";
+import {
+  countPendingAsks,
+  holdsAsk,
+  withAsksDenied,
+  withCutCallsClosed,
+} from "./asks";
 
 const user = (id: string): UIMessage =>
   ({ id, role: "user", parts: [{ type: "text", text: "do it" }] }) as UIMessage;
@@ -80,6 +85,7 @@ describe("a conversation's pending asks", () => {
       assistant("a1", [
         { type: "step-start" },
         write("approval-responded", "cut", true),
+        { ...write("input-available", "unasked"), approval: undefined },
         write("approval-requested", "waits"),
       ]),
     ];
@@ -95,12 +101,34 @@ describe("a conversation's pending asks", () => {
         if (part.type === "tool-result") results.push(part.toolCallId);
       }
     }
-    expect(calls).toEqual(["call-cut", "call-waits"]);
+    expect(calls).toEqual(["call-cut", "call-unasked", "call-waits"]);
     expect(results).toEqual(calls);
-    const cut = next[1].parts[1] as { approval: { reason: string } };
-    expect(cut.approval.reason).toBe(
-      "Stopped before a result came back; it may not have run.",
-    );
+    const cut = {
+      state: "output-error",
+      errorText:
+        "Stopped before a result came back; it may have run in part or not at all.",
+    };
+    expect(next[1].parts[1]).toMatchObject(cut);
+    expect(next[1].parts[2]).toMatchObject(cut);
+  });
+
+  it("closes what a stopped run left at work and keeps the open asks", () => {
+    const messages = [
+      user("u1"),
+      assistant("a1", [
+        write("output-available", "done"),
+        { ...write("input-available", "unasked"), approval: undefined },
+        write("approval-requested", "waits"),
+      ]),
+    ];
+
+    const kept = withCutCallsClosed(messages);
+
+    expect(
+      (kept[1].parts as { state?: string }[]).map((part) => part.state),
+    ).toEqual(["output-available", "output-error", "approval-requested"]);
+    expect(countPendingAsks(kept)).toBe(1);
+    expect(withCutCallsClosed(kept)).toBe(kept);
   });
 
   it("hands the same messages back when nothing waits", () => {

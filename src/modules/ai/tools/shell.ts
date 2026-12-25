@@ -6,6 +6,8 @@ import { getPersistentShell } from "../lib/shellSessions";
 import { checkShellCommand } from "../lib/security";
 import type { ToolContext } from "./context";
 
+const STOPPED = { error: "stopped by the user" };
+
 export function buildShellTools(ctx: ToolContext) {
   const tools = {
     bash_run: tool({
@@ -20,6 +22,15 @@ export function buildShellTools(ctx: ToolContext) {
         if (!safety.ok) return { error: safety.reason };
         const sid = ctx.getSessionId();
         if (!sid) return { error: "no active chat session" };
+        const signal = ctx.getAbortSignal?.();
+        const run = crypto.randomUUID();
+        const stop = () => {
+          native
+            .shellSessionStop(run)
+            .catch((e) =>
+              console.warn("[anbo] stop did not reach a command", e),
+            );
+        };
         try {
           const cwd = ctx.getCwd();
           const workspace = ctx.getWorkspaceEnv();
@@ -29,7 +40,10 @@ export function buildShellTools(ctx: ToolContext) {
             cwd,
           });
           const shellId = await getPersistentShell(key, cwd, workspace);
+          if (signal?.aborted) return STOPPED;
+          signal?.addEventListener("abort", stop, { once: true });
           const r = await native.shellSessionRun(
+            run,
             shellId,
             command,
             cwd,
@@ -37,6 +51,7 @@ export function buildShellTools(ctx: ToolContext) {
             workspace,
           );
           noteShellFolder(key, r.cwd_after);
+          if (r.stopped) return { ...STOPPED, command, stdout: r.stdout };
           return {
             command,
             stdout: r.stdout,
@@ -48,6 +63,8 @@ export function buildShellTools(ctx: ToolContext) {
           };
         } catch (e) {
           return { error: String(e) };
+        } finally {
+          signal?.removeEventListener("abort", stop);
         }
       },
     }),

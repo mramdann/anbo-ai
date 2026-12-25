@@ -1,6 +1,7 @@
 pub mod background;
 pub mod ringbuffer;
 pub mod session;
+pub mod stop;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -19,6 +20,7 @@ use serde::Serialize;
 
 use background::{BackgroundLogResponse, BackgroundProc, BackgroundProcInfo};
 use session::{SessionRunOutput, ShellSession};
+use stop::{RunStop, RunStops};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 300;
@@ -73,7 +75,7 @@ pub async fn shell_run_command(
     // runtime stays unblocked.
     let (tx, rx) = mpsc::channel::<Result<CommandOutput, String>>();
     thread::spawn(move || {
-        let _ = tx.send(run_blocking(trimmed, cwd_path, workspace, dur));
+        let _ = tx.send(run_blocking(trimmed, cwd_path, workspace, dur, None));
     });
 
     rx.recv().map_err(|e| e.to_string())?
@@ -84,8 +86,9 @@ pub(crate) fn run_blocking_inner(
     cwd: Option<String>,
     workspace: WorkspaceEnv,
     dur: Duration,
+    stop: Option<&RunStop>,
 ) -> Result<CommandOutput, String> {
-    run_blocking(command, cwd, workspace, dur)
+    run_blocking(command, cwd, workspace, dur, stop)
 }
 
 fn run_blocking(
@@ -93,6 +96,7 @@ fn run_blocking(
     cwd: Option<String>,
     workspace: WorkspaceEnv,
     dur: Duration,
+    stop: Option<&RunStop>,
 ) -> Result<CommandOutput, String> {
     let mut cmd = build_oneshot_command(&command, &workspace, cwd.as_deref())?;
     if let (WorkspaceEnv::Local, Some(dir)) = (&workspace, cwd) {
@@ -125,6 +129,10 @@ fn run_blocking(
         let _ = stderr_tx.send(drain(&mut stderr_pipe));
     });
 
+    if let Some(stop) = stop {
+        stop.attach(&child);
+    }
+
     let (tx, rx) = mpsc::channel();
     let waiter = Arc::clone(&child);
     thread::spawn(move || {
@@ -143,6 +151,9 @@ fn run_blocking(
             return Err("shell wait thread disconnected".into());
         }
     };
+    if let Some(stop) = stop {
+        stop.finish();
+    }
 
     let (stdout_bytes, stdout_truncated) = stdout_rx
         .recv_timeout(Duration::from_secs(1))
@@ -167,6 +178,7 @@ fn run_blocking(
 pub struct ShellState {
     sessions: RwLock<HashMap<u32, Arc<ShellSession>>>,
     bg: RwLock<HashMap<u32, Arc<BackgroundProc>>>,
+    stops: RunStops,
     next_session_id: AtomicU32,
     next_bg_id: AtomicU32,
 }
@@ -176,6 +188,7 @@ impl Default for ShellState {
         Self {
             sessions: RwLock::new(HashMap::new()),
             bg: RwLock::new(HashMap::new()),
+            stops: RunStops::default(),
             next_session_id: AtomicU32::new(1),
             next_bg_id: AtomicU32::new(1),
         }
@@ -256,6 +269,7 @@ pub fn shell_session_open(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn shell_session_run(
     state: tauri::State<'_, ShellState>,
     registry: tauri::State<'_, WorkspaceRegistry>,
@@ -264,6 +278,7 @@ pub async fn shell_session_run(
     cwd: Option<String>,
     timeout_secs: Option<u64>,
     workspace: Option<WorkspaceEnv>,
+    run: String,
 ) -> Result<SessionRunOutput, String> {
     crate::modules::authority::ensure_safe_shell_command(&command)?;
     let session = state
@@ -282,11 +297,22 @@ pub async fn shell_session_run(
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
             .clamp(1, MAX_TIMEOUT_SECS),
     );
+    let stop = state.stops.begin(&run);
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let _ = tx.send(session.run(command, cwd, workspace, dur));
+        let _ = tx.send(session.run(command, cwd, workspace, dur, &stop));
     });
-    rx.recv().map_err(|e| e.to_string())?
+    let result = rx.recv();
+    state.stops.end(&run);
+    result.map_err(|e| e.to_string())?
+}
+
+/// Ends the command `run` names, with everything it started. Not async: each
+/// command at work holds a thread of the async runtime, and a stop must not
+/// wait for one of those.
+#[tauri::command]
+pub fn shell_session_stop(state: tauri::State<ShellState>, run: String) {
+    state.stops.stop(&run);
 }
 
 #[tauri::command]
@@ -447,6 +473,7 @@ mod tests {
             None,
             WorkspaceEnv::Local,
             Duration::from_secs(timeout_secs),
+            None,
         )
         .expect("run")
     }

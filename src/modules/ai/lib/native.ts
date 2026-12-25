@@ -270,7 +270,9 @@ export const native = {
       cwd: cwd ?? null,
       workspace,
     }),
+  /** `run` is the caller's own id for this call: `shellSessionStop` ends it. */
   shellSessionRun: (
+    run: string,
     id: number,
     command: string,
     cwd?: string | null,
@@ -282,15 +284,19 @@ export const native = {
       stderr: string;
       exit_code: number | null;
       timed_out: boolean;
+      stopped: boolean;
       truncated: boolean;
       cwd_after: string;
     }>("shell_session_run", {
+      run,
       id,
       command,
       cwd: cwd ?? null,
       timeoutSecs: timeoutSecs ?? null,
       workspace,
     }),
+  shellSessionStop: (run: string) =>
+    invoke<void>("shell_session_stop", { run }),
   shellSessionClose: (id: number) =>
     invoke<void>("shell_session_close", { id }),
   shellBgSpawn: (

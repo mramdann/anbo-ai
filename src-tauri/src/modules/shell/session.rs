@@ -1,12 +1,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use serde::Serialize;
 
 use super::run_blocking_inner;
+use super::stop::RunStop;
 use crate::modules::fs::to_canon;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
@@ -24,6 +25,8 @@ pub struct SessionRunOutput {
     pub stderr: String,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
+    /// The user pressed Stop and the command was ended, or never started.
+    pub stopped: bool,
     pub truncated: bool,
     pub cwd_after: String,
 }
@@ -64,6 +67,7 @@ impl ShellSession {
         cwd_hint: Option<String>,
         workspace_hint: Option<WorkspaceEnv>,
         timeout: Duration,
+        stop: &Arc<RunStop>,
     ) -> Result<SessionRunOutput, String> {
         let _run_guard = self
             .run_lock
@@ -72,6 +76,18 @@ impl ShellSession {
         let trimmed = command.trim().to_string();
         if trimmed.is_empty() {
             return Err("empty command".into());
+        }
+        // Stopped while an earlier command of this shell was at work.
+        if stop.is_stopped() {
+            return Ok(SessionRunOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: None,
+                timed_out: false,
+                stopped: true,
+                truncated: false,
+                cwd_after: to_canon(self.current_cwd()),
+            });
         }
         if self.pristine.load(Ordering::Acquire) {
             if let Some(hint) = cwd_hint.filter(|s| !s.is_empty()) {
@@ -88,12 +104,14 @@ impl ShellSession {
 
         let (tx, rx) = mpsc::channel::<Result<super::CommandOutput, String>>();
         let cwd_for_thread = cwd.clone();
+        let stop_for_thread = Arc::clone(stop);
         thread::spawn(move || {
             let _ = tx.send(run_blocking_inner(
                 wrapped,
                 Some(cwd_for_thread),
                 effective_workspace,
                 timeout,
+                Some(&stop_for_thread),
             ));
         });
         let raw = rx.recv().map_err(|e| e.to_string())??;
@@ -107,12 +125,14 @@ impl ShellSession {
             }
         }
         let resolved_cwd = to_canon(self.current_cwd());
+        let stopped = stop.is_stopped();
 
         Ok(SessionRunOutput {
             stdout: stdout_clean,
             stderr: raw.stderr,
-            exit_code: raw.exit_code,
+            exit_code: raw.exit_code.filter(|_| !stopped),
             timed_out: raw.timed_out,
+            stopped,
             truncated: raw.truncated,
             cwd_after: resolved_cwd,
         })
@@ -155,6 +175,8 @@ fn strip_cwd_sentinel(stdout: &str, _fallback: &str, sentinel: &str) -> (String,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    use std::time::Instant;
 
     #[test]
     fn sentinels_are_unique_per_session() {
@@ -193,5 +215,82 @@ mod tests {
         let s = ShellSession::new("/tmp".into(), WorkspaceEnv::Local);
         let wrapped = wrap_with_sentinel("echo hi", &WorkspaceEnv::Local, &s.sentinel);
         assert!(wrapped.contains(&s.sentinel));
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    #[cfg(windows)]
+    fn wait_then_write(seconds: u32, file: &Path) -> String {
+        format!(
+            "ping -n {} 127.0.0.1 | Out-Null; Set-Content -Path '{}' -Value done",
+            seconds + 1,
+            file.display()
+        )
+    }
+
+    #[cfg(unix)]
+    fn wait_then_write(seconds: u32, file: &Path) -> String {
+        format!("sleep {seconds}; echo done > '{}'", file.display())
+    }
+
+    fn shell_in(directory: &Path) -> Arc<ShellSession> {
+        Arc::new(ShellSession::new(
+            directory.to_string_lossy().into_owned(),
+            WorkspaceEnv::Local,
+        ))
+    }
+
+    fn start(
+        shell: &Arc<ShellSession>,
+        command: String,
+        stop: &Arc<RunStop>,
+    ) -> thread::JoinHandle<SessionRunOutput> {
+        let (shell, stop) = (Arc::clone(shell), Arc::clone(stop));
+        thread::spawn(move || shell.run(command, None, None, LONG, &stop).expect("run"))
+    }
+
+    #[test]
+    fn stop_ends_a_command_and_the_shell_goes_on() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let file = directory.path().join("late.txt");
+        let shell = shell_in(directory.path());
+        let stop = Arc::new(RunStop::default());
+        let started = Instant::now();
+        let run = start(&shell, wait_then_write(30, &file), &stop);
+        thread::sleep(Duration::from_millis(1500));
+        stop.stop();
+        let out = run.join().expect("join");
+        assert!(out.stopped);
+        assert!(!out.timed_out);
+        assert_eq!(out.exit_code, None);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(!file.exists(), "the stopped command went on");
+
+        let next = shell
+            .run("echo again".into(), None, None, LONG, &Default::default())
+            .expect("next");
+        assert!(!next.stopped);
+        assert_eq!(next.exit_code, Some(0));
+        assert!(next.stdout.contains("again"));
+    }
+
+    #[test]
+    fn stop_keeps_a_waiting_command_from_starting() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let (first, second) = (
+            directory.path().join("first.txt"),
+            directory.path().join("second.txt"),
+        );
+        let shell = shell_in(directory.path());
+        let (going, waiting) = (Arc::default(), Arc::new(RunStop::default()));
+        let at_work = start(&shell, wait_then_write(3, &first), &going);
+        thread::sleep(Duration::from_millis(500));
+        let queued = start(&shell, wait_then_write(1, &second), &waiting);
+        thread::sleep(Duration::from_millis(500));
+        waiting.stop();
+        assert!(queued.join().expect("join").stopped);
+        assert!(!at_work.join().expect("join").stopped);
+        assert!(first.exists(), "the other command was ended too");
+        assert!(!second.exists(), "a stopped command ran");
     }
 }
