@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.50.1](https://github.com/mramdann/anbo-ai/compare/v0.50.0...v0.50.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ai:** Stop ends the running command and leaves the conversation usable ([789fcad](https://github.com/mramdann/anbo-ai/commit/789fcad172cb92cbd8aa3acfdb2625db71fcaec2))
+* **deps:** AI SDK 7.1.16, Vite 8.4.5, react-resizable-panels and icon updates ([61c9578](https://github.com/mramdann/anbo-ai/commit/61c95780089f1bdebeca4e70ba8ae77c0d02a9cb))
+* **deps:** tokio 1.55, notify 9.0.1, react-resizable-panels and CodeMirror updates ([b883ece](https://github.com/mramdann/anbo-ai/commit/b883ecedd25f02085e536bb24f9eef2e1445a393))
+
 ## [0.50.0](https://github.com/mramdann/anbo-ai/compare/v0.49.1...v0.50.0) (2026-12-24)
 
 
