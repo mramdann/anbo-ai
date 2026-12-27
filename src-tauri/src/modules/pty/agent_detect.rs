@@ -109,6 +109,126 @@ const PACKAGE_RUNNERS: &[(&str, &[&str])] = &[
     ("yarn", &["dlx", "exec"]),
 ];
 
+/// Sub-commands that keep house and end, for any of the CLIs: no agent works
+/// in the terminal, so it stays a plain one (`claude update` took the tab for
+/// Claude). A word a CLI does not know as a sub-command would be its prompt,
+/// so a list holds only what that CLI has.
+const HOUSEKEEPING: &[&str] = &[
+    "auth",
+    "completion",
+    "config",
+    "doctor",
+    "help",
+    "install",
+    "login",
+    "logout",
+    "mcp",
+    "models",
+    "plugin",
+    "plugins",
+    "uninstall",
+    "update",
+    "upgrade",
+];
+const HOUSEKEEPING_OF: &[(&str, &[&str])] = &[
+    (
+        "claude",
+        &[
+            "accept-program",
+            "auto-mode",
+            "gateway",
+            "import",
+            "kill",
+            "logs",
+            "purge",
+            "respawn",
+            "rm",
+            "setup-token",
+            "stop",
+        ],
+    ),
+    (
+        "codex",
+        &[
+            "app",
+            "app-server",
+            "archive",
+            "debug",
+            "delete",
+            "exec-server",
+            "features",
+            "mcp-server",
+            "migrate-nfs-db",
+            "migrate-rollouts",
+            "queue",
+            "remote-control",
+            "sandbox",
+            "unarchive",
+        ],
+    ),
+    (
+        "opencode",
+        &[
+            "acp",
+            "api",
+            "debug",
+            "export",
+            "import",
+            "providers",
+            "serve",
+            "service",
+            "session",
+            "stats",
+            "web",
+        ],
+    ),
+    (
+        "antigravity",
+        &[
+            "acp",
+            "agent",
+            "agents",
+            "changelog",
+            "conversations",
+            "mic-serve",
+            "remote-control",
+            "server",
+            "usage",
+        ],
+    ),
+    (
+        "kimi",
+        &[
+            "acp",
+            "app",
+            "catalog",
+            "export",
+            "import-sessions",
+            "install-app",
+            "install-desktop",
+            "migrate",
+            "provider",
+            "server",
+            "web",
+        ],
+    ),
+    ("pi", &["list", "remove"]),
+];
+
+/// Whether a CLI started with these arguments only keeps house. Its first
+/// argument alone decides: a later word may be an option's value or a prompt.
+fn keeps_house(agent: &str, arguments: &[String]) -> bool {
+    let Some(first) = arguments.first() else {
+        return false;
+    };
+    let first = first.as_str();
+    matches!(first, "--help" | "-h" | "--version" | "-v" | "-V")
+        || HOUSEKEEPING.contains(&first)
+        || HOUSEKEEPING_OF
+            .iter()
+            .any(|(of, commands)| *of == agent && commands.contains(&first))
+}
+
 /// The words of each statement of a command line. Quotes group a word and
 /// are dropped; `;`, `|`, `&&`, `||` and line breaks end a statement.
 fn statements(cmd: &str) -> Vec<Vec<String>> {
@@ -162,8 +282,8 @@ fn statements(cmd: &str) -> Vec<Vec<String>> {
 
 /// The program a statement runs, past launchers such as `npx`, `& ` or
 /// `cmd /c` and `NAME=value` prefixes. None for a PowerShell expression or
-/// assignment (`$env:NAME = ...`).
-fn command_word(words: &[String]) -> Option<&str> {
+/// assignment (`$env:NAME = ...`). Its arguments come with it.
+fn command_word(words: &[String]) -> Option<(&str, &[String])> {
     let mut index = 0;
     let skip_options = |index: &mut usize| {
         while words
@@ -200,7 +320,7 @@ fn command_word(words: &[String]) -> Option<&str> {
                 continue;
             }
         }
-        return Some(word.as_str());
+        return Some((word.as_str(), &words[index + 1..]));
     }
     None
 }
@@ -371,7 +491,7 @@ impl AgentDetector {
         statements(cmd)
             .iter()
             .filter_map(|words| command_word(words))
-            .find_map(|program| {
+            .find_map(|(program, arguments)| {
                 let name = program_name(program);
                 self.agents
                     .iter()
@@ -384,6 +504,7 @@ impl AgentDetector {
                         name.strip_prefix(executable)
                             .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
                     })
+                    .filter(|agent| !keeps_house(agent, arguments))
                     .cloned()
             })
     }
@@ -601,6 +722,63 @@ mod tests {
         assert!(run(&mut d, &osc("133;C;vim src/main.rs")).is_empty());
         assert!(run(&mut d, &osc("133;C;cat claude.txt")).is_empty());
         assert!(run(&mut d, &osc("133;C;claudexyz")).is_empty());
+    }
+
+    #[test]
+    fn a_cli_that_only_keeps_house_is_no_agent() {
+        // `claude update` turned a plain terminal into a Claude tab.
+        for command in [
+            "claude update",
+            "claude --version",
+            "claude mcp list",
+            "& 'C:\\Program Files\\Claude\\claude.exe' update",
+            "npx -y @openai/codex login",
+            "codex update",
+            "codex login",
+            "codex --help",
+            "opencode upgrade",
+            "opencode auth login",
+            "opencode.cmd models",
+            "agy update",
+            "agy models",
+            "kimi upgrade",
+            "kimi login",
+            "pi update",
+            "grok --version",
+            "cd app; claude doctor",
+        ] {
+            let mut d = AgentDetector::new();
+            assert!(
+                run(&mut d, &osc(&format!("133;C;{command}"))).is_empty(),
+                "{command}"
+            );
+            assert!(run(&mut d, &osc("133;D;0")).is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_cli_that_works_after_housekeeping_or_with_such_a_word_is_an_agent() {
+        for (command, agent) in [
+            ("claude update; claude", "claude"),
+            ("claude \"update the readme\"", "claude"),
+            ("claude -p update", "claude"),
+            ("claude --model opus", "claude"),
+            ("claude attach 1a2b", "claude"),
+            ("codex resume", "codex"),
+            ("codex exec update", "codex"),
+            ("codex review", "codex"),
+            ("opencode run hello", "opencode"),
+            ("opencode .", "opencode"),
+            ("agy agentview", "antigravity"),
+            ("kimi --auto", "kimi"),
+        ] {
+            let mut d = AgentDetector::new();
+            assert_eq!(
+                run(&mut d, &osc(&format!("133;C;{command}"))),
+                vec![started(agent)],
+                "{command}"
+            );
+        }
     }
 
     #[test]

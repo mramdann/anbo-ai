@@ -10,6 +10,7 @@ import {
 } from "@/modules/agents/lib/agentWorktree";
 import {
   type AgentResumeState,
+  collectAgentResumeLeaves,
   createAgentRestoreFallback,
   normalizePersistedAgentResume,
   type PersistedAgentResume,
@@ -117,13 +118,29 @@ export function reopenedTerminalTab(tab: TerminalTab): TerminalTab {
   const fallback = tab.agent
     ? createAgentRestoreFallback(tab.agent.launcherId)
     : undefined;
+  const restored = fallback
+    ? adoptLeafAgentResume(paneTree, tab.activeLeafId, fallback)
+    : paneTree;
   return {
     ...tab,
     cold: true,
-    paneTree: fallback
-      ? adoptLeafAgentResume(paneTree, tab.activeLeafId, fallback)
-      : paneTree,
+    paneTree: restored,
+    agentEnded: agentStaysEnded(tab.agent, restored),
   };
+}
+
+/** An agent tab whose panes bring no agent back is a terminal again: its agent
+ *  had ended, or its CLI cannot be resumed. */
+function agentStaysEnded(
+  agent: AgentTabIdentity | undefined,
+  tree: PaneNode,
+): true | undefined {
+  if (!agent) return undefined;
+  return collectAgentResumeLeaves(tree).some(
+    ({ resume }) => resume.resumeOnStart,
+  )
+    ? undefined
+    : true;
 }
 
 function serializeNode(node: PaneNode, activeLeafId: number): SerializedNode {
@@ -284,6 +301,7 @@ function hydrateTab(
         ...(s.blocks && { blocks: true }),
         ...(s.customTitle !== undefined && { customTitle: s.customTitle }),
         ...(agent && { agent }),
+        ...(agentStaysEnded(agent, paneTree) && { agentEnded: true }),
         ...(worktree && { worktree }),
       } satisfies TerminalTab;
     }

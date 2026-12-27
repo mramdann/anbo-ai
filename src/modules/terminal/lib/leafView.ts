@@ -46,7 +46,8 @@ export function threadAgent(
 /**
  * Whether a pane shows its agent's thread: only in Threads mode, only for an
  * agent whose conversation Anbo can read, never in a private tab, and not
- * while the user has taken it back to its terminal.
+ * while the user has taken it back to its terminal. An agent that has ended
+ * with no conversation known leaves nothing to show but its terminal.
  */
 export function showsThread(
   mode: AgentViewMode,
@@ -54,7 +55,9 @@ export function showsThread(
   isPrivate: boolean,
   inTerminal: boolean,
 ): boolean {
-  return mode === "threads" && !isPrivate && threadAgent(resume) && !inTerminal;
+  if (mode !== "threads" || isPrivate || inTerminal) return false;
+  if (!threadAgent(resume)) return false;
+  return resume.armed !== false || !!(resume.sessionId ?? resume.pastSessionId);
 }
 
 /**

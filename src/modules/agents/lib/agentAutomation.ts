@@ -5,7 +5,7 @@ import type {
 } from "@/modules/agents/lib/types";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import type { Tab, TerminalTab } from "@/modules/tabs";
-import { labelFor } from "@/modules/tabs/lib/tabLabel";
+import { agentLabelFor } from "@/modules/tabs/lib/tabLabel";
 import type { AgentResumePhase } from "../store/agentResumeStatus";
 import {
   type AgentAutomationRequest,
@@ -302,7 +302,10 @@ export function collectWorkspaceAgents(
       .map(({ id: leafId, resume }): AgentDescriptor => {
         const status = tab.cold ? "dormant" : "resuming";
         // Named as its session will be once it starts, so the id stays put.
-        const sessionName = displayAgentInstance(resume.agent, labelFor(tab));
+        const sessionName = displayAgentInstance(
+          resume.agent,
+          agentLabelFor(tab),
+        );
         return {
           agentId: agentIdFor(sessionName, resume.agent, tab.id),
           name: tab.agent?.name ?? sessionName,

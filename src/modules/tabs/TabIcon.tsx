@@ -24,6 +24,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useState } from "react";
+import { useShowsAgent } from "./lib/agentShown";
 import type { Tab } from "./lib/useTabs";
 
 function useTabAgentStatus(tab: Tab) {
@@ -50,6 +51,7 @@ export function TabIcon({
   size?: TabIconSize;
 }) {
   const agentStatus = useTabAgentStatus(tab);
+  const asAgent = useShowsAgent(tab);
   const resumeStatusMap = useAgentResumeStatus((state) => state.status);
   const tabLeafIds = useMemo(
     () =>
@@ -123,7 +125,7 @@ export function TabIcon({
   if (tab.kind === "git-history") {
     return <TabGlyph icon={Clock01Icon} pixels={pixels} />;
   }
-  if (tab.kind === "terminal" && tab.agent) {
+  if (tab.kind === "terminal" && tab.agent && (asAgent || resumePhase)) {
     return (
       <AgentTabIcon
         agent={tab.agent.icon}

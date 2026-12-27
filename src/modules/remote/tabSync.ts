@@ -25,7 +25,7 @@ const SCREEN_FIELDS = [
 ] as const;
 
 /** What a terminal's output tells the window that runs it. */
-const OUTPUT_FIELDS = ["title", "cwd"] as const;
+const OUTPUT_FIELDS = ["title", "cwd", "agentEnded"] as const;
 
 type Leaf = Extract<PaneNode, { kind: "leaf" }>;
 

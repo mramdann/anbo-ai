@@ -50,7 +50,7 @@ export function terminalCloseCopy(
   }
 
   const name = labelFor(tab);
-  if (!tab.agent) {
+  if (!tab.agent || tab.agentEnded) {
     return {
       title: `Close "${name}"?`,
       description: `Terminal "${name}" has a running process. Closing this tab will terminate every process in it.`,

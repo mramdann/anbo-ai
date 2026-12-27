@@ -31,7 +31,7 @@ vi.mock("@/modules/explorer/lib/iconResolver", () => ({
 const agentTab = {
   kind: "terminal",
   agent: { icon: "claude" },
-  paneTree: {},
+  paneTree: { kind: "leaf", id: 1 },
 } as unknown as Tab;
 
 function badge(state: AgentState) {
@@ -62,5 +62,13 @@ describe("an agent tab's status badge", () => {
     const html = badge(null);
     expect(html).toContain('data-agent-logo="claude"');
     expect(html).not.toMatch(/bg-(primary|amber-500|emerald-500)/);
+  });
+
+  it("is a terminal's once the agent has ended", () => {
+    data.state = null;
+    const gone = { ...agentTab, agentEnded: true } as unknown as Tab;
+    const html = renderToStaticMarkup(<TabIcon tab={gone} />);
+    expect(html).not.toContain("data-agent-logo");
+    expect(html).toContain("<svg");
   });
 });

@@ -19,4 +19,13 @@ describe("showsThread", () => {
     expect(showsThread("threads", claude, true, false)).toBe(false);
     expect(showsThread("threads", claude, false, true)).toBe(false);
   });
+
+  it("goes back to the terminal once an agent ended without a conversation", () => {
+    const ended = { agent: "claude", command: "claude", armed: false } as const;
+    expect(showsThread("threads", ended, false, false)).toBe(false);
+    const known = { ...ended, pastSessionId: "a" };
+    expect(showsThread("threads", known, false, false)).toBe(true);
+    const running = { ...ended, armed: true };
+    expect(showsThread("threads", running, false, false)).toBe(true);
+  });
 });

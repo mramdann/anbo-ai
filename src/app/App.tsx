@@ -423,6 +423,7 @@ export default function App() {
     pinAgentResumeSession,
     deactivateAgentResume,
     armAgentResume,
+    setAgentEnded,
     rearmAgentResume,
     adoptAgentResume,
     replaceAgentResume,
@@ -1361,6 +1362,9 @@ export default function App() {
           hasLeaf(tab.paneTree, leafId),
       );
       if (target?.kind !== "terminal") return;
+      if (target.agent && sameAgentFamily(target.agent, agent)) {
+        setAgentEnded(leafId, false);
+      }
       const existing = tabsRef.current
         .filter((tab) => tab.kind === "terminal")
         .flatMap((tab) => collectAgentResumeLeaves(tab.paneTree))
@@ -1444,6 +1448,8 @@ export default function App() {
     },
   );
   const handleAgentExited = useStableCallback((leafId: number) => {
+    const running = useAgentStore.getState().sessions;
+    setAgentEnded(leafId, true, (other) => running[other] !== undefined);
     resumedAgentLeavesRef.current.delete(leafId);
     useAgentResumeStatus.getState().clear(leafId);
     agentDiscoveryQueueRef.current.cancel(leafId);

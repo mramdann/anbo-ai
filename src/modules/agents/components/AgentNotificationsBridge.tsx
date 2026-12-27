@@ -1,5 +1,5 @@
-import { labelFor, type Tab } from "@/modules/tabs";
-import { useKeepAwake } from "../lib/useKeepAwake";
+import type { Tab } from "@/modules/tabs";
+import { agentLabelFor } from "@/modules/tabs/lib/tabLabel";
 import {
   clearAgentActivity,
   hasLeaf,
@@ -13,23 +13,24 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { warn } from "@tauri-apps/plugin-log";
 import { useEffect, useRef } from "react";
+import type { AgentCheckpointWatch } from "../lib/agentCheckpointWatch";
 import {
   AGENT_BROWSER_WORKING_MS,
   AgentScreenObserver,
   type ObservedAgentSignal,
 } from "../lib/agentScreenObserver";
+import type { AgentUsageWatch } from "../lib/agentUsageWatch";
 import { prepareAttentionSound } from "../lib/attentionSound";
 import { BrowserTurnObserver } from "../lib/browserTurnObserver";
 import { codexTurnEvidence } from "../lib/codexTurnEvidence";
-import type { AgentCheckpointWatch } from "../lib/agentCheckpointWatch";
-import type { AgentUsageWatch } from "../lib/agentUsageWatch";
-import { USAGE_AGENTS } from "../lib/resume";
 import type { CodexTurnWatch } from "../lib/codexTurnWatch";
 import { displayAgentInstance, formatAgentDuration } from "../lib/format";
+import { USAGE_AGENTS } from "../lib/resume";
 import { maybeTriggerManagedReview } from "../lib/review";
 import { routeAgentNotification } from "../lib/route";
 import { turnAlert } from "../lib/turnAlert";
 import type { AgentSession, AgentSignal } from "../lib/types";
+import { useKeepAwake } from "../lib/useKeepAwake";
 import { useWindowFocus } from "../lib/useWindowFocus";
 import { useAgentStore } from "../store/agentStore";
 import { useManagedAgentsStore } from "../store/managedAgentsStore";
@@ -91,7 +92,7 @@ function tabInfo(
     if (t.kind === "terminal" && hasLeaf(t.paneTree, leafId)) {
       return {
         tabId: t.id,
-        name: labelFor(t),
+        name: agentLabelFor(t),
         spaceId: t.spaceId,
         cold: t.cold === true,
       };

@@ -14,7 +14,7 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { CwdBreadcrumb } from "@/modules/statusbar/CwdBreadcrumb";
 import { DiagnosticsBadge } from "@/modules/statusbar/DiagnosticsBadge";
 import { segmentsBelow } from "@/modules/statusbar/lib/pathUtils";
-import { labelFor } from "@/modules/tabs/lib/tabLabel";
+import { agentLabelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { showsThread, useLeafView } from "@/modules/terminal/lib/leafView";
 import { IncognitoIcon } from "@hugeicons/core-free-icons";
@@ -48,7 +48,7 @@ function ThreadContext({ tab }: { tab: Tab & { kind: "terminal" } }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-chrome">
       <span className="shrink-0 font-medium text-foreground">
-        {labelFor(tab)}
+        {agentLabelFor(tab)}
       </span>
       {title ? (
         <span className="truncate text-muted-foreground">· {title}</span>

@@ -74,6 +74,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useShowsAgent } from "./lib/agentShown";
 import {
   planBrowserTabShow,
   registerBrowserTabShow,
@@ -616,7 +617,9 @@ function WorkspaceDockviewTab(
   const [editing, setEditing] = useState(false);
   const tabId = tabIdForParams(props.params);
   const tab = context.tabs.find((candidate) => candidate.id === tabId);
+  const asAgent = useShowsAgent(tab);
   if (!tab) return null;
+  const label = labelFor(tab, asAgent);
 
   const preview =
     (tab.kind === "editor" || tab.kind === "git-diff") && tab.preview;
@@ -632,7 +635,7 @@ function WorkspaceDockviewTab(
       data-workspace-dockview-tab-id={tab.id}
       data-workspace-dockview-tab-kind={tab.kind}
       onPointerDown={(event) =>
-        context.onTabPointerDown(event, props.api.id, tab.id, labelFor(tab))
+        context.onTabPointerDown(event, props.api.id, tab.id, label)
       }
       onDoubleClick={() => {
         if (preview) context.onPin(tab.id);
@@ -653,7 +656,7 @@ function WorkspaceDockviewTab(
         )}
         {editing && tab.kind === "terminal" ? (
           <TabRenameInput
-            initial={labelFor(tab)}
+            initial={label}
             onCommit={(value) => {
               context.onRename(tab.id, value);
               setEditing(false);
@@ -662,7 +665,7 @@ function WorkspaceDockviewTab(
           />
         ) : (
           <span className={cn("min-w-0 flex-1 truncate", preview && "italic")}>
-            {labelFor(tab)}
+            {label}
           </span>
         )}
         {tab.kind === "browser" ? (

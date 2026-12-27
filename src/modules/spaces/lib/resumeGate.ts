@@ -97,7 +97,7 @@ export function resumeSummary(
     const label = labelFor(tab);
     summary.titles.push(label);
     if (tab.kind === "terminal") {
-      if (tab.agent) summary.agents.push(label);
+      if (tab.agent && !tab.agentEnded) summary.agents.push(label);
       else summary.terminals += 1;
     } else if (tab.kind === "browser") summary.pages += 1;
     else if (tab.kind === "editor" || tab.kind === "markdown") {

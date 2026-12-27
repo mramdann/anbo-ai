@@ -28,12 +28,7 @@ export type UsageSnapshot = {
 };
 
 type UsageRowKind =
-  | "agent"
-  | "terminal"
-  | "browser"
-  | "external"
-  | "server"
-  | "anbo";
+  "agent" | "terminal" | "browser" | "external" | "server" | "anbo";
 
 export type UsageRow = {
   key: string;
@@ -210,7 +205,8 @@ export function buildUsageModel(
         const pids = terminal?.pids ?? [];
         const totals = sum(pids);
         const agent = inputs.agents[leafId];
-        const identity = (tab as TerminalTab).agent;
+        const { agent: known, agentEnded } = tab as TerminalTab;
+        const identity = agentEnded ? undefined : known;
         const running = terminal !== undefined;
         const pane = leaves.length > 1 ? ` · pane ${index + 1}` : "";
         if (agent || identity) {

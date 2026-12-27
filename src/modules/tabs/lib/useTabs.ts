@@ -83,6 +83,8 @@ export type TerminalTab = TabBase & {
   customTitle?: string;
   /** Stable CLI identity and automatically allocated workspace callsign. */
   agent?: AgentTabIdentity;
+  /** That agent has ended here: the tab is a plain terminal until it is back. */
+  agentEnded?: boolean;
   /** The agent's own worktree and branch, when launched in one (r176). */
   worktree?: AgentWorktree;
 };
@@ -337,8 +339,37 @@ export function adoptDetectedAgentIdentity(
           ...target,
           title: name,
           agent: { ...agent, name },
+          agentEnded: undefined,
         }
       : tab,
+  );
+}
+
+/**
+ * The tab of a leaf whose agent ended or came back. `live` are the leaves an
+ * agent runs in: a split tab stands for its agent while one still does. A
+ * sleeping tab keeps what its restore said.
+ */
+export function withAgentEnded(
+  tabs: Tab[],
+  leafId: number,
+  ended: boolean,
+  live: (leafId: number) => boolean = () => false,
+): Tab[] {
+  const target = tabs.find(
+    (tab) => tab.kind === "terminal" && hasLeaf(tab.paneTree, leafId),
+  );
+  if (target?.kind !== "terminal" || !target.agent) return tabs;
+  if (!!target.agentEnded === ended) return tabs;
+  if (
+    ended &&
+    (target.cold ||
+      leafIds(target.paneTree).some((id) => id !== leafId && live(id)))
+  ) {
+    return tabs;
+  }
+  return tabs.map((tab) =>
+    tab === target ? { ...target, agentEnded: ended ? true : undefined } : tab,
   );
 }
 
@@ -1270,9 +1301,16 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     );
   }, []);
 
+  const setAgentEnded = useCallback(
+    (leafId: number, ended: boolean, live?: (leafId: number) => boolean) => {
+      setTabs((current) => withAgentEnded(current, leafId, ended, live));
+    },
+    [],
+  );
+
   const armAgentResume = useCallback((leafId: number, sessionId: string) => {
     setTabs((current) =>
-      current.map((tab) => {
+      withAgentEnded(current, leafId, false).map((tab) => {
         if (tab.kind !== "terminal" || !hasLeaf(tab.paneTree, leafId)) {
           return tab;
         }
@@ -1864,6 +1902,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     pinAgentResumeSession,
     deactivateAgentResume,
     armAgentResume,
+    setAgentEnded,
     rearmAgentResume,
     adoptAgentResume,
     replaceAgentResume,
