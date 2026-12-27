@@ -26,6 +26,7 @@ import type {
   Tab,
   TerminalTab,
 } from "@/modules/tabs/lib/useTabs";
+import { paneName, restorePaneName } from "@/modules/terminal/lib/livePtys";
 import {
   adoptLeafAgentResume,
   isLeaf,
@@ -39,6 +40,8 @@ type SerializedNode =
       cwd?: string;
       active?: boolean;
       agentResume?: PersistedAgentResume;
+      /** Names the pane's terminal to the page after one that died. */
+      pane?: string;
     }
   | { kind: "split"; dir: SplitDir; children: SerializedNode[] };
 
@@ -131,6 +134,7 @@ function serializeNode(node: PaneNode, activeLeafId: number): SerializedNode {
       ...(node.cwd !== undefined && { cwd: node.cwd }),
       ...(node.id === activeLeafId && { active: true }),
       ...(agentResume && { agentResume }),
+      pane: paneName(node.id),
     };
   }
   return {
@@ -212,6 +216,7 @@ function hydrateNode(
     const id = allocId();
     const agentResume = restoredAgentResume(node.agentResume);
     if (node.active && acc.activeLeafId === null) acc.activeLeafId = id;
+    restorePaneName(id, node.pane);
     return {
       kind: "leaf",
       id,

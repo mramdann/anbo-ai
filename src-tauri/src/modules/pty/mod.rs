@@ -1,5 +1,6 @@
 mod agent_detect;
 mod da_filter;
+mod modes;
 mod output;
 pub mod ports;
 mod session;
@@ -8,12 +9,14 @@ pub(crate) mod shell_init;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 
+use base64::Engine as _;
 use portable_pty::PtySize;
 use tauri::ipc::{Channel, InvokeBody, Response};
+use tauri::Emitter;
 
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
 use session::{OutputStatus, Session};
@@ -23,6 +26,9 @@ pub struct PtyState {
     // Starts at 1 so freshly-handed-out ids are never 0, which the frontend
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
+    // Anbo's page died while these ran: the page that comes next takes them
+    // over instead of closing them (`pty_page_start`).
+    page_gone: AtomicBool,
 }
 
 impl Default for PtyState {
@@ -30,6 +36,7 @@ impl Default for PtyState {
         Self {
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU32::new(1),
+            page_gone: AtomicBool::new(false),
         }
     }
 }
@@ -45,6 +52,18 @@ pub struct TerminalProcesses {
 }
 
 impl PtyState {
+    /// Anbo's page has died. Its terminals run on and keep their output for
+    /// the page that comes next. Returns how many there are.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn note_page_gone(&self) -> usize {
+        self.page_gone.store(true, Ordering::Release);
+        let sessions = self.sessions.read().unwrap();
+        for session in sessions.values() {
+            session.output.page_gone();
+        }
+        sessions.len()
+    }
+
     /// Every live terminal's processes. Reads the jobs only: nothing is asked of
     /// the shells.
     pub(crate) fn usage_terminals(&self) -> Vec<TerminalProcesses> {
@@ -128,6 +147,7 @@ pub async fn pty_open(
     workspace: Option<WorkspaceEnv>,
     blocks: Option<bool>,
     shell: Option<String>,
+    pane: Option<String>,
     on_data: Channel<Response>,
 ) -> Result<u32, String> {
     crate::modules::resource_guard::admit(crate::modules::resource_guard::Workload::Terminal)?;
@@ -136,7 +156,10 @@ pub async fn pty_open(
     let cwd = user_spawn_cwd_or_home(&registry, cwd.as_deref(), &workspace);
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let session = tauri::async_runtime::spawn_blocking(move || {
-        session::spawn(id, app, cols, rows, cwd, workspace, blocks, shell, on_data).map(|(s, _)| s)
+        session::spawn(
+            id, app, cols, rows, cwd, workspace, blocks, shell, pane, on_data,
+        )
+        .map(|(s, _)| s)
     })
     .await
     .map_err(|e| {
@@ -240,8 +263,11 @@ pub fn pty_attach(
         log::info!("pty_attach: unknown id={id}");
         return false;
     };
-    log::warn!("pty {id}: output stalled in the UI; resending from offset {received}");
-    session.output.attach(on_data, received);
+    if session.output.attach(on_data, received) {
+        log::info!("pty {id}: Anbo's new page goes on from offset {received}");
+    } else {
+        log::warn!("pty {id}: output stalled in the UI; resending from offset {received}");
+    }
     true
 }
 
@@ -557,18 +583,113 @@ pub(crate) fn process_snapshot() -> Vec<(u32, u32, String)> {
     processes
 }
 
-// A fresh webview load orphans the previous frontend's sessions in this still
-// running process; reap them on boot before any new tab spawns.
+/// A terminal that outlived the page it was opened in.
+#[derive(Debug, serde::Serialize)]
+pub struct LivePty {
+    pub id: u32,
+    pub pane: String,
+}
+
+/// What a page finds when it loads.
+#[derive(Debug, serde::Serialize)]
+pub struct PageStart {
+    /// The page before this one died.
+    pub recovered: bool,
+    /// The terminals it left running, by the pane each was in.
+    pub live: Vec<LivePty>,
+}
+
+/// Anbo's page has loaded. After a page that died, its terminals wait here to
+/// be taken over, agents at work included; the page names the ones it kept
+/// with `pty_keep`. After any other load the terminals before it are orphans
+/// of a page that let them go, and are closed before a new tab spawns.
 #[tauri::command]
-pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
+pub fn pty_page_start(state: tauri::State<PtyState>) -> PageStart {
+    let recovered = state.page_gone.swap(false, Ordering::AcqRel);
+    if !recovered {
+        close_sessions(&state, |_| true, "of the page before");
+        return PageStart {
+            recovered,
+            live: Vec::new(),
+        };
+    }
+    let live = state
+        .sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, session)| !session.has_exited())
+        .filter_map(|(id, session)| {
+            Some(LivePty {
+                id: *id,
+                pane: session.pane.clone()?,
+            })
+        })
+        .collect();
+    PageStart { recovered, live }
+}
+
+/// The page that came after a dead one has its tabs back: every terminal of
+/// the dead page that none of them holds is closed. `left` are the ones it was
+/// told of, so a terminal opened since is never among them.
+#[tauri::command]
+pub fn pty_close_left(state: tauri::State<PtyState>, left: Vec<u32>) {
+    close_sessions(&state, |id| left.contains(&id), "no tab came back for");
+}
+
+/// A live terminal as a new page draws it.
+#[derive(Debug, serde::Serialize)]
+pub struct AdoptedPty {
+    pub cols: u16,
+    pub rows: u16,
+    /// Its newest output, as base64.
+    pub tail: String,
+    /// The modes it leaves on, to say again after the output is drawn.
+    pub modes: String,
+    /// The stream offset after it, where the page attaches.
+    pub end: u64,
+}
+
+/// None when the terminal is gone.
+#[tauri::command]
+pub fn pty_adopt(state: tauri::State<PtyState>, id: u32) -> Option<AdoptedPty> {
+    let session = state.sessions.read().unwrap().get(&id).cloned()?;
+    let size = session.master.lock().unwrap().get_size().ok()?;
+    let tail = session.output.tail();
+    Some(AdoptedPty {
+        cols: size.cols,
+        rows: size.rows,
+        tail: base64::engine::general_purpose::STANDARD.encode(&tail.bytes),
+        modes: String::from_utf8_lossy(&tail.modes).into_owned(),
+        end: tail.end,
+    })
+}
+
+/// Says again that an agent runs in this terminal, for a page that took it
+/// over and did not hear it start. False when none does.
+#[tauri::command]
+pub fn pty_agent_again(app: tauri::AppHandle, state: tauri::State<PtyState>, id: u32) -> bool {
+    let session = state.sessions.read().unwrap().get(&id).cloned();
+    let signal = session.and_then(|session| session.agent.lock().unwrap().clone());
+    let Some(signal) = signal else {
+        return false;
+    };
+    let _ = app.emit(session::AGENT_EVENT, signal);
+    true
+}
+
+fn close_sessions(state: &PtyState, which: impl Fn(u32) -> bool, why: &str) {
     let drained: Vec<(u32, Arc<Session>)> = {
         let mut sessions = state.sessions.write().unwrap();
-        sessions.drain().collect()
+        let ids: Vec<u32> = sessions.keys().copied().filter(|id| which(*id)).collect();
+        ids.into_iter()
+            .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
+            .collect()
     };
     let count = drained.len();
     for (id, s) in drained {
         if let Err(e) = s.killer.lock().unwrap().kill() {
-            log::debug!("pty_close_all: kill id={id} returned {e}");
+            log::debug!("closing terminal {id}: kill returned {e}");
         }
         thread::Builder::new()
             .name(format!("anbo-pty-drop-{id}"))
@@ -576,9 +697,8 @@ pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
             .expect("spawn pty drop thread");
     }
     if count > 0 {
-        log::info!("pty_close_all: reaped {count} orphaned session(s)");
+        log::info!("closed {count} terminal(s) {why}");
     }
-    Ok(count)
 }
 
 #[tauri::command]

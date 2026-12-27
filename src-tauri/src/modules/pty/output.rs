@@ -9,6 +9,8 @@ use std::collections::VecDeque;
 use base64::Engine as _;
 use tauri::ipc::Response;
 
+use super::modes::Modes;
+
 /// The most output kept that the UI has not said it holds, handed to a channel
 /// or not. Past it the oldest goes, and the UI marks a gap where it turns out
 /// not to hold that.
@@ -22,6 +24,13 @@ use tauri::ipc::Response;
 /// lost]" as soon as its program wrote again. Handed to a channel is not
 /// arrived, so only the UI's own word lets output go.
 pub(super) const MAX_KEPT: u64 = 4 * 1024 * 1024;
+
+/// How much of what the UI already holds stays here as well. A page that died
+/// took its terminals' screens with it; the page that comes after draws them
+/// from this (`OutputLog::tail`).
+const KEPT_BEHIND: usize = 128 * 1024;
+/// The most a new page is given to draw a terminal from.
+pub(super) const MAX_TAIL: usize = 256 * 1024;
 
 const DATA_MESSAGE: u8 = 0;
 const EXIT_MESSAGE: u8 = 1;
@@ -50,6 +59,21 @@ pub(super) struct OutputLog {
     taken: u64,
     /// Bytes dropped unsent since the last `take_dropped`.
     dropped: u64,
+    /// The bytes right before `start`, at most `KEPT_BEHIND`.
+    behind: VecDeque<u8>,
+    /// The terminal's modes where `behind` starts.
+    modes: Modes,
+}
+
+/// What a page that did not see a terminal's output draws it from.
+#[derive(Debug, PartialEq)]
+pub(super) struct Tail {
+    /// The modes the output starts in, then the output.
+    pub(super) bytes: Vec<u8>,
+    /// The modes the output leaves on.
+    pub(super) modes: Vec<u8>,
+    /// The stream offset after it.
+    pub(super) end: u64,
 }
 
 impl OutputLog {
@@ -118,6 +142,36 @@ impl OutputLog {
         std::mem::take(&mut self.dropped)
     }
 
+    /// The newest output, at most about `max` bytes of it.
+    pub(super) fn tail(&self, max: usize) -> Tail {
+        let mut bytes: Vec<u8> = self.behind.iter().copied().collect();
+        for chunk in &self.chunks {
+            bytes.extend_from_slice(&chunk.bytes);
+        }
+        let mut from = bytes.len().saturating_sub(max);
+        if self.end > (bytes.len() - from) as u64 {
+            // It starts in the middle of the output: from a whole line, or
+            // from a whole sequence where a program draws without lines.
+            from += whole_start(&bytes[from..]);
+        }
+        let mut modes = self.modes.clone();
+        modes.read(bytes[..from].iter().copied());
+        let mut tail = modes.before_output();
+        tail.extend_from_slice(&bytes[from..]);
+        modes.read(bytes[from..].iter().copied());
+        Tail {
+            bytes: tail,
+            modes: modes.after_output(),
+            end: self.end,
+        }
+    }
+
+    fn keep_behind(&mut self, bytes: &[u8]) {
+        self.behind.extend(bytes);
+        let over = self.behind.len().saturating_sub(KEPT_BEHIND);
+        self.modes.read(self.behind.drain(..over));
+    }
+
     fn trim(&mut self) {
         while let Some(front) = self.chunks.front() {
             let taken = front.end() <= self.taken;
@@ -133,7 +187,17 @@ impl OutputLog {
             let reached = self.sent.max(self.taken).max(front.offset);
             self.dropped += front.end().saturating_sub(reached);
             self.start = self.chunks.front().map_or(self.end, |next| next.offset);
+            self.keep_behind(&front.bytes);
         }
+    }
+}
+
+/// Where output that begins anywhere can first be read right.
+fn whole_start(bytes: &[u8]) -> usize {
+    let near = &bytes[..bytes.len().min(16 * 1024)];
+    match near.iter().position(|byte| *byte == b'\n') {
+        Some(line) => line + 1,
+        None => near.iter().position(|byte| *byte == 0x1b).unwrap_or(0),
     }
 }
 
@@ -277,6 +341,59 @@ mod tests {
         log.taken_upto(11);
         assert_eq!(log.taken, 13);
         assert_eq!(log.chunks.len(), 1, "a chunk stays until all of it is held");
+    }
+
+    #[test]
+    fn the_tail_holds_the_screen_of_a_quiet_terminal() {
+        // The UI holds all of it, so nothing is left to send; a new page
+        // still draws the terminal, and goes on after what it drew.
+        let mut log = log_with(&[b"last ", b"screen"]);
+        log.mark_sent(11);
+        log.taken_upto(11);
+        assert_eq!(log.tail(MAX_TAIL).bytes, b"last screen");
+        log.push(b", more");
+        let tail = log.tail(MAX_TAIL);
+        assert_eq!(
+            (tail.end, tail.bytes.as_slice()),
+            (17, &b"last screen, more"[..])
+        );
+        assert_eq!(log.tail(4).bytes, b"more");
+        log.resend_from(17);
+        assert_eq!(log.unsent(), None);
+    }
+
+    #[test]
+    fn the_tail_stays_bounded_however_much_a_terminal_writes() {
+        let block = vec![b'x'; 100 * 1024];
+        let mut log = OutputLog::default();
+        for _ in 0..30 {
+            log.push(&block);
+            log.mark_sent(log.end());
+            log.taken_upto(log.end());
+        }
+        log.push(b"end");
+        log.taken_upto(log.end());
+        assert_eq!(log.behind.len(), KEPT_BEHIND);
+        let tail = log.tail(MAX_TAIL);
+        assert_eq!(tail.end, log.end());
+        assert!(tail.bytes.ends_with(b"xxend"));
+    }
+
+    #[test]
+    fn the_tail_of_days_of_output_starts_in_the_modes_set_at_its_beginning() {
+        // An agent sets these once, when it starts.
+        let mut log = log_with(&[b"\x1b[?2004h\x1b[?1049h\x1b[?1006h"]);
+        for _ in 0..40 {
+            log.push(&b"\x1b[2;1Hworking on it\r\n".repeat(400));
+            log.mark_sent(log.end());
+            log.taken_upto(log.end());
+        }
+        log.push(b"\x1b[?1006l");
+        let tail = log.tail(MAX_TAIL);
+        assert!(tail
+            .bytes
+            .starts_with(b"\x1b[?1006h\x1b[?1049h\x1b[?2004h\x1b[2;1Hworking"));
+        assert_eq!(tail.modes, b"\x1b[?1006l\x1b[?2004h");
     }
 
     #[test]

@@ -1,9 +1,21 @@
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 
-/** Workspaces that came back from the last session with tabs. */
-export function spacesWithTabs(tabs: readonly Tab[]): string[] {
-  return [...new Set(tabs.map((tab) => tab.spaceId))];
+/**
+ * The workspaces to ask about before their saved tabs come back. One whose
+ * terminals ran on was at work, so it opens as it was, unless a shell or an
+ * agent of it was not running: starting that is still the user's word.
+ */
+export function spacesToAsk(tabs: readonly Tab[]): string[] {
+  const awake = new Set<string>();
+  const sleeping = new Set<string>();
+  const all = new Set<string>();
+  for (const tab of tabs) {
+    all.add(tab.spaceId);
+    if (tab.kind !== "terminal") continue;
+    (tab.cold ? sleeping : awake).add(tab.spaceId);
+  }
+  return [...all].filter((id) => !awake.has(id) || sleeping.has(id));
 }
 
 /**

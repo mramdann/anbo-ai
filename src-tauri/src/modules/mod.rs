@@ -16,6 +16,9 @@ pub mod git;
 pub mod global_voice;
 pub mod history;
 pub mod lsp;
+// Only WebView2 on Windows tells that the page died.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod main_page;
 pub mod net;
 pub mod panic_log;
 pub mod path_env;

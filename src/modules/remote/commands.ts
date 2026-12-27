@@ -20,7 +20,10 @@ const DENIED_PREFIXES = [
 ] as const;
 
 const DENIED: ReadonlySet<string> = new Set([
-  "pty_close_all",
+  "pty_page_start",
+  "pty_close_left",
+  "pty_adopt",
+  "pty_agent_again",
   "ui_reply",
   "open_settings_window",
   "refresh_window_presentation",

@@ -7,10 +7,10 @@ import { PtyInputQueue } from "./ptyInputQueue";
 import {
   freshWatch,
   lostOutputNotice,
-  parsePtyMessage,
-  ptyMessageBuffer,
   type PtyOutputStatus,
   type PtyWireMessage,
+  parsePtyMessage,
+  ptyMessageBuffer,
   type StreamWatch,
   unseenPart,
   watchStream,
@@ -29,6 +29,17 @@ export type PtySession = {
   write: (data: string) => Promise<void>;
   resize: (cols: number, rows: number) => Promise<void>;
   close: () => Promise<void>;
+  /** It ran on after the page that opened it died, and this runs in it. */
+  adopted?: { busy: boolean; altScreen: boolean; cols: number; rows: number };
+};
+
+/** A live terminal as `pty_adopt` hands it over. */
+type AdoptedPty = {
+  cols: number;
+  rows: number;
+  tail: string;
+  modes: string;
+  end: number;
 };
 
 /** How often the UI compares each stream with Rust's. */
@@ -308,6 +319,7 @@ export async function openPty(
   cwd?: string,
   blocks?: boolean,
   shell?: string,
+  pane?: string,
 ): Promise<PtySession> {
   // No JSON round-trip of the output itself: a message arrives as its bytes,
   // or as base64 text when it is short (ptyMessageBuffer).
@@ -320,11 +332,54 @@ export async function openPty(
     workspace: currentWorkspaceEnv(),
     blocks: blocks ?? false,
     shell: shell ?? null,
+    pane: pane ?? null,
     onData: stream.channel,
   });
   stream.id = id;
   startWatching(stream);
+  return ptySession(stream);
+}
 
+/**
+ * Takes over a terminal whose page died. `draw` gets its past output before
+ * anything newer arrives. Null when it has ended meanwhile.
+ */
+export async function adoptLivePty(
+  id: number,
+  handlers: PtyHandlers,
+  draw: (
+    past: Uint8Array,
+    live: { cols: number; rows: number; modes: string },
+  ) => Promise<{ altScreen: boolean; running: boolean | null }>,
+): Promise<PtySession | null> {
+  const live = await invoke<AdoptedPty | null>("pty_adopt", { id });
+  if (!live) return null;
+  const { altScreen, running } = await draw(
+    new Uint8Array(ptyMessageBuffer(live.tail)),
+    live,
+  );
+  const stream = new PtyStream(handlers);
+  stream.id = id;
+  stream.received = live.end;
+  const known = await invoke<boolean>("pty_attach", {
+    id,
+    onData: stream.channel,
+    received: live.end,
+  });
+  if (!known) return null;
+  startWatching(stream);
+  const busy =
+    running ??
+    (await invoke<boolean>("pty_has_foreground_job", { id }).catch(() => true));
+  const { cols, rows } = live;
+  return {
+    ...ptySession(stream),
+    adopted: { busy, altScreen, cols, rows },
+  };
+}
+
+function ptySession(stream: PtyStream): PtySession {
+  const id = stream.id;
   let closed = false;
   const headers = { "x-pty-id": String(id) };
   const resizeQueue = new LatestResizeQueue(({ cols: c, rows: r }) =>

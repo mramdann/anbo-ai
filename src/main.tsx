@@ -2,7 +2,6 @@ import "@xterm/xterm/css/xterm.css";
 import "sonner/dist/styles.css";
 import "./styles/globals.css";
 
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ReactDOM from "react-dom/client";
 import App from "./app/App";
@@ -16,6 +15,7 @@ import { USE_CUSTOM_WINDOW_CONTROLS } from "./lib/platform";
 import { blockPageReloadKeys } from "./lib/reloadGuard";
 import { initializeWindowPresentation } from "./lib/windowPresentation";
 import { initializeWindowShape } from "./lib/windowShape";
+import { startPage } from "./modules/terminal/lib/livePtys";
 
 blockPageReloadKeys();
 
@@ -80,11 +80,12 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
-  // Reap PTY sessions orphaned by a prior webview load before any tab spawns.
-  reportStartupProgress("closing orphaned terminals");
+  // Terminals of a page before this one: closed before any tab spawns, or kept
+  // for their tabs when that page died.
+  reportStartupProgress("looking for terminals still open");
   await withStartupTimeout(
-    "Closing orphaned terminals",
-    invoke("pty_close_all").catch(() => {}),
+    "Looking for terminals still open",
+    startPage().catch(() => {}),
   );
 
   // Seed before first paint so default tab mounts at target cwd (no flicker).

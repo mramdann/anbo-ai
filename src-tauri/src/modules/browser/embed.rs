@@ -683,7 +683,7 @@ fn empty_page_for_gone_tab(target: &Url, page_gone: bool) -> bool {
 }
 
 #[cfg(windows)]
-fn page_end_reason(reason: COREWEBVIEW2_PROCESS_FAILED_REASON) -> &'static str {
+pub(crate) fn page_end_reason(reason: COREWEBVIEW2_PROCESS_FAILED_REASON) -> &'static str {
     match reason {
         COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED => "crashed",
         COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY => "out of memory",

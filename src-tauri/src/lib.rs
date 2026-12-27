@@ -538,6 +538,7 @@ pub fn run() {
             // Settings and the AnboVoice orb open in this browser process, which
             // keeps the runtime it started with when WebView2 updates itself.
             window_open::remember_main_environment(_app.handle());
+            modules::main_page::watch(_app.handle());
             // Remote access comes back only if the user left it on.
             modules::remote::restore(_app.handle());
             Ok(())
@@ -568,7 +569,10 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,
-            pty::pty_close_all,
+            pty::pty_page_start,
+            pty::pty_close_left,
+            pty::pty_adopt,
+            pty::pty_agent_again,
             pty::pty_attach,
             pty::pty_output_status,
             pty::pty_has_foreground_process,

@@ -82,7 +82,8 @@ describe("a paired device's Tauri stand-in", () => {
   it("never sends what acts on the computer's own screen or terminals", async () => {
     const before = calls.length;
     for (const cmd of [
-      "pty_close_all",
+      "pty_page_start",
+      "pty_close_left",
       "global_voice_status",
       "browser_embed_navigate",
       "anbo_snapshot_window",

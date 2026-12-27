@@ -8,13 +8,13 @@ use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::agent_detect::AgentDetector;
+use super::agent_detect::{AgentDetector, AgentSignal, Transition};
 use super::da_filter::DaFilter;
-use super::output::{self, OutputLog, MAX_KEPT};
+use super::output::{self, OutputLog, Tail, MAX_KEPT, MAX_TAIL};
 use super::shell_init;
 use crate::modules::workspace::WorkspaceEnv;
 
-const AGENT_EVENT: &str = "anbo:agent-signal";
+pub(super) const AGENT_EVENT: &str = "anbo:agent-signal";
 
 // Flusher coalesces a short window after first-byte arrival so we send chunks,
 // not single bytes. MAX_IDLE is only a safety net: output is pushed and
@@ -55,6 +55,11 @@ pub struct Session {
     pub(super) output: Arc<Output>,
     /// The title the running program last gave its terminal.
     pub(super) title: Arc<Mutex<Option<String>>>,
+    /// The start signal of the agent that runs in it, for a page that comes
+    /// after the one that heard it.
+    pub(super) agent: Arc<Mutex<Option<AgentSignal>>>,
+    /// The page's lasting name for the pane this terminal is in.
+    pub(super) pane: Option<String>,
 }
 
 #[cfg(windows)]
@@ -116,6 +121,8 @@ struct OutputState {
     channel: Channel<Response>,
     epoch: u64,
     broken: bool,
+    /// The page the channel led to has died.
+    page_gone: bool,
     exit: Option<i32>,
     exit_delivered: bool,
     closed: bool,
@@ -143,6 +150,7 @@ impl Output {
                 channel,
                 epoch: 0,
                 broken: false,
+                page_gone: false,
                 exit: None,
                 exit_delivered: false,
                 closed: false,
@@ -179,6 +187,20 @@ impl Output {
         }
     }
 
+    /// The page has died: nothing more goes out until its successor attaches.
+    /// A message to a dead page is never fetched, and Tauri would hold it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) fn page_gone(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.broken = true;
+        state.page_gone = true;
+    }
+
+    /// The newest output, and the stream offset after it.
+    pub(super) fn tail(&self) -> Tail {
+        self.state.lock().unwrap().log.tail(MAX_TAIL)
+    }
+
     pub(super) fn close(&self) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
@@ -186,14 +208,17 @@ impl Output {
     }
 
     /// The UI's new channel for this stream, which has everything before
-    /// `received`; what came after goes out again on it.
-    pub(super) fn attach(&self, channel: Channel<Response>, received: u64) {
+    /// `received`; what came after goes out again on it. True when the one
+    /// before led to a page that died.
+    pub(super) fn attach(&self, channel: Channel<Response>, received: u64) -> bool {
         let mut state = self.state.lock().unwrap();
+        let after_page = std::mem::take(&mut state.page_gone);
         state.channel = channel;
         state.epoch += 1;
         state.broken = false;
         state.log.resend_from(received);
         self.wake.notify_all();
+        after_page
     }
 
     pub(super) fn status(&self, id: u32) -> OutputStatus {
@@ -334,6 +359,7 @@ pub fn spawn(
     workspace: WorkspaceEnv,
     blocks: bool,
     shell: Option<String>,
+    pane: Option<String>,
     on_data: Channel<Response>,
 ) -> Result<(Arc<Session>, PtySize), String> {
     #[cfg(windows)]
@@ -379,6 +405,7 @@ pub fn spawn(
     let exited = Arc::new(AtomicBool::new(false));
     let output = Arc::new(Output::new(on_data));
     let title = Arc::new(Mutex::new(None));
+    let agent = Arc::new(Mutex::new(None));
 
     let session = Arc::new(Session {
         #[cfg(windows)]
@@ -390,6 +417,8 @@ pub fn spawn(
         exited: exited.clone(),
         output: output.clone(),
         title: title.clone(),
+        agent: agent.clone(),
+        pane,
     });
 
     let spawn_at = Instant::now();
@@ -419,13 +448,19 @@ pub fn spawn(
                             );
                         }
                         agent_detect.process(&buf[..n], |t| {
-                            if matches!(t, super::agent_detect::Transition::Exited) {
+                            let exited = matches!(t, Transition::Exited);
+                            let started = matches!(t, Transition::Started { .. });
+                            let signal = t.into_signal(id);
+                            if exited {
+                                *agent.lock().unwrap() = None;
                                 crate::modules::browser_automation::activity::end_pty(
                                     &app_reader,
                                     id,
                                 );
+                            } else if started {
+                                *agent.lock().unwrap() = Some(signal.clone());
                             }
-                            let _ = app_reader.emit(AGENT_EVENT, t.into_signal(id));
+                            let _ = app_reader.emit(AGENT_EVENT, signal);
                         });
                         if let Some(next) = agent_detect.take_title() {
                             *title.lock().unwrap() = Some(next);
@@ -537,6 +572,8 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             output: quiet_output(),
             title: Arc::default(),
+            agent: Arc::default(),
+            pane: None,
         });
 
         assert!(
@@ -588,6 +625,8 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             output: quiet_output(),
             title: Arc::default(),
+            agent: Arc::default(),
+            pane: None,
         });
 
         drop_session(session);

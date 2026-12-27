@@ -1,7 +1,6 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { invoke } from "@tauri-apps/api/core";
-import { toast } from "sonner";
 import type { SearchAddon } from "@xterm/addon-search";
 import {
   useCallback,
@@ -11,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import {
   BlockDecorations,
   type BlockMatch,
@@ -19,13 +19,14 @@ import {
 import type { BlockMode } from "../block/lib/modeMachine";
 import { BufferWaitList } from "./bufferWait";
 import { DormantRing } from "./dormantRing";
-import { shownTerminalMayTakeFocus, terminalMayTakeFocus } from "./focusGuard";
 import {
   awaitingFirstPrompt,
   FIRST_PROMPT_WAIT_MS,
   matchPromptEnd,
   PROMPT_END_LENGTH,
 } from "./firstPrompt";
+import { shownTerminalMayTakeFocus, terminalMayTakeFocus } from "./focusGuard";
+import { claimLivePty, paneName, takeKeptAgent } from "./livePtys";
 import {
   createPromptMarks,
   createShellIntegrationState,
@@ -35,10 +36,17 @@ import {
   registerPromptTracker,
 } from "./osc-handlers";
 import {
+  EMPTY_PROMPT,
+  type PromptInput,
+  promptInputAfter,
+  type TerminalInputSource,
+} from "./promptInput";
+import {
+  adoptLivePty,
   openPty,
   type PtyHandlers,
-  ptyOutputStalledSince,
   type PtySession,
+  ptyOutputStalledSince,
 } from "./pty-bridge";
 import {
   focusReportHeldBack,
@@ -50,18 +58,13 @@ import {
   roomToType,
 } from "./ptySize";
 import {
-  EMPTY_PROMPT,
-  type PromptInput,
-  promptInputAfter,
-  type TerminalInputSource,
-} from "./promptInput";
-import {
   joinTerminalBufferRows,
   releasedTerminalText,
   rowWithoutBlanksAfterCaret,
 } from "./terminalBuffer";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
+import { markChoice } from "./markChoice";
 import {
   acquireSlot,
   applyBackgroundActive,
@@ -94,7 +97,6 @@ import {
   slotPaneIsReadable,
   writeSlot,
 } from "./rendererPool";
-import { markChoice } from "./markChoice";
 import { setTerminalBridge } from "./terminalBridge";
 import { useTerminalFont } from "./useTerminalFont";
 
@@ -1034,6 +1036,22 @@ ensureAgentActivityListener((ptyId) => {
   if (s) scheduleHiddenRelease(leafId, s);
 });
 
+function repaintPty(s: Session, wantedCols: number, wantedRows: number): void {
+  const pty = s.pty;
+  // A size another screen gave stays: the kick repaints at it.
+  const held = pty ? heldPtySize(pty.id) : null;
+  const cols = held?.cols ?? wantedCols;
+  const rows = held?.rows ?? wantedRows;
+  if (!pty || cols <= 0 || rows <= 0) return;
+  // Linux only emits SIGWINCH when the winsize ioctl actually
+  // changes dims, so bump +1 row then restore. The TUI receives
+  // (possibly two) SIGWINCHes and repaints from scratch.
+  pty
+    .resize(cols, rows + 1)
+    .then(() => pty.resize(cols, rows))
+    .catch((e) => console.warn("[anbo] repainting a terminal failed:", e));
+}
+
 configureRendererPool({
   resolveLeaf(leafId) {
     const s = sessions.get(leafId);
@@ -1065,21 +1083,7 @@ configureRendererPool({
       },
       heldSize: () => (s.pty ? heldPtySize(s.pty.id) : null),
       used: () => takePtySize(leafId, s),
-      kickPty: (kickCols, kickRows) => {
-        const pty = s.pty;
-        // A size another screen gave stays: the kick repaints at it.
-        const held = pty ? heldPtySize(pty.id) : null;
-        const cols = held?.cols ?? kickCols;
-        const rows = held?.rows ?? kickRows;
-        if (!pty || cols <= 0 || rows <= 0) return;
-        // Linux only emits SIGWINCH when the winsize ioctl actually
-        // changes dims, so bump +1 row then restore. The TUI receives
-        // (possibly two) SIGWINCHes and repaints from scratch.
-        pty
-          .resize(cols, rows + 1)
-          .then(() => pty.resize(cols, rows))
-          .catch((e) => console.warn("[anbo] kickPty failed:", e));
-      },
+      kickPty: (cols, rows) => repaintPty(s, cols, rows),
     };
   },
   evictLeaf(leafId) {
@@ -1239,6 +1243,13 @@ function adoptPty(leafId: number, s: Session, pty: PtySession): void {
   }
   s.pty = pty;
   s.ptyOpenedAt = performance.now();
+  // This page did not hear the agent in it start.
+  if (pty.adopted) {
+    void invoke<boolean>("pty_agent_again", { id: pty.id }).then((runs) => {
+      if (!runs) takeKeptAgent(leafId);
+    }, console.error);
+    showWhatRunsOn(leafId, s, pty.adopted);
+  }
   // Ready for typing, which conhost holds until the shell reads it; terminal
   // automation also waits for the first prompt (awaitingFirstPrompt).
   markSessionReady(leafId);
@@ -1246,7 +1257,10 @@ function adoptPty(leafId: number, s: Session, pty: PtySession): void {
     sendToPty(leafId, s, s.pendingInput);
     s.pendingInput = "";
   }
-  if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
+  // Windows draws a terminal's whole screen again at each size it is told, the
+  // same one too: under the screen a taken-over terminal already shows.
+  const same = pty.adopted?.cols === s.cols && pty.adopted?.rows === s.rows;
+  if (s.cols > 0 && s.rows > 0 && !same) pty.resize(s.cols, s.rows);
 }
 
 function failPtyOpen(leafId: number, s: Session, e: unknown): void {
@@ -1315,6 +1329,11 @@ async function openPtyForSession(
       () => takePtySize(leafId, s),
     );
   }
+  const outlived = claimLivePty(leafId);
+  if (outlived !== null) {
+    const adopted = await takeOverPty(leafId, s, outlived, handlers);
+    if (adopted) return adopted;
+  }
   const pty = await openPty(
     startCols,
     startRows,
@@ -1322,6 +1341,7 @@ async function openPtyForSession(
     cwd,
     s.blocks,
     configuredShell,
+    paneName(leafId),
   );
   // Only resize if the bound dims changed during the spawn: a same-size
   // ResizePseudoConsole during conhost warmup is a known ConPTY trigger for
@@ -1340,6 +1360,60 @@ async function openPtyForSession(
     s.rows = startRows;
   }
   return pty;
+}
+
+/** A terminal that ran on after its page died: its screen is drawn from its
+ *  past output, and what runs in it is asked of Rust. */
+async function takeOverPty(
+  leafId: number,
+  s: Session,
+  id: number,
+  handlers: PtyHandlers,
+): Promise<PtySession | null> {
+  const { replayScreen } = await import("./ptyReplay");
+  const pty = await adoptLivePty(id, handlers, async (past, live) => {
+    const screen = await replayScreen(
+      past,
+      live,
+      usePreferencesStore.getState().terminalScrollback,
+      live.modes,
+    );
+    if (s.cols <= 0 || s.rows <= 0) {
+      s.cols = live.cols;
+      s.rows = live.rows;
+    }
+    if (getLiveSlotForLeaf(leafId)) {
+      deliverPtyBytes(leafId, new TextEncoder().encode(screen.text));
+    } else {
+      s.snapshot = screen.text;
+      s.altScreenAtRelease = screen.altScreen;
+    }
+    return screen;
+  });
+  if (!pty?.adopted) return null;
+  // Its first prompt was long ago, on the page before.
+  s.promptEnded = true;
+  s.commandGeneration = Math.max(1, s.commandGeneration);
+  if (s.blocks) applyBlockMode(leafId, pty.adopted.busy ? "running" : "prompt");
+  else s.commandRunning = pty.adopted.busy;
+  return pty;
+}
+
+/** What runs in a terminal keeps a live buffer while its tab is hidden, as it
+ *  had on the page that died: an agent's state is read from it. */
+function showWhatRunsOn(
+  leafId: number,
+  s: Session,
+  { busy, altScreen }: { busy: boolean; altScreen: boolean },
+): void {
+  if (s.hasSlot) {
+    // Its size is the pane's by now: a full-screen program draws itself anew.
+    if (altScreen) repaintPty(s, s.cols, s.rows);
+    return;
+  }
+  if (!busy || !s.container) return;
+  bindLeafToSlot(leafId, s);
+  if (s.hasSlot && !s.visibleNow) parkLeafSlot(leafId);
 }
 
 function applyBlockMode(leafId: number, mode: BlockMode): void {

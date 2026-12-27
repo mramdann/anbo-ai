@@ -14,7 +14,7 @@ import {
   resumeSummary,
   resumeSummaryLine,
   sleepingTabIds,
-  spacesWithTabs,
+  spacesToAsk,
   staysAsleep,
 } from "./resumeGate";
 
@@ -72,11 +72,11 @@ function file(over: Partial<EditorTab> = {}): EditorTab {
 const waiting = new Set(["work"]);
 const nobody = new Set<string>();
 
-describe("spacesWithTabs", () => {
+describe("spacesToAsk", () => {
   it("names each workspace that came back with tabs once", () => {
     const tabs: Tab[] = [shell(), page(), shell({ id: 9, spaceId: "other" })];
-    expect(spacesWithTabs(tabs)).toEqual(["work", "other"]);
-    expect(spacesWithTabs([])).toEqual([]);
+    expect(spacesToAsk(tabs)).toEqual(["work", "other"]);
+    expect(spacesToAsk([])).toEqual([]);
   });
 });
 
@@ -227,7 +227,7 @@ describe("where the rule is applied", () => {
   it("asks at boot for the workspaces that came back, before a shell made for a folder joins", () => {
     const boot = read("useSpacesBoot.ts");
     const asked = boot.indexOf(
-      "useResumeGate.getState().ask(spacesWithTabs(restored));",
+      "useResumeGate.getState().ask(spacesToAsk(restored));",
     );
     const fresh = boot.indexOf("restored.push(freshTerminalTab(");
     expect(asked).toBeGreaterThan(0);

@@ -4,15 +4,22 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { loadWorkspaceLayouts } from "@/modules/tabs/lib/workspaceLayoutStore";
-import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
+import {
+  closeUnclaimed,
+  leafOutlivedPage,
+  pageRecovered,
+} from "@/modules/terminal/lib/livePtys";
+import { isLeaf, leafIds, type PaneNode } from "@/modules/terminal/lib/panes";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
+import { toast } from "sonner";
 import {
   activeSpaceEnv,
   freshTabCwd,
   shouldCreateFreshTerminal,
 } from "./activeSpace";
-import { spacesWithTabs } from "./resumeGate";
+import { wakeOutlivedTabs } from "./liveTabs";
+import { spacesToAsk } from "./resumeGate";
 import { useResumeGate } from "./resumeGateStore";
 import { freshTerminalTab, hydrateTabs } from "./serialize";
 import { loadAll, type SpaceMeta, saveActiveId, saveSpacesList } from "./store";
@@ -62,6 +69,7 @@ export function useSpacesBoot({
 
     void (async () => {
       let landed = false;
+      let kept: number[] = [];
       try {
         // A workspace reads its saved layout synchronously when it loads, so
         // the layouts arrive before any workspace shows.
@@ -102,12 +110,15 @@ export function useSpacesBoot({
           return;
         }
 
-        const restored: Tab[] = [];
+        let restored: Tab[] = [];
         for (const space of spaces) {
           const st = states.get(space.id);
           if (!st) continue;
           restored.push(...hydrateTabs(st.tabs, space.id, allocId));
         }
+
+        // After a page that died, what ran in its terminals still runs.
+        restored = wakeOutlivedTabs(restored, leafOutlivedPage);
 
         // Every workspace that comes back with tabs waits for the user's word
         // (resumeGate.ts); a shell made below for `anbo <dir>` is no saved tab.
@@ -116,7 +127,7 @@ export function useSpacesBoot({
           .init()
           .catch(() => {});
         if (usePreferencesStore.getState().askBeforeResume) {
-          useResumeGate.getState().ask(spacesWithTabs(restored));
+          useResumeGate.getState().ask(spacesToAsk(restored));
         }
 
         const active =
@@ -169,6 +180,9 @@ export function useSpacesBoot({
           initialActiveIndex[id] = st.activeTabIndex;
         useSpaces.getState().hydrate(spaces, active, initialActiveIndex);
 
+        kept = restored.flatMap((tab) =>
+          tab.kind === "terminal" ? leafIds(tab.paneTree) : [],
+        );
         const inActive = restored.filter((t) => t.spaceId === active);
         const idx = states.get(active)?.activeTabIndex ?? 0;
         const activeTab = inActive[idx] ?? inActive[0];
@@ -176,7 +190,15 @@ export function useSpacesBoot({
       } catch (e) {
         console.error("[anbo] spaces boot failed:", e);
       } finally {
+        closeUnclaimed(kept);
         if (!landed) markBooted();
+        if (pageRecovered()) {
+          toast.warning("Anbo's window stopped and came back", {
+            description:
+              "Terminals and agents kept running. A file you had not saved is as it was last saved.",
+            duration: 15_000,
+          });
+        }
         // Native work that can wait starts behind the pages this restore puts up.
         markWorkspaceRestored();
       }

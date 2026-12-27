@@ -24,6 +24,7 @@ import {
   AgentNotificationsBridge,
   AgentsPanel,
   AgentsWaitingBadge,
+  agentMcpExtras,
   agentMcpFlavour,
   buildAgentForkCommand,
   buildAgentLaunchCommand,
@@ -51,7 +52,6 @@ import {
   spawnedAgentCommand,
   validateAgentLaunchCommand,
   withAgentAccount,
-  agentMcpExtras,
   withAgentMcpRuntime,
 } from "@/modules/agents";
 import { setAgentRequestHandler } from "@/modules/agents/lib/agentAutomationBridge";
@@ -115,11 +115,11 @@ import {
   setBrowserTabsRequestHandler,
   setBrowserWakeRequestHandler,
 } from "@/modules/browser/automationOpenBridge";
+import { BUILT_IN_BROWSER } from "@/modules/browser/external/model";
 import {
   EXTERNAL_BROWSERS_ENABLED,
   externalPageGone,
 } from "@/modules/browser/external/store";
-import { BUILT_IN_BROWSER } from "@/modules/browser/external/model";
 import { saveBrowserHistory } from "@/modules/browser/history";
 import { watchMcpPort } from "@/modules/browser/mcpPortNotice";
 import {
@@ -144,6 +144,7 @@ import {
   type SearchInlineHandle,
   type SearchTarget,
 } from "@/modules/header";
+import { HeaderContext } from "@/modules/header/HeaderContext";
 import { setLspNavigator } from "@/modules/lsp";
 import {
   registerRemoteApp,
@@ -202,7 +203,6 @@ import {
   warmTerminalLeaves,
 } from "@/modules/spaces/lib/pauseSpace";
 import { isSerializableTab } from "@/modules/spaces/lib/serialize";
-import { HeaderContext } from "@/modules/header/HeaderContext";
 import { WorkspaceEnvSelector } from "@/modules/statusbar";
 import {
   flushWorkspaceLayoutNow,
@@ -248,9 +248,9 @@ import {
   leafForegroundProcesses,
   leafHasForegroundProcess,
   leafIds,
+  makeRoomToType,
   navigateFocusedBlocks,
   type PaneBounds,
-  makeRoomToType,
   prepareTerminalAutomationSession,
   ptyIdForLeaf,
   readTerminalBuffer,
@@ -272,6 +272,7 @@ import {
   writeToSession,
 } from "@/modules/terminal";
 import { threadAgent } from "@/modules/terminal/lib/leafView";
+import { takeKeptAgent } from "@/modules/terminal/lib/livePtys";
 import { startedShell } from "@/modules/terminal/lib/startedShell";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
 import { UsageDialog } from "@/modules/usage";
@@ -1364,6 +1365,10 @@ export default function App() {
         .filter((tab) => tab.kind === "terminal")
         .flatMap((tab) => collectAgentResumeLeaves(tab.paneTree))
         .find((leaf) => leaf.id === leafId);
+      // The agent that outlived a dead page goes on in the session it had.
+      if (takeKeptAgent(leafId) && existing?.resume.sessionId) {
+        resumedAgentLeavesRef.current.add(leafId);
+      }
       const discoveryStartedAt = Math.max(0, Date.now() - 2_000);
       const manualResume = createManualAgentResumeState(
         agent,
