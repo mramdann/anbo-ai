@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.50.2](https://github.com/mramdann/anbo-ai/compare/v0.50.1...v0.50.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **tabs:** a tab wears its agent's logo only while it stands for that agent ([92ad9d4](https://github.com/mramdann/anbo-ai/commit/92ad9d4c29782387abd9d61093622e7634c33d21))
+* **window:** a page that dies comes back by itself, with its terminals and agents running ([26407bc](https://github.com/mramdann/anbo-ai/commit/26407bc68185a2abbcc3e45b3bce8810e8c556ac))
+
+
+### Performance Improvements
+
+* **threads:** what nobody sees rests, and earlier messages load in the thread ([2e2c28b](https://github.com/mramdann/anbo-ai/commit/2e2c28bc25c60d2042afad946a376c9592c8f0da))
+
 ## [0.50.1](https://github.com/mramdann/anbo-ai/compare/v0.50.0...v0.50.1) (2026-12-25)
 
 
