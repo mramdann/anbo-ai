@@ -127,6 +127,7 @@ import {
   setInAppLinkOpener,
 } from "@/modules/browser/openLink";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
+import { comeBack, useAway } from "@/modules/computers/away";
 import {
   type EditorPaneHandle,
   NewEditorDialog,
@@ -323,6 +324,10 @@ import {
 // The launch deck and the landing page are what an empty workspace or a first
 // run shows. A workspace with tabs never needs either, so they stay out of the
 // startup bundle and arrive the moment a screen actually calls for them.
+const ComputerFrame = __ANBO_REMOTE__
+  ? null
+  : lazy(() => import("@/modules/computers/ComputerFrame"));
+const AwayTitle = lazy(() => import("@/modules/computers/AwayTitle"));
 const LandingPage = lazy(() =>
   import("./components/LandingPage").then((m) => ({ default: m.LandingPage })),
 );
@@ -859,6 +864,9 @@ export default function App() {
     [],
   );
   const resumePending = useResumePending();
+  // Another computer's Anbo covers the workspace: as before an unanswered
+  // resume, no page or terminal of this one is on screen.
+  const away = useAway((s) => s.away);
   const resumeGateOpen =
     spacesHydrated &&
     resumeGateShown(
@@ -867,6 +875,7 @@ export default function App() {
       activeSpaceId ?? DEFAULT_SPACE_ID,
       activeId,
     );
+  const workspaceCovered = resumeGateOpen || away !== null;
   const resumeGateSummary = useMemo(
     () =>
       resumeGateOpen
@@ -2841,6 +2850,28 @@ export default function App() {
     },
   );
 
+  // This page in the window of Anbo on another computer (round 217): that
+  // window's sidebar says which workspace or agent to show.
+  useEffect(() => {
+    if (!__ANBO_REMOTE__ || !spacesHydrated) return;
+    let stop: (() => void) | undefined;
+    let live = true;
+    void import("@/remote/embed").then((embed) => {
+      if (!live || !embed.framed) return;
+      stop = embed.onParentOpens(({ spaceId, tabId, leafId }) => {
+        if (tabId !== undefined && leafId !== undefined)
+          activateAgentTarget(tabId, leafId);
+        else if (useSpaces.getState().spaces.some((s) => s.id === spaceId))
+          useSpaces.getState().setActive(spaceId);
+      });
+      embed.tellParent("anbo:ready");
+    });
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [spacesHydrated, activateAgentTarget]);
+
   // Thread actions (round 174): open an earlier session, fork, restart,
   // archive. Each goes through the CLI's own resume or fork, wired as a launch
   // from the launcher is (MCP, statusline, account folder).
@@ -3323,6 +3354,13 @@ export default function App() {
         (event) =>
           void load().then((h) => h.forgetDevice(event.payload.deviceId)),
       ),
+      listen<{ count: number }>(
+        "anbo://remote-watchers",
+        (event) =>
+          void import("@/modules/computers/publish").then((p) =>
+            p.watchersChanged(event.payload.count),
+          ),
+      ),
     ];
     // The web server was up first: it names the pages that came before this
     // window listened, and passes on what they asked meanwhile.
@@ -3798,7 +3836,10 @@ export default function App() {
     focusPane(tabId, leafId),
   );
 
-  const onActivateAgent = activateAgentTarget;
+  const onActivateAgent = useStableCallback((tabId: number, leafId: number) => {
+    comeBack();
+    activateAgentTarget(tabId, leafId);
+  });
 
   const onActivateLocalAgent = useStableCallback(() => {
     openPanel();
@@ -4523,10 +4564,21 @@ export default function App() {
                   onOpenCommandPalette={() => openCommandPalette("commands")}
                   onActivateAgent={onActivateAgent}
                   onActivateLocalAgent={onActivateLocalAgent}
+                  onOpenAgentUsage={() => setAgentUsageOpen(true)}
+                  onOpenTaskManager={() => setUsageOpen(true)}
                   onOpenSettings={() => void openSettingsWindow()}
                   voiceVisible={voiceVisibility.visible}
                   onToggleVoice={toggleVoiceOrb}
-                  spaceSwitcher={spaceSwitcher}
+                  spaceSwitcher={
+                    away ? (
+                      <Suspense fallback={null}>
+                        <AwayTitle name={away.name} />
+                      </Suspense>
+                    ) : (
+                      spaceSwitcher
+                    )
+                  }
+                  away={away !== null}
                   searchTarget={searchTarget}
                   searchSource={searchSource}
                   searchRef={searchInlineRef}
@@ -4540,14 +4592,16 @@ export default function App() {
                   onLaunchAgents={launchAgentGroup}
                   sidebarOpen={!sidebarCollapsed}
                   context={
-                    <HeaderContext
-                      tab={activeTab ?? null}
-                      root={activeSpaceRoot}
-                      cwd={activeCwd}
-                      filePath={activeFilePath ?? null}
-                      home={home}
-                      onCd={sendCd}
-                    />
+                    away ? null : (
+                      <HeaderContext
+                        tab={activeTab ?? null}
+                        root={activeSpaceRoot}
+                        cwd={activeCwd}
+                        filePath={activeFilePath ?? null}
+                        home={home}
+                        onCd={sendCd}
+                      />
+                    )
                   }
                   onToggleAi={togglePanelAndFocus}
                 />
@@ -4664,7 +4718,7 @@ export default function App() {
                             tabs={spaceTabs}
                             activeId={activeId}
                             hideTabs={zenMode}
-                            inert={resumeGateOpen}
+                            inert={workspaceCovered}
                             externalMoves={dockviewExternalMoves}
                             externalSplits={dockviewExternalSplits}
                             onLayoutSettled={handleDockLayoutSettled}
@@ -4696,10 +4750,12 @@ export default function App() {
                                   tabs={[tab]}
                                   workspace={workspaceForSpace(tab.spaceId)}
                                   activeId={
-                                    visible && !resumeGateOpen ? tab.id : -1
+                                    visible && !workspaceCovered ? tab.id : -1
                                   }
                                   activeTab={
-                                    visible && !resumeGateOpen ? tab : undefined
+                                    visible && !workspaceCovered
+                                      ? tab
+                                      : undefined
                                   }
                                   registerTerminalHandle={
                                     registerTerminalHandle
@@ -4819,9 +4875,14 @@ export default function App() {
                             />
                           </div>
                         ) : null}
+                        {ComputerFrame && away ? (
+                          <Suspense fallback={null}>
+                            <ComputerFrame key={away.id} away={away} />
+                          </Suspense>
+                        ) : null}
                       </div>
 
-                      {showWorkspaceWelcome || resumeGateOpen ? null : (
+                      {showWorkspaceWelcome || workspaceCovered ? null : (
                         <WorkspaceInputBar
                           isBlockTab={isBlockTab}
                           activeLeafId={activeLeafId}

@@ -8,6 +8,7 @@ import { ThemeProvider } from "@/modules/theme";
 import { type ComponentType, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { me } from "./connection";
+import { enterByTicket, framed, tellParent } from "./embed";
 import { PairScreen } from "./PairScreen";
 
 /**
@@ -83,11 +84,17 @@ function Root() {
       setPaired(false);
       return;
     }
-    me()
+    enterByTicket()
+      .then(me)
       .then((who) => setPaired(who.paired))
       .catch(() => setPaired(false));
   }, []);
-  if (paired === null) return null;
+  // In another Anbo's window there is no code to type: that Anbo asks for a
+  // new ticket.
+  useEffect(() => {
+    if (paired === false && framed) tellParent("anbo:enter");
+  }, [paired]);
+  if (paired === null || (!paired && framed)) return null;
   if (!paired) {
     return (
       <ThemeProvider>

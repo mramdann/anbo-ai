@@ -7,6 +7,10 @@
 //! but `/api/me` and `/api/pair` needs the device's cookie, which is
 //! HttpOnly and SameSite=Strict; a POST that says where it comes from has to
 //! come from this server's own page.
+//!
+//! With a public address (round 217, `tunnel`) the requests of the internet
+//! arrive here too, so what a caller can write into a header decides nothing:
+//! where it came from is what the last proxy says.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -28,7 +32,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::devices::{self, DeviceView, RedeemError};
-use super::{CLIENTS_EVENT, DEVICE_GONE_EVENT, REQUEST_EVENT, STATUS_EVENT};
+use super::{CLIENTS_EVENT, DEVICE_GONE_EVENT, REQUEST_EVENT, STATUS_EVENT, WATCHERS_EVENT};
 use crate::modules::browser_automation::ui_answer::Answer;
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -41,6 +45,10 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const DEFAULT_CALL_MS: u64 = 30_000;
 /// A device runs everything the window does (round 185), a long push too.
 const MAX_CALL_MS: u64 = 600_000;
+/// A call still unanswered after this starts its answer all the same and
+/// keeps it open: Cloudflare ends a request that says nothing for about 100 s.
+const QUIET_CALL: Duration = Duration::from_secs(20);
+const CALL_BEAT: Duration = Duration::from_secs(15);
 /// The most of a media file one ranged answer carries.
 const FILE_CHUNK: u64 = 4 * 1024 * 1024;
 /// Without a range, a file larger than this is refused rather than read
@@ -55,7 +63,15 @@ const CALL_NAMESPACES: &[&str] = &[
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; \
 font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; worker-src 'self' blob:; \
-object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+object-src 'none'; base-uri 'none'; form-action 'none'";
+/// Who may show the page in a frame: Anbo's own window on the user's other
+/// computer, by the names its page has on each platform. No website has one
+/// of these.
+const FRAMED_BY: &str = if cfg!(debug_assertions) {
+    "http://tauri.localhost https://tauri.localhost tauri://localhost http://localhost:1420 http://127.0.0.1:1421"
+} else {
+    "http://tauri.localhost https://tauri.localhost tauri://localhost"
+};
 
 struct Running {
     cancel: Option<oneshot::Sender<()>>,
@@ -72,6 +88,13 @@ static ROOTS: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(Default::default);
 /// the tailnet when Tailscale told it.
 static TAILNET_ON: AtomicBool = AtomicBool::new(false);
 static TAILNET_NAME: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+
+/// This computer's public address while its tunnel runs.
+static PUBLIC_NAME: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+
+pub fn set_public(name: Option<String>) {
+    *lock(&PUBLIC_NAME) = name;
+}
 
 /// The folders a device may fetch files from; those that do not exist drop.
 pub fn set_roots(roots: Vec<PathBuf>) {
@@ -199,6 +222,7 @@ fn take_running() -> Option<tauri::async_runtime::JoinHandle<()>> {
     });
     // Ends every open event stream, so the pages see the server go.
     lock(&CLIENTS).clear();
+    lock(&WATCHERS).clear();
     task
 }
 
@@ -252,6 +276,9 @@ pub fn window_listens(app: &AppHandle) {
     if !lock(&CLIENTS).is_empty() {
         announce_clients(app);
     }
+    if watchers() > 0 {
+        announce_watchers(app);
+    }
 }
 
 async fn listening(mut state: watch::Receiver<bool>, limit: Duration) -> bool {
@@ -285,6 +312,8 @@ pub fn push(client: Option<&str>, message: &Value) -> usize {
 /// Closes the streams of a device that was revoked.
 pub fn drop_device(app: &AppHandle, device_id: &str) {
     let _ = app.emit(DEVICE_GONE_EVENT, json!({ "deviceId": device_id }));
+    // Its line's own guard tells the window.
+    lock(&WATCHERS).retain(|watcher| watcher.device_id != device_id);
     let changed = {
         let mut clients = lock(&CLIENTS);
         let before = clients.len();
@@ -322,6 +351,113 @@ impl Drop for ClientGuard {
             announce_clients(&self.app);
         }
     }
+}
+
+// ---- Other computers that watch this one --------------------------------------
+
+struct Watcher {
+    device_id: String,
+    generation: u64,
+    sender: mpsc::UnboundedSender<Bytes>,
+}
+
+/// The lines other computers' Anbos hold here, and the summary they show.
+static WATCHERS: LazyLock<Mutex<Vec<Watcher>>> = LazyLock::new(Default::default);
+static SUMMARY: LazyLock<Mutex<Value>> = LazyLock::new(Default::default);
+
+pub fn watchers() -> usize {
+    lock(&WATCHERS).len()
+}
+
+fn announce_watchers(app: &AppHandle) {
+    let _ = app.emit(WATCHERS_EVENT, json!({ "count": watchers() }));
+}
+
+/// The window's workspaces and agents, for the computers that watch.
+pub fn publish(summary: Value) {
+    let frame = sse(&json!({ "type": "summary", "summary": summary }));
+    *lock(&SUMMARY) = summary;
+    lock(&WATCHERS).retain(|watcher| watcher.sender.send(frame.clone()).is_ok());
+}
+
+struct WatcherGuard {
+    generation: u64,
+    app: AppHandle,
+}
+
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        lock(&WATCHERS).retain(|watcher| watcher.generation != self.generation);
+        announce_watchers(&self.app);
+    }
+}
+
+/// The small line of `computers`: this Anbo's version, then its summary at
+/// every change. No page, no terminal: opening the computer asks for those.
+fn watch_line(app: &AppHandle, device: DeviceView) -> Response<Body> {
+    let (sender, receiver) = mpsc::unbounded_channel::<Bytes>();
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+    let _ = sender.send(sse(&json!({
+        "type": "hello",
+        "version": env!("CARGO_PKG_VERSION"),
+    })));
+    let summary = lock(&SUMMARY).clone();
+    if !summary.is_null() {
+        let _ = sender.send(sse(&json!({ "type": "summary", "summary": summary })));
+    }
+    lock(&WATCHERS).push(Watcher {
+        device_id: device.id.clone(),
+        generation,
+        sender,
+    });
+    if !devices::is_paired(&device.id) {
+        lock(&WATCHERS).retain(|watcher| watcher.generation != generation);
+    }
+    announce_watchers(app);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(PING_EVERY).await;
+            let alive = lock(&WATCHERS).iter().any(|watcher| {
+                watcher.generation == generation
+                    && watcher
+                        .sender
+                        .send(Bytes::from_static(b": ping\n\n"))
+                        .is_ok()
+            });
+            if !alive {
+                break;
+            }
+        }
+    });
+    event_stream(
+        receiver,
+        WatcherGuard {
+            generation,
+            app: app.clone(),
+        },
+    )
+}
+
+/// An answer that stays open and carries what `receiver` gets; `guard` goes
+/// with it.
+fn event_stream<G: Send + Sync + 'static>(
+    receiver: mpsc::UnboundedReceiver<Bytes>,
+    guard: G,
+) -> Response<Body> {
+    let stream =
+        futures_util::stream::unfold((receiver, guard), |(mut receiver, guard)| async move {
+            let bytes = receiver.recv().await?;
+            Some((Ok::<_, Infallible>(Frame::data(bytes)), (receiver, guard)))
+        });
+    let mut response = Response::new(StreamBody::new(stream).boxed());
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, "text/event-stream".parse().unwrap());
+    headers.insert(
+        header::CACHE_CONTROL,
+        "no-store, no-transform".parse().unwrap(),
+    );
+    headers.insert("x-accel-buffering", "no".parse().unwrap());
+    response
 }
 
 // ---- Requests ---------------------------------------------------------------
@@ -369,12 +505,39 @@ fn computer_name() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// The computer's name, for the user's other computers.
+pub fn computer_label() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|name| name.trim().to_string())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Computer".into())
+}
+
+/// Asked for by this computer's public address: over HTTPS, through its
+/// tunnel.
+fn is_public(headers: &HeaderMap) -> bool {
+    host_header(headers).is_some_and(|host| {
+        lock(&PUBLIC_NAME)
+            .as_deref()
+            .is_some_and(|own| host_name(host).eq_ignore_ascii_case(own))
+    })
+}
+
 /// A host the user can reach Anbo by. Anything else is a page elsewhere
 /// that pointed its own name at this computer.
 fn host_ok(headers: &HeaderMap) -> bool {
     let Some(host) = host_header(headers) else {
         return false;
     };
+    if is_public(headers) {
+        return true;
+    }
     let name = host_name(host).to_ascii_lowercase();
     if name == "localhost" || name.parse::<IpAddr>().is_ok() {
         return true;
@@ -428,7 +591,10 @@ fn cookie_name(key: u16) -> String {
 }
 
 fn cookie_token(headers: &HeaderMap, port: u16) -> Option<String> {
-    let name = cookie_name(port);
+    named_cookie(headers, &cookie_name(port))
+}
+
+fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -440,24 +606,53 @@ fn cookie_token(headers: &HeaderMap, port: u16) -> Option<String> {
         })
 }
 
-/// Where the request came from: the peer, or behind tailscaled (which talks
-/// to Anbo from this computer) the address it forwards.
+/// Where the request came from: the peer, or behind a proxy on this computer
+/// (tailscaled, cloudflared) the address it forwards. Each proxy adds the one
+/// it saw at the end; what stands before is the caller's own word. Cloudflare
+/// refuses a caller that writes its header itself.
 fn address(headers: &HeaderMap, peer: SocketAddr) -> String {
     if peer.ip().is_loopback() {
-        if let Some(forwarded) = headers
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-        {
-            return forwarded.trim().to_string();
+        let said = |name: &str| {
+            headers
+                .get_all(name)
+                .iter()
+                .next_back()
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.rsplit(',').next())
+                .map(|value| value.trim().chars().take(64).collect::<String>())
+                .filter(|value| !value.is_empty())
+        };
+        let cloudflare = is_public(headers).then(|| said("cf-connecting-ip"));
+        if let Some(from) = cloudflare.flatten().or_else(|| said("x-forwarded-for")) {
+            return from;
         }
     }
     peer.ip().to_string()
 }
 
+/// Another Anbo names its access in a header, which no website can add.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+}
+
+fn frame_cookie(key: u16) -> String {
+    format!("anbo_frame_{key}")
+}
+
 fn device_of(headers: &HeaderMap, port: u16, peer: SocketAddr) -> Option<DeviceView> {
-    let token = cookie_token(headers, port)?;
-    devices::authenticate(&token, Some(address(headers, peer)))
+    if let Some(token) = bearer(headers) {
+        return devices::authenticate(token, Some(address(headers, peer)));
+    }
+    if let Some(device) = cookie_token(headers, port)
+        .and_then(|token| devices::authenticate(&token, Some(address(headers, peer))))
+    {
+        return Some(device);
+    }
+    named_cookie(headers, &frame_cookie(port)).and_then(|session| devices::framed(&session))
 }
 
 fn query(req: &Request<Incoming>, key: &str) -> Option<String> {
@@ -502,6 +697,8 @@ async fn handle(
         (&Method::GET, "/") | (&Method::GET, "/remote.html") => page_asset(&app, "remote.html"),
         (&Method::GET, other) if is_page_file(other) => page_asset(&app, &other[1..]),
         (&Method::POST, "/api/pair") => pair(req, &app, port, peer).await,
+        (&Method::POST, "/api/computers/join") => join(req, &app, peer).await,
+        (&Method::POST, "/api/computers/enter") => enter(req, port).await,
         _ if !path.starts_with("/api/") => refuse(StatusCode::NOT_FOUND, "not found"),
         _ => {
             let Some(device) = device_of(req.headers(), port, peer) else {
@@ -517,6 +714,20 @@ async fn handle(
                 (&Method::POST, "/api/call") => call(req, &app, &device).await,
                 (&Method::POST, "/api/upload") => upload(req, &app).await,
                 (&Method::GET, "/api/file") => file(&req, &app),
+                (&Method::GET, "/api/computers/watch") => watch_line(&app, device),
+                (&Method::POST, "/api/computers/ticket") => match devices::ticket(&device.id) {
+                    Ok(ticket) => json_response(StatusCode::OK, &json!({ "ticket": ticket })),
+                    Err(error) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &error),
+                },
+                (&Method::POST, "/api/computers/leave") => {
+                    // Answered first: taking the address away ends this line.
+                    let (app, id) = (app.clone(), device.id.clone());
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        super::computers::left(app, id).await;
+                    });
+                    json_response(StatusCode::OK, &json!({ "ok": true }))
+                }
                 (&Method::POST, "/api/logout") => logout(&app, &device, port),
                 _ => refuse(StatusCode::NOT_FOUND, "not found"),
             }
@@ -630,7 +841,19 @@ fn page_asset(app: &AppHandle, path: &str) -> Response<Body> {
     let mut response = respond(StatusCode::OK, mime, asset.bytes);
     let headers = response.headers_mut();
     if path == "remote.html" {
-        headers.insert("content-security-policy", PAGE_CSP.parse().unwrap());
+        headers.insert(
+            "content-security-policy",
+            format!("{PAGE_CSP}; frame-ancestors {FRAMED_BY}")
+                .parse()
+                .unwrap(),
+        );
+        // The older header knows no exception; the line above has the say.
+        headers.remove("x-frame-options");
+        // Cloudflare writes its analytics script into a page it may change.
+        headers.insert(
+            header::CACHE_CONTROL,
+            "no-store, no-transform".parse().unwrap(),
+        );
     } else if path.starts_with("assets/") {
         headers.insert(
             header::CACHE_CONTROL,
@@ -653,8 +876,9 @@ fn me(device: Option<DeviceView>) -> Response<Body> {
             "paired": device.is_some(),
             // The computer's name only to a device it knows.
             "host": device.as_ref().and(computer_name()),
+            // Nor which Anbo this is: the internet can ask, too.
+            "version": device.is_some().then_some(env!("CARGO_PKG_VERSION")),
             "device": device,
-            "version": env!("CARGO_PKG_VERSION"),
         }),
     )
 }
@@ -671,6 +895,7 @@ async fn pair(
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
     let from = address(req.headers(), peer);
+    let public = is_public(req.headers());
     let body = match body_of(req, PAIR_LIMIT).await {
         Some(body) => body,
         None => return refuse(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
@@ -687,23 +912,73 @@ async fn pair(
             let _ = app.emit(STATUS_EVENT, json!({ "reason": "paired" }));
             let mut response = json_response(StatusCode::OK, &json!({ "device": device }));
             let cookie = format!(
-                "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000",
-                cookie_name(port)
+                "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000{}",
+                cookie_name(port),
+                if public { "; Secure" } else { "" },
             );
             if let Ok(value) = cookie.parse() {
                 response.headers_mut().insert(header::SET_COOKIE, value);
             }
             response
         }
-        Err(RedeemError::Locked) => refuse(
+        Err(error) => refuse_code(error),
+    }
+}
+
+fn refuse_code(error: RedeemError) -> Response<Body> {
+    match error {
+        RedeemError::Locked => refuse(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many wrong codes. Wait a minute, then make a new code in Anbo.",
         ),
-        Err(RedeemError::Refused) => refuse(
+        RedeemError::Refused => refuse(
             StatusCode::FORBIDDEN,
             "That code is wrong or has run out. Make a new one in Anbo.",
         ),
     }
+}
+
+/// Another computer joins this Anbo with a code made here.
+async fn join(req: Request<Incoming>, app: &AppHandle, peer: SocketAddr) -> Response<Body> {
+    let from = address(req.headers(), peer);
+    let Some(body) = body_of(req, PAIR_LIMIT).await else {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "too large");
+    };
+    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if let Err(error) =
+        devices::redeem_computer(request["code"].as_str().unwrap_or_default(), &from)
+    {
+        return refuse_code(error);
+    }
+    match super::computers::joined(app, &request).await {
+        Ok(answer) => json_response(StatusCode::OK, &answer),
+        Err(error) => {
+            log::warn!("[remote] a computer could not join: {error}");
+            refuse(StatusCode::BAD_GATEWAY, &error)
+        }
+    }
+}
+
+/// The page in another Anbo's frame signs in with its ticket. The cookie
+/// belongs to that frame alone (`Partitioned`): the same page opened on its
+/// own, or in some other site, does not have it.
+async fn enter(req: Request<Incoming>, port: u16) -> Response<Body> {
+    let Some(body) = body_of(req, PAIR_LIMIT).await else {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "too large");
+    };
+    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let Some(session) = request["ticket"].as_str().and_then(devices::enter) else {
+        return refuse(StatusCode::FORBIDDEN, "that ticket is spent");
+    };
+    let mut response = json_response(StatusCode::OK, &json!({ "ok": true }));
+    let cookie = format!(
+        "{}={session}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned",
+        frame_cookie(port)
+    );
+    if let Ok(value) = cookie.parse() {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 fn logout(app: &AppHandle, device: &DeviceView, port: u16) -> Response<Body> {
@@ -776,17 +1051,7 @@ fn events(req: &Request<Incoming>, app: &AppHandle, device: DeviceView) -> Respo
         generation,
         app: app.clone(),
     };
-    let stream =
-        futures_util::stream::unfold((receiver, guard), |(mut receiver, guard)| async move {
-            let bytes = receiver.recv().await?;
-            Some((Ok::<_, Infallible>(Frame::data(bytes)), (receiver, guard)))
-        });
-    let mut response = Response::new(StreamBody::new(stream).boxed());
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, "text/event-stream".parse().unwrap());
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    headers.insert("x-accel-buffering", "no".parse().unwrap());
-    response
+    event_stream(receiver, guard)
 }
 
 fn method_ok(method: &str) -> bool {
@@ -830,17 +1095,54 @@ async fn call(req: Request<Incoming>, app: &AppHandle, device: &DeviceView) -> R
     ) {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, &error.to_string());
     }
-    match tokio::time::timeout(Duration::from_millis(wait), answer.receiver()).await {
-        Ok(Ok(_)) if !devices::is_paired(&device.id) => {
-            refuse(StatusCode::UNAUTHORIZED, "this device is not paired")
+    let device = device.id.clone();
+    let failed = |status: StatusCode, message: &str| {
+        let body = json!({ "error": message, "status": status.as_u16() });
+        (status, Bytes::from(body.to_string()))
+    };
+    let mut answered = Box::pin(async move {
+        match tokio::time::timeout(Duration::from_millis(wait), answer.receiver()).await {
+            Ok(Ok(_)) if !devices::is_paired(&device) => {
+                failed(StatusCode::UNAUTHORIZED, "this device is not paired")
+            }
+            Ok(Ok(text)) => (StatusCode::OK, Bytes::from(text)),
+            Ok(Err(_)) => failed(StatusCode::SERVICE_UNAVAILABLE, "Anbo dropped the request"),
+            Err(_) => failed(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Anbo did not answer in time. Is its window still open?",
+            ),
         }
-        Ok(Ok(text)) => respond(StatusCode::OK, "application/json", text),
-        Ok(Err(_)) => refuse(StatusCode::SERVICE_UNAVAILABLE, "Anbo dropped the request"),
-        Err(_) => refuse(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Anbo did not answer in time. Is its window still open?",
-        ),
+    });
+    match tokio::time::timeout(QUIET_CALL, answered.as_mut()).await {
+        Ok((status, body)) => respond(status, "application/json", body),
+        Err(_) => slow_answer(answered, CALL_BEAT),
     }
+}
+
+/// An answer that is long in coming: spaces, which JSON allows before it, keep
+/// the request alive on its way. The status is sent by then, so a failure
+/// names its own in the body.
+fn slow_answer(
+    mut answered: impl std::future::Future<Output = (StatusCode, Bytes)> + Send + Unpin + 'static,
+    beat: Duration,
+) -> Response<Body> {
+    let (sender, receiver) = mpsc::unbounded_channel::<Bytes>();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if sender.send(Bytes::from_static(b" ")).is_err() {
+                return;
+            }
+            if let Ok((_, body)) = tokio::time::timeout(beat, &mut answered).await {
+                let _ = sender.send(body);
+                return;
+            }
+        }
+    });
+    let mut response = event_stream(receiver, ());
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    response
 }
 
 async fn upload(req: Request<Incoming>, app: &AppHandle) -> Response<Body> {
@@ -1025,6 +1327,55 @@ mod tests {
         // With Tailscale off, no tailnet name gets in.
         set_tailnet(false, None);
         assert!(!host_ok(&headers(&[("host", "box.tail1a2b.ts.net")])));
+    }
+
+    // One test: the public name is process-wide.
+    #[test]
+    fn the_public_address_is_its_own_and_a_forged_origin_counts_for_nothing() {
+        let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let host = "pc-ab12.example.id";
+        let forged = headers(&[
+            ("host", host),
+            ("cf-connecting-ip", "203.0.113.7"),
+            ("x-forwarded-for", "9.9.9.9, 203.0.113.7"),
+        ]);
+        assert!(!host_ok(&forged));
+        set_public(Some(host.into()));
+        assert!(host_ok(&forged));
+        assert!(!host_ok(&headers(&[("host", "other.example.id")])));
+        assert_eq!(address(&forged, peer), "203.0.113.7");
+        // Another way in: Cloudflare's header is only the caller's word there.
+        let local = headers(&[
+            ("host", "127.0.0.1:7345"),
+            ("cf-connecting-ip", "9.9.9.9"),
+            ("x-forwarded-for", "8.8.8.8,100.64.0.2"),
+        ]);
+        assert_eq!(address(&local, peer), "100.64.0.2");
+        let direct: SocketAddr = "192.168.1.9:50000".parse().unwrap();
+        assert_eq!(address(&local, direct), "192.168.1.9");
+        set_public(None);
+        assert!(!host_ok(&forged));
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_is_whole_json_and_names_its_failure() {
+        let late = |status: StatusCode, body: &'static str| {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                (status, Bytes::from_static(body.as_bytes()))
+            })
+        };
+        let whole = slow_answer(
+            late(StatusCode::OK, "{\"result\":1}"),
+            Duration::from_millis(20),
+        );
+        assert_eq!(whole.status(), StatusCode::OK);
+        let bytes = whole.into_body().collect().await.unwrap().to_bytes();
+        assert!(bytes.starts_with(b"  "));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["result"],
+            1
+        );
     }
 
     #[test]

@@ -92,11 +92,13 @@ export function AllowedRow({
   label,
   detail,
   onRevoke,
+  revokeLabel = "Revoke",
 }: {
   icon: IconSvgElement;
   label: ReactNode;
   detail: string;
   onRevoke: () => void;
+  revokeLabel?: string;
 }) {
   return (
     <div className="flex items-center gap-3 rounded-md border border-border/60 bg-card/60 px-3 py-2">
@@ -120,7 +122,7 @@ export function AllowedRow({
         onClick={onRevoke}
       >
         <HugeiconsIcon icon={Delete02Icon} size={13} />
-        Revoke
+        {revokeLabel}
       </Button>
     </div>
   );

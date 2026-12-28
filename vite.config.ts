@@ -73,7 +73,19 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => ({
   // app against Anbo on the computer: what only the computer's own window
   // does is left out of it, and what only the page does is left out of the
   // app, at build time.
-  define: { __ANBO_REMOTE__: JSON.stringify(REMOTE_BUILD) },
+  // The page looks for its Tauri stand-in (src/remote/shim.ts) under a name of
+  // its own: shown in a frame of another Anbo, WebView2 has already put that
+  // app's objects there, fixed, under Tauri's names (round 217).
+  define: {
+    __ANBO_REMOTE__: JSON.stringify(REMOTE_BUILD),
+    ...(REMOTE_BUILD && {
+      "window.__TAURI_INTERNALS__": "window.__ANBO_PAGE_INTERNALS__",
+      "window.__TAURI_EVENT_PLUGIN_INTERNALS__":
+        "window.__ANBO_PAGE_EVENT_PLUGIN_INTERNALS__",
+      "window.__TAURI_OS_PLUGIN_INTERNALS__":
+        "window.__ANBO_PAGE_OS_PLUGIN_INTERNALS__",
+    }),
+  },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),

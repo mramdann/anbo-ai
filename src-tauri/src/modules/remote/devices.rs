@@ -80,8 +80,28 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| {
         seen_written: HashMap::new(),
     })
 });
-/// The codes open now, each with the name the device was given beforehand.
-static CODES: LazyLock<Mutex<Codes<Option<String>>>> = LazyLock::new(Default::default);
+/// What a code lets in.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Grant {
+    /// A device's page, by the name it was given beforehand.
+    Device(Option<String>),
+    /// Another computer's Anbo, which gives this one access (`computers`).
+    Computer,
+}
+
+/// The codes open now.
+static CODES: LazyLock<Mutex<Codes<Grant>>> = LazyLock::new(Default::default);
+
+const TICKET_MS: u64 = 60 * 1000;
+/// Frames another Anbo shows this computer's page in: a ticket is good once
+/// and for a minute, the session it becomes until Anbo ends or the device is
+/// taken off. By hash, each with its device.
+#[derive(Default)]
+struct Frames {
+    tickets: HashMap<String, (u64, String)>,
+    sessions: HashMap<String, String>,
+}
+static FRAMES: LazyLock<Mutex<Frames>> = LazyLock::new(Default::default);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -151,8 +171,20 @@ fn clean_label(label: Option<&str>) -> Option<String> {
 
 /// A new one-time code.
 pub fn offer(label: Option<&str>) -> Result<PairOffer, String> {
-    let (code, expires_ms) = lock(&CODES).offer(clean_label(label), now_ms())?;
+    offer_grant(Grant::Device(clean_label(label)))
+}
+
+pub fn offer_grant(grant: Grant) -> Result<PairOffer, String> {
+    let (code, expires_ms) = lock(&CODES).offer(grant, now_ms())?;
     Ok(PairOffer { code, expires_ms })
+}
+
+/// Spends a code another computer joins with.
+pub fn redeem_computer(code: &str, from: &str) -> Result<(), RedeemError> {
+    match lock(&CODES).redeem(code, from, now_ms())? {
+        Grant::Computer => Ok(()),
+        Grant::Device(_) => Err(RedeemError::Refused),
+    }
 }
 
 pub fn cancel(code: &str) {
@@ -166,19 +198,36 @@ pub fn redeem(
     user_agent: Option<&str>,
     address: Option<String>,
 ) -> Result<(DeviceView, String), RedeemError> {
+    let offered =
+        match lock(&CODES).redeem(code, address.as_deref().unwrap_or_default(), now_ms())? {
+            Grant::Device(label) => label,
+            Grant::Computer => return Err(RedeemError::Refused),
+        };
+    let label = offered
+        .or_else(|| clean_label(label))
+        .unwrap_or_else(|| "Device".into());
+    add(label, user_agent, address).map_err(|_| RedeemError::Refused)
+}
+
+/// Access for an Anbo elsewhere, without a code: the user typed that Anbo's.
+pub fn grant(label: &str) -> Result<(DeviceView, String), String> {
+    let label = clean_label(Some(label)).unwrap_or_else(|| "Another Anbo".into());
+    add(label, Some("Anbo"), None)
+}
+
+fn add(
+    label: String,
+    user_agent: Option<&str>,
+    address: Option<String>,
+) -> Result<(DeviceView, String), String> {
     let now = now_ms();
-    let offered = lock(&CODES).redeem(code, address.as_deref().unwrap_or_default(), now)?;
     let token = random_bytes::<32>()
-        .map(|bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
-        .map_err(|_| RedeemError::Refused)?;
+        .map(|bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))?;
     let id = random_bytes::<8>()
-        .map(|bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-        .map_err(|_| RedeemError::Refused)?;
+        .map(|bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect())?;
     let device = Device {
         id,
-        label: offered
-            .or_else(|| clean_label(label))
-            .unwrap_or_else(|| "Device".into()),
+        label,
         token_hash: hash(&token),
         created_ms: now,
         last_seen_ms: now,
@@ -190,6 +239,51 @@ pub fn redeem(
     book.devices.push(device);
     save(&book.devices);
     Ok((view, token))
+}
+
+pub fn rename(id: &str, label: &str) {
+    let Some(label) = clean_label(Some(label)) else {
+        return;
+    };
+    let mut book = book();
+    if let Some(device) = book.devices.iter_mut().find(|device| device.id == id) {
+        device.label = label;
+        save(&book.devices);
+    }
+}
+
+/// A ticket for one frame of a device's own Anbo.
+pub fn ticket(device: &str) -> Result<String, String> {
+    let word = super::computers::word()?;
+    let now = now_ms();
+    let mut frames = lock(&FRAMES);
+    frames.tickets.retain(|_, (expires, _)| *expires > now);
+    frames
+        .tickets
+        .insert(hash(&word), (now + TICKET_MS, device.to_string()));
+    Ok(word)
+}
+
+/// The session a ticket becomes, once.
+pub fn enter(ticket: &str) -> Option<String> {
+    let word = super::computers::word().ok()?;
+    let mut frames = lock(&FRAMES);
+    let (expires, device) = frames.tickets.remove(&hash(ticket))?;
+    if expires <= now_ms() {
+        return None;
+    }
+    frames.sessions.insert(hash(&word), device);
+    Some(word)
+}
+
+/// The device a frame's session belongs to, while it is on the list.
+pub fn framed(session: &str) -> Option<DeviceView> {
+    let device = lock(&FRAMES).sessions.get(&hash(session)).cloned()?;
+    book()
+        .devices
+        .iter()
+        .find(|known| known.id == device)
+        .map(DeviceView::from)
 }
 
 /// The device a token belongs to, noting that it was used now.
@@ -235,6 +329,11 @@ pub fn is_paired(id: &str) -> bool {
 
 /// Takes a device off the list. Its token stops working at once.
 pub fn revoke(id: &str) -> bool {
+    {
+        let mut frames = lock(&FRAMES);
+        frames.tickets.retain(|_, (_, device)| device != id);
+        frames.sessions.retain(|_, device| device != id);
+    }
     let mut book = book();
     let before = book.devices.len();
     book.devices.retain(|device| device.id != id);
@@ -277,15 +376,15 @@ mod tests {
         );
         assert!(!book().devices.iter().any(|d| d.token_hash == token));
 
-        // Four more wrong ones lock every code for that address, a good
-        // one too; another address still gets in.
-        for _ in 0..4 {
+        // Five wrong ones while a code is open lock every code for that
+        // address, a good one too; another address still gets in.
+        let fresh = super::offer(None).unwrap();
+        for _ in 0..5 {
             assert_eq!(
                 redeem("AAAA-AAAA-AAAA", None, None, None).unwrap_err(),
                 RedeemError::Refused
             );
         }
-        let fresh = super::offer(None).unwrap();
         assert_eq!(
             redeem(&fresh.code, None, None, None).unwrap_err(),
             RedeemError::Locked
@@ -295,8 +394,31 @@ mod tests {
         assert!(revoke(&other.id));
         assert!(!is_paired(&other.id));
 
+        // A frame gets in by a ticket, once, and goes with its device.
+        let word = ticket(&view.id).unwrap();
+        let session = enter(&word).unwrap();
+        assert!(enter(&word).is_none());
+        assert_eq!(framed(&session).unwrap().id, view.id);
+        assert!(framed(&word).is_none());
+
         assert!(revoke(&view.id));
         assert!(authenticate(&token, None).is_none());
+        assert!(framed(&session).is_none());
+
+        // A code for a computer lets no page in, nor the other way round.
+        let from = || Some("100.64.0.7".to_string());
+        let computer = offer_grant(Grant::Computer).unwrap();
+        assert_eq!(
+            redeem(&computer.code, None, None, from()).unwrap_err(),
+            RedeemError::Refused
+        );
+        let page = super::offer(None).unwrap();
+        assert_eq!(
+            redeem_computer(&page.code, "100.64.0.8"),
+            Err(RedeemError::Refused)
+        );
+        let computer = offer_grant(Grant::Computer).unwrap();
+        assert_eq!(redeem_computer(&computer.code, "100.64.0.8"), Ok(()));
         reset_for_test();
     }
 

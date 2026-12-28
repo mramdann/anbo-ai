@@ -1,19 +1,29 @@
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { qrMatrix, qrPath } from "@/lib/qr";
-import { HugeiconsIcon } from "@hugeicons/react";
+import type { Computer } from "@/modules/computers/summary";
 import { QrCodeIcon, SmartPhone01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { Computers, type PublicState } from "./Computers";
 import { OutsideAgents } from "./OutsideAgents";
 import { AllowedRow, Choice, CopyIcon, OneTimeCode } from "./remoteParts";
 import { ago, countdown } from "./remoteShared";
 
-type RemoteSettings = { enabled: boolean; lan: boolean; tailscale: boolean };
-type RemoteUrl = { kind: "tailscale" | "lan" | "local"; url: string };
+type RemoteSettings = {
+  enabled: boolean;
+  lan: boolean;
+  tailscale: boolean;
+  public: boolean;
+};
+type RemoteUrl = {
+  kind: "public" | "tailscale" | "lan" | "local";
+  url: string;
+};
 type Device = {
   id: string;
   label: string;
@@ -39,10 +49,13 @@ type Status = {
   devices: Device[];
   clients: Client[];
   error: string | null;
+  public: PublicState;
+  computers: Computer[];
 };
 type Pairing = { code: string; expiresMs: number; links: RemoteUrl[] };
 
 const KIND_LABEL: Record<RemoteUrl["kind"], string> = {
+  public: "Anywhere",
   tailscale: "Tailscale",
   lan: "This network",
   local: "This computer",
@@ -50,7 +63,7 @@ const KIND_LABEL: Record<RemoteUrl["kind"], string> = {
 
 /** "Chrome on Android", from a user agent, for the device list. */
 export function describeAgent(agent: string | null): string {
-  if (!agent) return "Browser";
+  if (!agent) return "Another Anbo";
   const os = /Android/.test(agent)
     ? "Android"
     : /iPhone|iPad|iPod/.test(agent)
@@ -74,6 +87,21 @@ export function describeAgent(agent: string | null): string {
             ? "Safari"
             : "Browser";
   return os ? `${browser} on ${os}` : browser;
+}
+
+/** What the public address does now, in words. */
+export function describeReach(
+  settings: { public: boolean; enabled: boolean },
+  reach: PublicState | undefined,
+): string {
+  if (!reach?.host && !reach?.signedIn)
+    return "An address of this computer's own, for any network. It needs a Cloudflare account with a domain: sign in below.";
+  if (!settings.public || !settings.enabled)
+    return "Reach Anbo from any network by an address of this computer's own, through Cloudflare. Only paired devices get in.";
+  if (reach.tunnel === "online") return `Online at ${reach.host}.`;
+  if (reach.tunnel === "failed")
+    return `Not connected: ${reach.error ?? "no reason given"}. Trying again by itself.`;
+  return "Connecting…";
 }
 
 function Qr({ text }: { text: string }) {
@@ -118,6 +146,7 @@ export function RemoteSection() {
     const stops = [
       listen("anbo://remote-status", soon),
       listen("anbo://remote-clients", soon),
+      listen("anbo://computers", soon),
     ];
     return () => {
       window.clearTimeout(timer);
@@ -185,7 +214,9 @@ export function RemoteSection() {
     enabled: false,
     lan: false,
     tailscale: false,
+    public: false,
   };
+  const reach = status?.public;
   const ts = status?.tailscale;
   const connected = new Set(status?.clients.map((c) => c.deviceId));
   const link =
@@ -240,6 +271,22 @@ export function RemoteSection() {
             disabled={busy || !ts?.installed}
             onCheckedChange={(tailscale) =>
               void configure({ ...settings, tailscale })
+            }
+          />
+        </SettingRow>
+        <SettingRow
+          title="From anywhere"
+          description={describeReach(settings, reach)}
+        >
+          <Switch
+            checked={settings.public}
+            disabled={busy || !reach || !(reach.host || reach.signedIn)}
+            onCheckedChange={(on) =>
+              void configure({
+                ...settings,
+                enabled: settings.enabled || on,
+                public: on,
+              })
             }
           />
         </SettingRow>
@@ -351,6 +398,16 @@ export function RemoteSection() {
             />
           ))}
         </div>
+      )}
+
+      {status && (
+        <Computers
+          computers={status.computers}
+          reach={status.public}
+          now={now}
+          onChanged={refresh}
+          onProblem={setProblem}
+        />
       )}
 
       <OutsideAgents now={now} />

@@ -8,11 +8,18 @@
 //! one-time code (`devices`); Tailscale Serve (`tailscale`) carries the
 //! tailnet's connections to it without a firewall rule, and with "this
 //! network" on it listens on the LAN as well.
+//!
+//! With a public address (round 217) a Cloudflare tunnel (`tunnel`) carries
+//! the internet's connections to it too, and the user's other computers join
+//! this Anbo from any network (`computers`).
 
+pub mod cloudflare;
 pub mod codes;
+pub mod computers;
 pub mod devices;
 pub mod server;
 pub mod tailscale;
+pub mod tunnel;
 
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
@@ -33,6 +40,10 @@ pub const STATUS_EVENT: &str = "anbo://remote-status";
 /// `{deviceId}`. The main window closes the terminals it opened.
 pub const DEVICE_GONE_EVENT: &str = "anbo://remote-device-gone";
 
+/// Other computers' Anbos that watch this one changed: `{count}`. The main
+/// window writes its summary only while there are any.
+pub const WATCHERS_EVENT: &str = "anbo://remote-watchers";
+
 const FILE: &str = "remote.json";
 
 /// The installed Anbo's usual port, then a few more if it is taken. Dev
@@ -49,6 +60,8 @@ pub struct RemoteSettings {
     /// Listen on this computer's network too, not only for Tailscale.
     pub lan: bool,
     pub tailscale: bool,
+    /// Reach it from the internet, by this computer's own address.
+    pub public: bool,
 }
 
 struct Live {
@@ -101,7 +114,7 @@ fn lan_ip() -> Option<IpAddr> {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteUrl {
-    /// `tailscale`, `lan` or `local`.
+    /// `public`, `tailscale`, `lan` or `local`.
     pub kind: &'static str,
     pub url: String,
 }
@@ -117,6 +130,32 @@ pub struct RemoteStatus {
     pub devices: Vec<devices::DeviceView>,
     pub clients: Vec<server::ClientView>,
     pub error: Option<String>,
+    pub public: PublicState,
+    pub computers: Vec<computers::ComputerView>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicState {
+    pub host: Option<String>,
+    /// The computer that made the address and controls this one.
+    pub joined: Option<String>,
+    pub tunnel: tunnel::TunnelState,
+    pub error: Option<String>,
+    /// This computer holds a Cloudflare sign-in, so it can give addresses.
+    pub signed_in: bool,
+}
+
+fn public_state() -> PublicState {
+    let address = computers::address();
+    let (tunnel, error) = tunnel::state();
+    PublicState {
+        host: address.as_ref().map(|address| address.host.clone()),
+        joined: address.and_then(|address| address.joined),
+        tunnel,
+        error,
+        signed_in: cloudflare::sign_in().is_some(),
+    }
 }
 
 async fn status() -> RemoteStatus {
@@ -126,7 +165,14 @@ async fn status() -> RemoteStatus {
         .await
         .unwrap_or_default();
     let mut urls = Vec::new();
+    let public = public_state();
     if let Some(port) = port {
+        if let (true, Some(host)) = (settings.public, &public.host) {
+            urls.push(RemoteUrl {
+                kind: "public",
+                url: format!("https://{host}/"),
+            });
+        }
         // By name only: Tailscale Serve answers for this machine's tailnet
         // name and sends "404 page not found" for its 100.x address.
         if settings.tailscale && tailscale.serving {
@@ -158,6 +204,8 @@ async fn status() -> RemoteStatus {
         devices: devices::list(),
         clients: server::clients(),
         error: live().error.clone(),
+        public,
+        computers: computers::list(),
         settings,
     }
 }
@@ -179,6 +227,8 @@ fn unserve() {
 /// Starts, changes or stops the server to match `settings`.
 async fn apply(app: &AppHandle, settings: &RemoteSettings) {
     let _one = APPLYING.lock().await;
+    tunnel::stop();
+    server::set_public(None);
     server::stop_and_wait().await;
     let _ = tauri::async_runtime::spawn_blocking(unserve).await;
     server::set_tailnet(false, None);
@@ -214,11 +264,36 @@ async fn apply(app: &AppHandle, settings: &RemoteSettings) {
             }
         }
     }
+    if settings.public {
+        match computers::tunnel_to_run(app).await {
+            Some((host, key)) => {
+                server::set_public(Some(host));
+                tunnel::start(app, key, port);
+            }
+            None => live().error = Some("This computer has no public address yet".into()),
+        }
+    }
     announce(app, "started");
+}
+
+/// Saves the settings as `change` leaves them and goes by them.
+async fn change_settings(app: &AppHandle, change: impl FnOnce(&mut RemoteSettings)) {
+    let mut settings = load_settings();
+    change(&mut settings);
+    if let Err(error) = save_settings(&settings) {
+        log::warn!("[remote] the settings could not be saved: {error}");
+    }
+    apply(app, &settings).await;
+}
+
+/// The public address is gone: nothing of the internet reaches this computer.
+async fn public_off(app: &AppHandle) {
+    change_settings(app, |settings| settings.public = false).await;
 }
 
 /// At Anbo's start: remote access comes back if the user left it on.
 pub fn restore(app: &AppHandle) {
+    computers::restore(app);
     let settings = load_settings();
     if !settings.enabled {
         return;
@@ -230,6 +305,7 @@ pub fn restore(app: &AppHandle) {
 /// At Anbo's exit: the port closes with the process; the tailnet rule would
 /// stay and answer the phone with an error, so it goes, within a few seconds.
 pub fn on_exit() {
+    tunnel::stop();
     server::stop();
     if live().served.is_none() {
         return;
@@ -262,6 +338,10 @@ pub async fn remote_configure(
     settings: RemoteSettings,
 ) -> Result<RemoteStatus, String> {
     settings_window(&webview)?;
+    if settings.enabled && settings.public {
+        // Its first time makes the address; a refusal leaves all as it was.
+        computers::ensure_address(&app).await?;
+    }
     save_settings(&settings)?;
     apply(&app, &settings).await;
     Ok(status().await)
@@ -321,6 +401,132 @@ pub fn remote_revoke(
     server::drop_device(&app, &device_id);
     announce(&app, "revoked");
     Ok(devices::list())
+}
+
+/// Opens Cloudflare's page for the user to sign in with, and waits for it.
+#[tauri::command]
+pub async fn remote_cloudflare_sign_in(webview: tauri::Webview) -> Result<RemoteStatus, String> {
+    settings_window(&webview)?;
+    tunnel::sign_in().await?;
+    Ok(status().await)
+}
+
+/// Gives this computer's address up: nothing reaches it from the internet,
+/// and a computer that controls it has to be joined again.
+#[tauri::command]
+pub async fn remote_address_drop(
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<RemoteStatus, String> {
+    settings_window(&webview)?;
+    let dropped = computers::drop_address(&app).await;
+    public_off(&app).await;
+    dropped?;
+    Ok(status().await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinStart {
+    pub code: String,
+    pub expires_ms: u64,
+    pub host: String,
+    /// Address and code in one, to paste on the other computer.
+    pub link: String,
+}
+
+/// A code another computer joins this Anbo with. The public address it needs
+/// is made and turned on by the way.
+#[tauri::command]
+pub async fn remote_computer_code(
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<JoinStart, String> {
+    settings_window(&webview)?;
+    computers::ensure_address(&app).await?;
+    let settings = load_settings();
+    if !settings.enabled || !settings.public || server::port().is_none() {
+        change_settings(&app, |settings| {
+            settings.enabled = true;
+            settings.public = true;
+        })
+        .await;
+    }
+    let (offer, host) = computers::offer()?;
+    Ok(JoinStart {
+        link: format!("https://{host}/#join={}", offer.code),
+        code: offer.code,
+        expires_ms: offer.expires_ms,
+        host,
+    })
+}
+
+/// This computer joins another Anbo, which controls it from then on.
+#[tauri::command]
+pub async fn remote_join(
+    webview: tauri::Webview,
+    app: AppHandle,
+    address: String,
+    code: String,
+) -> Result<String, String> {
+    settings_window(&webview)?;
+    let name = computers::join(&app, &address, &code).await?;
+    change_settings(&app, |settings| {
+        settings.enabled = true;
+        settings.public = true;
+    })
+    .await;
+    Ok(name)
+}
+
+#[tauri::command]
+pub fn remote_computers(webview: tauri::Webview) -> Result<Vec<computers::ComputerView>, String> {
+    settings_window(&webview)?;
+    Ok(computers::list())
+}
+
+#[tauri::command]
+pub fn remote_computer_rename(
+    webview: tauri::Webview,
+    app: AppHandle,
+    id: String,
+    name: String,
+) -> Result<(), String> {
+    settings_window(&webview)?;
+    computers::rename(&app, &id, &name)
+}
+
+#[tauri::command]
+pub async fn remote_computer_remove(
+    webview: tauri::Webview,
+    app: AppHandle,
+    id: String,
+) -> Result<(), String> {
+    settings_window(&webview)?;
+    computers::remove(&app, &id).await
+}
+
+/// The page of a computer, signed in once: what the main window's frame loads.
+#[tauri::command]
+pub async fn remote_computer_open(
+    webview: tauri::Webview,
+    app: AppHandle,
+    id: String,
+) -> Result<String, String> {
+    if webview.label() != "main" {
+        return Err("only Anbo's main window shows other computers".into());
+    }
+    computers::open(&app, &id).await
+}
+
+/// This window's workspaces and agents, for the computers that watch it.
+#[tauri::command]
+pub fn remote_publish(webview: tauri::Webview, summary: Value) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("only Anbo's main window tells what it holds".into());
+    }
+    server::publish(summary);
+    Ok(())
 }
 
 /// The main window's message to one connected page, or to all of them

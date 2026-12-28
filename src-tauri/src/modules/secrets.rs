@@ -21,7 +21,7 @@ use std::sync::Mutex;
 
 use tauri::AppHandle;
 
-const SERVICE: &str = "anbo-ai";
+pub(crate) const SERVICE: &str = "anbo-ai";
 const MAX_ACCOUNT_BYTES: usize = 256;
 const MAX_SECRET_BYTES: usize = 64 * 1024;
 

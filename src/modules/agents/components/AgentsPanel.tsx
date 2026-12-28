@@ -29,7 +29,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { discardDraft, useUnsentDrafts } from "../chat/threadDrafts";
 import { AgentIcon } from "../lib/agentIcon";
 import { agentStatusLabel, nextDurationTickMs } from "../lib/bell";
@@ -614,6 +614,11 @@ function SectionLabel({
 
 const PAST_PAGE = 20;
 
+/** The user's other computers; a paired page lists none of its own. */
+const ComputersList = __ANBO_REMOTE__
+  ? null
+  : lazy(() => import("@/modules/computers/ComputersList"));
+
 /**
  * The sidebar's agents view (round 167), a thread list since round 174:
  * every agent working in this workspace by the name Anbo gave it, with what
@@ -947,6 +952,11 @@ export function AgentsPanel({
               )
             ) : null}
           </div>
+        ) : null}
+        {ComputersList ? (
+          <Suspense fallback={null}>
+            <ComputersList />
+          </Suspense>
         ) : null}
       </div>
     </div>

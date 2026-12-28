@@ -212,13 +212,17 @@ describe("where the rule is applied", () => {
       /if \(!staysAsleep\(resumePending, tab\)\) warmTab\(id\);\s+\},\s+\[resumePending, warmTab\],/,
     );
     expect(app).not.toContain("onRevealTab={warmTab}");
-    expect(app).toContain("visible && !resumeGateOpen ? tab.id : -1");
+    // Covered by the resume screen, or by another computer's Anbo.
+    expect(app).toContain(
+      "const workspaceCovered = resumeGateOpen || away !== null;",
+    );
+    expect(app).toContain("visible && !workspaceCovered ? tab.id : -1");
   });
 
   it("takes the covered tab strip out of the Tab order and the screen reader's reach", () => {
     // Measured on 0.42.0: one Shift+Tab from Resume landed on the covered
     // "Close panel", the next on "New browser tab", neither of them visible.
-    expect(read("../../../app/App.tsx")).toContain("inert={resumeGateOpen}");
+    expect(read("../../../app/App.tsx")).toContain("inert={workspaceCovered}");
     expect(read("../../tabs/WorkspaceDockview.tsx")).toContain(
       "inert={props.inert}",
     );

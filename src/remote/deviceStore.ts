@@ -9,6 +9,7 @@
 import { SCREEN_SETTINGS, SHARED_STORE_FILES } from "@/modules/remote/commands";
 import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import { call } from "./connection";
+import { framed } from "./embed";
 
 const PREFIX = "anbo-remote-store:";
 const SPACES_FILE = "anbo-spaces.json";
@@ -102,7 +103,11 @@ function withOwnSettings(entries: [string, unknown][]): [string, unknown][] {
   const own = localFile(SETTINGS_FILE);
   const all = new Map(entries);
   for (const key of SCREEN_SETTINGS as ReadonlySet<string>) {
-    if (!own.data.has(key)) own.data.set(key, all.get(key) ?? null);
+    if (!own.data.has(key)) {
+      // In another Anbo's frame that window's zoom is on the page already.
+      const inherited = framed && key === "zoomLevel";
+      own.data.set(key, inherited ? 1 : (all.get(key) ?? null));
+    }
     all.set(key, own.data.get(key));
   }
   persist(own);

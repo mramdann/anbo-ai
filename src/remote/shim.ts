@@ -260,15 +260,17 @@ const internals = {
 };
 
 const target = window as unknown as Record<string, unknown>;
-target.__TAURI_INTERNALS__ = internals;
-target.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener };
+/** The built page reads these names (`define` in vite.config.ts). */
+const PREFIX = __ANBO_REMOTE__ ? "__ANBO_PAGE" : "__TAURI";
+target[`${PREFIX}_INTERNALS__`] = internals;
+target[`${PREFIX}_EVENT_PLUGIN_INTERNALS__`] = { unregisterListener };
 
 /** What the computer is, before the app reads it: its OS, its paths. */
 export function adoptHost(info: {
   os?: Record<string, unknown>;
   path?: Record<string, unknown>;
 }): void {
-  if (info.os) target.__TAURI_OS_PLUGIN_INTERNALS__ = info.os;
+  if (info.os) target[`${PREFIX}_OS_PLUGIN_INTERNALS__`] = info.os;
   if (info.path) internals.plugins.path = info.path;
 }
 

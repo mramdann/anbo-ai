@@ -89,6 +89,11 @@ impl<T> Codes<T> {
             return Err(RedeemError::Locked);
         }
         self.open.retain(|_, (expires, _)| *expires > now);
+        // With no code open there is nothing to guess: a stranger's tries at
+        // a public address must not lock out the code made a moment later.
+        if self.open.is_empty() {
+            return Err(RedeemError::Refused);
+        }
         match self.open.remove(&normalize(code)) {
             Some((_, grants)) => Ok(grants),
             None => {
@@ -152,11 +157,16 @@ mod tests {
         assert_eq!(codes.redeem(&code, "a", 10), Err(RedeemError::Locked));
         assert_eq!(codes.redeem(&code, "b", 10), Ok(1));
 
+        // With no code open a try is refused and counts for nothing: a
+        // stranger's knocking must not lock the user's next code.
+        for _ in 0..FAILURES_ALLOWED_ALL {
+            assert_eq!(codes.redeem("AAAA", "z", 15), Err(RedeemError::Refused));
+        }
+        let (code, _) = codes.offer(2, 20).unwrap();
         for n in 0..FAILURES_ALLOWED_ALL - FAILURES_ALLOWED {
             let from = format!("x{n}");
             assert_eq!(codes.redeem("AAAA", &from, 20), Err(RedeemError::Refused));
         }
-        let (code, _) = codes.offer(2, 20).unwrap();
         assert_eq!(codes.redeem(&code, "new", 20), Err(RedeemError::Locked));
         let later = 21 + FAILURE_WINDOW_MS;
         assert_eq!(codes.redeem(&code, "new", later), Ok(2));

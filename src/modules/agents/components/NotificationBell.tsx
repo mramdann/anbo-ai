@@ -29,14 +29,6 @@ type Props = {
   onActivateLocal: () => void;
   workspaceRoot: string | null;
   workspace: WorkspaceEnv;
-  /**
-   * Folds the button away while nothing is unread or waiting (round 167's
-   * calm title bar); it shows again with a count, or when opened elsewhere.
-   */
-  quiet?: boolean;
-  /** Set both to open the list from another control, e.g. a menu. */
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
 };
 
 function relativeTime(ts: number): string {
@@ -160,16 +152,8 @@ export function NotificationBell({
   onActivateLocal,
   workspaceRoot,
   workspace,
-  quiet = false,
-  open: openProp,
-  onOpenChange: onOpenChangeProp,
 }: Props) {
-  const [ownOpen, setOwnOpen] = useState(false);
-  const open = openProp ?? ownOpen;
-  const setOpen = (next: boolean) => {
-    if (onOpenChangeProp) onOpenChangeProp(next);
-    else setOwnOpen(next);
-  };
+  const [open, setOpen] = useState(false);
   void workspaceRoot;
   void workspace;
   const sessions = useAgentStore((s) => s.sessions);
@@ -214,8 +198,6 @@ export function NotificationBell({
     setNow(Date.now());
     markAllRead();
   }, [open, markAllRead]);
-  const onOpenChange = setOpen;
-  const folded = quiet && badge === 0 && !open;
 
   const activate = (tabId: number, leafId: number) => {
     onActivate(tabId, leafId);
@@ -235,27 +217,20 @@ export function NotificationBell({
   const empty = activeCount === 0 && history.length === 0;
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
           size="icon"
-          className={
-            folded
-              ? // Kept in the tree, without width, so the list still has
-                // its anchor when another control opens it.
-                "pointer-events-none -ml-1 h-6 w-0 min-w-0 overflow-hidden border-0 p-0 opacity-0"
-              : "relative size-6 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-          }
+          className="relative size-6 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
           title="Agent notifications"
-          aria-hidden={folded || undefined}
-          tabIndex={folded ? -1 : undefined}
+          aria-label="Agent notifications"
         >
           <HugeiconsIcon
             icon={Notification01Icon}
-            size={14}
+            size={15}
             strokeWidth={1.75}
-            className="size-3.5"
+            className="size-[15px]"
           />
           {badge > 0 ? (
             <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-semibold leading-none text-primary-foreground">

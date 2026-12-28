@@ -75,11 +75,13 @@ export async function call<T = unknown>(
   const body = (await response.json().catch(() => ({}))) as {
     result?: T;
     error?: string;
+    /** An answer long in coming names its failure's status here. */
+    status?: number;
   };
   if (!response.ok || body.error !== undefined) {
     throw new RemoteError(
       body.error ?? `Anbo answered ${response.status}`,
-      response.status,
+      response.ok ? (body.status ?? response.status) : response.status,
     );
   }
   return body.result as T;
@@ -109,7 +111,7 @@ export type Me = {
   paired: boolean;
   device: { id: string; label: string } | null;
   host: string | null;
-  version: string;
+  version: string | null;
 };
 
 export async function me(): Promise<Me> {
