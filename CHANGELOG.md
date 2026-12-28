@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.50.2](https://github.com/mramdann/anbo-ai/compare/v0.50.1...v0.50.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **window:** A page that runs out of memory comes back by itself, with its terminals and agents still running; until now its Refresh ended every one of them (Windows) ([26407bc](https://github.com/mramdann/anbo-ai/commit/26407bc68185a2abbcc3e45b3bce8810e8c556ac))
+* **tabs:** `claude update` and the like no longer turn a terminal into an agent's tab, and a tab is a plain terminal again once its agent has ended, for every CLI ([92ad9d4](https://github.com/mramdann/anbo-ai/commit/92ad9d4c29782387abd9d61093622e7634c33d21))
+
+
+### Performance Improvements
+
+* **threads:** Agents nobody looks at no longer slow Anbo down, and a Claude or Codex thread loads its earlier messages up to the first one ([2e2c28b](https://github.com/mramdann/anbo-ai/commit/2e2c28bc25c60d2042afad946a376c9592c8f0da))
+
 ## [0.50.1](https://github.com/mramdann/anbo-ai/compare/v0.50.0...v0.50.1) (2026-12-25)
 
 
