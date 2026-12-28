@@ -240,6 +240,7 @@ export function RemoteSection() {
           }
         >
           <Switch
+            aria-label="Remote access"
             checked={settings.enabled}
             disabled={busy || !status}
             onCheckedChange={(enabled) =>
@@ -267,6 +268,7 @@ export function RemoteSection() {
           }
         >
           <Switch
+            aria-label="Through Tailscale"
             checked={settings.tailscale}
             disabled={busy || !ts?.installed}
             onCheckedChange={(tailscale) =>
@@ -279,6 +281,7 @@ export function RemoteSection() {
           description={describeReach(settings, reach)}
         >
           <Switch
+            aria-label="From anywhere"
             checked={settings.public}
             disabled={busy || !reach || !(reach.host || reach.signedIn)}
             onCheckedChange={(on) =>
@@ -295,6 +298,7 @@ export function RemoteSection() {
           description="Devices on the same Wi-Fi or cable network reach Anbo too. Plain HTTP: use it only on a network you trust. Windows asks once to let it through its firewall."
         >
           <Switch
+            aria-label="On this network"
             checked={settings.lan}
             disabled={busy}
             onCheckedChange={(lan) => void configure({ ...settings, lan })}

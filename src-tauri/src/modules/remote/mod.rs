@@ -23,6 +23,7 @@ pub mod tunnel;
 
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -299,7 +300,67 @@ pub fn restore(app: &AppHandle) {
         return;
     }
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { apply(&app, &settings).await });
+    tauri::async_runtime::spawn(async move {
+        if computers::opened().is_some() {
+            // Anbo ended while a code waited: codes do not outlive it.
+            close_after_code(&app).await;
+        } else {
+            apply(&app, &settings).await;
+        }
+    });
+}
+
+/// One code, or the end of one, at a time.
+static OPENING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+const CODE_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+/// So many looks without a code: the answer to the computer that joined has
+/// long gone out by then.
+const CODE_LOOKS: u32 = 3;
+
+/// Only the computer that joins needs this one's address, and only then: what
+/// a code opened closes once it is typed, cancelled or run out.
+fn close_when_joined(app: &AppHandle) {
+    static WATCHED: AtomicBool = AtomicBool::new(false);
+    if computers::opened().is_none() || WATCHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut quiet = 0;
+        while quiet < CODE_LOOKS {
+            tokio::time::sleep(CODE_LOOK).await;
+            quiet = if computers::code_in_use() {
+                0
+            } else {
+                quiet + 1
+            };
+        }
+        WATCHED.store(false, Ordering::SeqCst);
+        close_after_code(&app).await;
+    });
+}
+
+async fn close_after_code(app: &AppHandle) {
+    let _one = OPENING.lock().await;
+    if computers::code_in_use() {
+        return; // A new code came in between, with a watch of its own.
+    }
+    // None: the user wants the address kept.
+    let Some(before) = computers::opened() else {
+        return;
+    };
+    computers::set_opened(None);
+    if before.made {
+        if let Err(error) = computers::drop_address(app).await {
+            log::warn!("[remote] the address made for a code could not be taken away: {error}");
+        }
+    }
+    change_settings(app, |settings| {
+        settings.public = false;
+        settings.enabled &= before.enabled;
+    })
+    .await;
+    log::info!("[remote] the address opened for a code is closed again");
 }
 
 /// At Anbo's exit: the port closes with the process; the tailnet rule would
@@ -338,6 +399,15 @@ pub async fn remote_configure(
     settings: RemoteSettings,
 ) -> Result<RemoteStatus, String> {
     settings_window(&webview)?;
+    if settings.public && !load_settings().public {
+        computers::set_opened(None); // The user's own wish now.
+    } else if let (true, Some(before)) = (settings.enabled, computers::opened()) {
+        // Whatever else they turned on stays on when the address closes.
+        computers::set_opened(Some(computers::Opened {
+            enabled: true,
+            ..before
+        }));
+    }
     if settings.enabled && settings.public {
         // Its first time makes the address; a refusal leaves all as it was.
         computers::ensure_address(&app).await?;
@@ -366,6 +436,8 @@ pub async fn remote_pair_start(
     if server::port().is_none() {
         return Err("Turn remote access on first".into());
     }
+    // The device keeps the address it comes by.
+    computers::set_opened(None);
     let offer = devices::offer(label.as_deref())?;
     let links = status()
         .await
@@ -443,8 +515,16 @@ pub async fn remote_computer_code(
     app: AppHandle,
 ) -> Result<JoinStart, String> {
     settings_window(&webview)?;
+    let _one = OPENING.lock().await;
+    let made = computers::address().is_none();
     computers::ensure_address(&app).await?;
     let settings = load_settings();
+    if !settings.public {
+        computers::set_opened(Some(computers::Opened {
+            made,
+            enabled: settings.enabled,
+        }));
+    }
     if !settings.enabled || !settings.public || server::port().is_none() {
         change_settings(&app, |settings| {
             settings.enabled = true;
@@ -452,7 +532,9 @@ pub async fn remote_computer_code(
         })
         .await;
     }
-    let (offer, host) = computers::offer()?;
+    let offer = computers::offer();
+    close_when_joined(&app);
+    let (offer, host) = offer?;
     Ok(JoinStart {
         link: format!("https://{host}/#join={}", offer.code),
         code: offer.code,
@@ -471,6 +553,7 @@ pub async fn remote_join(
 ) -> Result<String, String> {
     settings_window(&webview)?;
     let name = computers::join(&app, &address, &code).await?;
+    computers::set_opened(None);
     change_settings(&app, |settings| {
         settings.enabled = true;
         settings.public = true;

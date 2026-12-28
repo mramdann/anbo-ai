@@ -187,6 +187,11 @@ pub fn redeem_computer(code: &str, from: &str) -> Result<(), RedeemError> {
     }
 }
 
+/// Whether a code for another computer still waits to be typed.
+pub fn computer_code_waits() -> bool {
+    lock(&CODES).waits(now_ms(), |grant| *grant == Grant::Computer)
+}
+
 pub fn cancel(code: &str) {
     lock(&CODES).cancel(code);
 }
@@ -417,8 +422,11 @@ mod tests {
             redeem_computer(&page.code, "100.64.0.8"),
             Err(RedeemError::Refused)
         );
+        assert!(!computer_code_waits());
         let computer = offer_grant(Grant::Computer).unwrap();
+        assert!(computer_code_waits());
         assert_eq!(redeem_computer(&computer.code, "100.64.0.8"), Ok(()));
+        assert!(!computer_code_waits());
         reset_for_test();
     }
 

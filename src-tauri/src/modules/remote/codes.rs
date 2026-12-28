@@ -103,6 +103,13 @@ impl<T> Codes<T> {
         }
     }
 
+    /// Whether a code that grants what `wanted` says still waits.
+    pub fn waits(&self, now: u64, wanted: impl Fn(&T) -> bool) -> bool {
+        self.open
+            .values()
+            .any(|(expires, grants)| *expires > now && wanted(grants))
+    }
+
     pub fn clear(&mut self) {
         self.open.clear();
         self.failures.clear();

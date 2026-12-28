@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -60,6 +60,17 @@ pub struct Address {
     pub joined_device: Option<String>,
 }
 
+/// The internet reaches this computer only so that another one can join, and
+/// what goes back once it has: the user turned nothing on.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Opened {
+    /// The address was made for the code, too.
+    pub made: bool,
+    /// Remote access was on already.
+    pub enabled: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Computer {
@@ -78,6 +89,7 @@ struct Computer {
 #[serde(rename_all = "camelCase", default)]
 struct Saved {
     address: Option<Address>,
+    opened: Option<Opened>,
     computers: Vec<Computer>,
 }
 
@@ -115,6 +127,8 @@ struct Book {
 
 static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(Default::default);
 static LINE: AtomicU64 = AtomicU64::new(1);
+/// Computers that typed their code and wait for the answer.
+static JOINING: AtomicUsize = AtomicUsize::new(0);
 /// One change to the address at a time.
 static CHANGING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
 
@@ -255,6 +269,23 @@ fn set_address(address: Option<Address>) {
     let mut book = book();
     book.saved.address = address;
     save(&book.saved);
+}
+
+pub fn opened() -> Option<Opened> {
+    book().saved.opened.clone()
+}
+
+pub fn set_opened(opened: Option<Opened>) {
+    let mut book = book();
+    if book.saved.opened.is_some() || opened.is_some() {
+        book.saved.opened = opened;
+        save(&book.saved);
+    }
+}
+
+/// Whether a code still waits, or a computer that typed one for its answer.
+pub fn code_in_use() -> bool {
+    JOINING.load(Ordering::SeqCst) > 0 || devices::computer_code_waits()
 }
 
 /// The key this computer's tunnel runs with, and its address.
@@ -444,6 +475,14 @@ async fn take_answer(
 
 /// A computer joins this one: `code` was made here and is spent by now.
 pub async fn joined(app: &AppHandle, request: &Value) -> Result<Value, String> {
+    struct Waits;
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            JOINING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    JOINING.fetch_add(1, Ordering::SeqCst);
+    let _waits = Waits;
     let name = request["name"]
         .as_str()
         .and_then(clean_name)
