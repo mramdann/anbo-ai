@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.51.0](https://github.com/mramdann/anbo-ai/compare/v0.50.2...v0.51.0) (2026-12-28)
+
+
+### Features
+
+* **remote:** other computers' Anbo in this one, from any network ([9242704](https://github.com/mramdann/anbo-ai/commit/9242704f439a8173869b2679a348490c173cd56f))
+
+
+### Bug Fixes
+
+* **remote:** an address opened for a code closes by itself ([99f73c7](https://github.com/mramdann/anbo-ai/commit/99f73c7f5100fb5b7f3865aab786880834e90734))
+
 ## [0.50.2](https://github.com/mramdann/anbo-ai/compare/v0.50.1...v0.50.2) (2026-12-27)
 
 
